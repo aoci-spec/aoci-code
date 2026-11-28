@@ -78,6 +78,15 @@ func TestCodeCandidateReceiptRejectsPartialAndStaleSubmission(t *testing.T) {
 		plan.CodeVolumePath, plan.CodeVolumeSHA256, submissions, false); err == nil {
 		t.Fatal("stale composite identity was accepted")
 	}
+	// Submitting an extra unissued target must keep code_candidate_batch_mismatch, never incomplete.
+	extra := append(append([]Submission{}, submissions...), Submission{
+		ObjectRef: "code:extra.go", CandidateID: strings.Repeat("e", 64), SourceSHA256: strings.Repeat("f", 64),
+	})
+	_, err = ValidateSubmission(root, plan.BatchID, plan.CompositeIdentity, plan.ScopePolicyIdentity,
+		plan.CodeVolumePath, plan.CodeVolumeSHA256, extra, false)
+	if err == nil || err.Error() != "code_candidate_batch_mismatch" {
+		t.Fatalf("over-submitted batch with unissued target must return code_candidate_batch_mismatch, got %v", err)
+	}
 	// Modifying a source file on disk turns an incomplete submission into plan_stale.
 	driftedPath := filepath.Join(root, filepath.FromSlash(plan.Candidates[199].Path))
 	if err := os.WriteFile(driftedPath, []byte("package main\n// drifted\n"), 0o644); err != nil {

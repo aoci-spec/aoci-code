@@ -778,17 +778,6 @@ func codeSubmissionRepairFindings(root string, mismatch *codebatch.SubmissionErr
 				Code:       mismatch.Code,
 				Candidates: listedRefs,
 			})
-		default:
-			result = append(result, cognition.RepairFinding{
-				CandidateIndex: 0,
-				Domain:         cognition.ScopeCode,
-				Field:          "entries",
-				RuleCode:       mismatch.Code,
-				Expected:       fmt.Sprintf("batch_entries=%d", mismatch.ExpectedCount),
-				Actual:         fmt.Sprintf("submitted_entries=%d", mismatch.ActualCount),
-				Cause:          writeMessage("entry.repair.cause.code_batch_count_mismatch", mismatch.ExpectedCount, mismatch.ActualCount),
-				Code:           mismatch.Code,
-			})
 		}
 	}
 	return result

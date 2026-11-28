@@ -526,6 +526,107 @@ func TestVolumeCodeIncompleteBatchWithDriftedSourceStaysStopped(t *testing.T) {
 	}
 }
 
+func TestVolumeCodeOverSubmittedUnissuedTargetStaysStoppedAndControlsPreserved(t *testing.T) {
+	for _, explicitBinding := range []bool{true, false} {
+		name := "omitted_binding"
+		if explicitBinding {
+			name = "explicit_binding"
+		}
+		t.Run("over_submitted/"+name, func(t *testing.T) {
+			root := buildLargeCodeCandidateRepo(t, 4)
+			pinSingleBatch(t, root)
+			session := connectMCPClient(t, root)
+			maintain := maintainVolumeBatch(t, session)
+			plan := wireCodePlan(maintain)
+			args := codeBatchArguments(plan)
+			entries := append([]map[string]any{}, args["entries"].([]map[string]any)...)
+			extra := map[string]any{
+				"path":      "pkg/extra.go",
+				"new_entry": "extra.go[CD5T]: F:extra fixture | R:- | A:- | S:-",
+			}
+			if explicitBinding {
+				extra["source_sha256"] = strings.Repeat("a", 64)
+				extra["candidate_id"] = strings.Repeat("b", 64)
+			}
+			args["entries"] = append(entries, extra)
+			codeBefore := readCodeBatchFormalAsset(t, root, "aoci.code.txt")
+			baselineBefore := readCodeBatchFormalAsset(t, root, filepath.Join(".aoci", "baseline.json"))
+
+			rejected := applyVolumeBatch(t, session, args)
+			if rejected.Status != autoStatusStopped || rejected.Applied != 0 || rejected.FormalWritesStarted ||
+				rejected.PreserveOtherCandidates || len(rejected.RetryScope) != 0 {
+				t.Fatalf("over-submitted batch (%s) must stay stopped, got %#v", name, rejected)
+			}
+			for _, f := range rejected.Findings {
+				if f.RuleCode == "code_candidate_batch_incomplete" {
+					t.Fatalf("over-submitted batch (%s) must never report code_candidate_batch_incomplete: %+v", name, f)
+				}
+			}
+			assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
+			assertCodeBatchFormalAssetUnchanged(t, root, filepath.Join(".aoci", "baseline.json"), baselineBefore)
+		})
+	}
+
+	t.Run("under_submitted_with_unissued_target_stays_stopped", func(t *testing.T) {
+		root := buildLargeCodeCandidateRepo(t, 5)
+		pinSingleBatch(t, root)
+		session := connectMCPClient(t, root)
+		maintain := maintainVolumeBatch(t, session)
+		plan := wireCodePlan(maintain)
+		args := codeBatchArguments(plan)
+		entries := append([]map[string]any{}, args["entries"].([]map[string]any)[:3]...)
+		entries = append(entries, map[string]any{
+			"path":          "pkg/extra.go",
+			"source_sha256": strings.Repeat("a", 64),
+			"candidate_id":  strings.Repeat("b", 64),
+			"new_entry":     "extra.go[CD5T]: F:extra fixture | R:- | A:- | S:-",
+		})
+		args["entries"] = entries
+		rejected := applyVolumeBatch(t, session, args)
+		if rejected.Status != autoStatusStopped || rejected.Applied != 0 || rejected.FormalWritesStarted {
+			t.Fatalf("under-submitted batch with unissued target must stay stopped, got %#v", rejected)
+		}
+	})
+
+	t.Run("control_duplicate_path_and_wrong_path_replacement_unchanged", func(t *testing.T) {
+		root := buildLargeCodeCandidateRepo(t, 3)
+		pinSingleBatch(t, root)
+		session := connectMCPClient(t, root)
+		maintain := maintainVolumeBatch(t, session)
+		plan := wireCodePlan(maintain)
+
+		// Wrong path replacement preserving original candidate_id/source_sha256 -> code_candidate_path_mismatch.
+		replaceArgs := codeBatchArguments(plan)
+		replaceEntries := replaceArgs["entries"].([]map[string]any)
+		replaceEntries[1]["path"] = replaceEntries[1]["path"].(string) + "x"
+		replaced := applyVolumeBatch(t, session, replaceArgs)
+		if replaced.Status != autoStatusRepairRequired || len(replaced.Findings) != 1 ||
+			replaced.Findings[0].RuleCode != "code_candidate_path_mismatch" {
+			t.Fatalf("wrong-path replacement must still report code_candidate_path_mismatch: %#v", replaced)
+		}
+
+		// Duplicate path -> rejected with zero writes (not code_candidate_batch_incomplete).
+		dupArgs := codeBatchArguments(plan)
+		dupEntries := append([]map[string]any{}, dupArgs["entries"].([]map[string]any)...)
+		dupEntries = append(dupEntries, map[string]any{
+			"path":          dupEntries[0]["path"],
+			"source_sha256": dupEntries[0]["source_sha256"],
+			"candidate_id":  dupEntries[0]["candidate_id"],
+			"new_entry":     dupEntries[0]["new_entry"],
+		})
+		dupArgs["entries"] = dupEntries
+		duped := applyVolumeBatch(t, session, dupArgs)
+		if duped.Applied != 0 || duped.FormalWritesStarted {
+			t.Fatalf("duplicate path must reject with zero writes: %#v", duped)
+		}
+		for _, f := range duped.Findings {
+			if f.RuleCode == "code_candidate_batch_incomplete" {
+				t.Fatalf("duplicate path must not report code_candidate_batch_incomplete: %+v", f)
+			}
+		}
+	})
+}
+
 func oneHexTypo(value string) string {
 	if strings.HasSuffix(value, "0") {
 		return strings.TrimSuffix(value, "0") + "1"
