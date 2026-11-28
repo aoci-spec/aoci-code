@@ -190,13 +190,14 @@ response; it is empty for absent scopes and token fallback.
 
 7. Shared daily governance facts
 
-Volumes Verify, Check, Guide, and no-argument Maintain consume one private,
+Volumes Verify, Check, Guide, no-argument Maintain, status-page suggestions,
+and the Apply terminal proof consume one private,
 deterministic read-only assessment over the current CognitionSet, managed
 scope, safe business-source inventory, existing Baseline and Database Binding,
 accepted saved Database Evidence, cognition budget, relations, and current
 transaction/recovery state. The assessment is not a new public protocol
 family, Baseline, or authority. Given identical formal bytes, Baseline,
-configuration, and Evidence, all four consumers must agree on layout, enabled
+configuration, and Evidence, the consumers must agree on layout, enabled
 domains, structural validity, governance alignment, object/source/binding
 counts, drift, Evidence and Binding state, budget, pending work, blockers, and
 the one next required action. It always reports network_accessed=false.
@@ -206,6 +207,16 @@ Root+Meta+Code+Database are complete legal layouts. Undeclared Code or
 Database is not_applicable and contributes no Missing, Unbaselined, Evidence,
 or Binding debt. An enabled Database domain requires current accepted saved
 Evidence and current bindings; AOCI never connects to obtain them.
+
+For an enabled, collectable source with accepted Evidence and no Database
+Volume, the shared decision keeps Code authoring and required Observe review
+ahead of bootstrap_database_cognition. Auto acceptance and Database Cognition
+status project the shared next action for pending work, including missing Code
+Baseline, missing Evidence for another source, and formal asset restoration.
+A disabled source contributes a blocker only for formal table Entries that
+depend on it. Outstanding Code siblings still
+complete through their issued batches. Closing Code reports Bootstrap as the
+next step and keeps governance unaligned until Database authoring completes.
 
 Volume Verify distinguishes structure_valid from governance_aligned and never
 advances Baseline, Binding, or Evidence. Volume Check returns ok=true and

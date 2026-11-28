@@ -422,7 +422,7 @@ func runVolumeCheck(cmd *cobra.Command, root string, cfg *config.Config, set *co
 	} else if report.OK {
 		fmt.Fprintln(cmd.OutOrStdout(), cliMessage("check.ok"))
 	} else {
-		fmt.Fprint(cmd.OutOrStdout(), cliMessage("check.volumes_drift", report.NextAction, len(report.Findings)))
+		fmt.Fprint(cmd.OutOrStdout(), cliMessage("check.volumes_drift", facts.Result, len(report.Findings)))
 		writeVolumeGovernanceFindings(cmd.OutOrStdout(), facts)
 	}
 	if !flagJSON && facts.Code.Enabled {

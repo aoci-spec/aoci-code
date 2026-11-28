@@ -587,6 +587,14 @@ func TestDatabaseCandidateRejectsTamperedEvidenceAndDisabledSource(t *testing.T)
 	})
 	t.Run("source_disabled", func(t *testing.T) {
 		root := databaseCognitionWriteFixture(t, []string{"users"})
+		issued := decodeDatabaseMaintain(t, handleDatabaseMaintain(root, "test-version", cognition.ScopeDatabase))
+		if issued.Plan == nil {
+			t.Fatalf("active source did not issue its create batch: %#v", issued)
+		}
+		before, err := os.ReadFile(filepath.Join(root, "aoci.database.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		cfg, err := config.LoadBase(root)
 		if err != nil {
 			t.Fatal(err)
@@ -596,8 +604,16 @@ func TestDatabaseCandidateRejectsTamperedEvidenceAndDisabledSource(t *testing.T)
 			t.Fatal(err)
 		}
 		maintain := decodeDatabaseMaintain(t, handleDatabaseMaintain(root, "test-version", cognition.ScopeDatabase))
-		if maintain.Status != autoStatusStopped || maintain.Assessment.BlockingSourceCount != 1 || maintain.Plan != nil {
-			t.Fatalf("disabled source was not fail-closed: %#v", maintain)
+		if maintain.Status != autoStatusApplied || !maintain.Aligned || maintain.Assessment.BlockingSourceCount != 0 || maintain.Plan != nil {
+			t.Fatalf("an unused disabled source must not owe authoring: %#v", maintain)
+		}
+		result := decodeAutoResult(t, handleMCPUpdateBatch(root, "test-version", databaseCandidateInput(issued.Plan)))
+		if result.Status == autoStatusApplied || result.Applied != 0 {
+			t.Fatalf("a receipt issued before the source was disabled was accepted: %#v", result)
+		}
+		after, err := os.ReadFile(filepath.Join(root, "aoci.database.txt"))
+		if err != nil || string(after) != string(before) {
+			t.Fatalf("rejected receipt changed the Database Volume: %v", err)
 		}
 	})
 }
