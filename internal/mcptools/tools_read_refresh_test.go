@@ -822,14 +822,27 @@ func TestPendingRefreshStatusSharedAcrossCheckOnlyAndApply(t *testing.T) {
 	dirty.GovernanceAligned = false
 	dirty.GovernanceBlockerCount = 5
 
-	// Unaligned intermediate state: Apply and check_only (not stable_checkpoint) agree.
-	_, applyUnaligned, reasonsUnaligned := session.autoRefreshOutcome(current, false)
+	// Unaligned intermediate state with pending semantic work: Apply and check_only agree.
+	_, applyUnaligned, reasonsUnaligned := session.autoRefreshOutcome(current, false, true)
 	checkUnaligned := session.evaluate(overviewIn{CheckOnly: true}, current, dirty, nil, "")
 	if applyUnaligned != machinecontract.RefreshStatusDeferredUntilStable ||
 		checkUnaligned.RefreshStatus != machinecontract.RefreshStatusDeferredUntilStable ||
 		!containsRefreshReason(reasonsUnaligned, machinecontract.RefreshReasonSemanticThreshold) {
 		t.Fatalf("unaligned parity mismatch: apply=%q (%v) check_only=%q",
 			applyUnaligned, reasonsUnaligned, checkUnaligned.RefreshStatus)
+	}
+
+	// Unaligned state with zero semantic work (e.g., orphan only): Apply and check_only agree on refresh_required.
+	orphanOnly := clean
+	orphanOnly.Orphan = 1
+	orphanOnly.GovernanceAligned = false
+	orphanOnly.GovernanceBlockerCount = 1
+	_, applyOrphanOnly, _ := session.autoRefreshOutcome(current, false, false)
+	checkOrphanOnly := session.evaluate(overviewIn{CheckOnly: true}, current, orphanOnly, nil, "")
+	if applyOrphanOnly != machinecontract.RefreshStatusRequired ||
+		checkOrphanOnly.RefreshStatus != machinecontract.RefreshStatusRequired {
+		t.Fatalf("orphan-only parity mismatch: apply=%q check_only=%q",
+			applyOrphanOnly, checkOrphanOnly.RefreshStatus)
 	}
 
 	// Explicit stable_checkpoint on dirty tree still requires refresh.
@@ -841,7 +854,7 @@ func TestPendingRefreshStatusSharedAcrossCheckOnlyAndApply(t *testing.T) {
 	}
 
 	// Aligned state: Apply and check_only agree on refresh_ready_for_overview.
-	_, applyAligned, reasonsAligned := session.autoRefreshOutcome(current, true)
+	_, applyAligned, reasonsAligned := session.autoRefreshOutcome(current, true, false)
 	checkAligned := session.evaluate(overviewIn{CheckOnly: true}, current, clean, nil, "")
 	if applyAligned != machinecontract.RefreshStatusReadyForOverview ||
 		checkAligned.RefreshStatus != machinecontract.RefreshStatusReadyForOverview ||
@@ -964,6 +977,83 @@ func TestSemanticThresholdPreservedAcrossTransportSplitDatabaseBatches(t *testin
 				!containsRefreshReason(finalApply.RefreshReasons, machinecontract.RefreshReasonSemanticThreshold) {
 				t.Fatalf("final aligned Apply lost semantic_threshold: aligned=%v status=%q reasons=%v",
 					finalApply.Aligned, finalApply.RefreshStatus, finalApply.RefreshReasons)
+			}
+		})
+	}
+}
+
+func TestApplyWithOnlyOrphanRemainingMatchesCheckOnlyRefreshRequired(t *testing.T) {
+	for _, reason := range []string{
+		machinecontract.RefreshReasonPhaseTransition,
+		machinecontract.RefreshReasonContextCompaction,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			root := buildVolumeRepo(t, true, false)
+			// Add a second aligned file so we can modify main.go and delete extra.go.
+			writeVolumeTestFile(t, root, "extra.go", "package main\n\nfunc Extra() {}\n")
+			session := connectMCPClient(t, root)
+			initMaintainRaw := callVolumeTool(t, session, "aoci_maintain", map[string]any{})
+			var initMaintain volumeMaintainResult
+			if err := json.Unmarshal([]byte(initMaintainRaw), &initMaintain); err != nil {
+				t.Fatal(err)
+			}
+			if len(initMaintain.Candidates) != 1 || initMaintain.Candidates[0].Path != "extra.go" {
+				t.Fatalf("unexpected setup maintain: %#v", initMaintain.Candidates)
+			}
+			initApplyRaw := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+				"entries": []map[string]any{{
+					"path":          "extra.go",
+					"source_sha256": initMaintain.Candidates[0].SourceSHA256,
+					"new_entry":     "extra.go[CD7S]: F:hold secondary test helper | R:- | A:- | S:-",
+				}},
+			})
+			var initApply autoResult
+			if err := json.Unmarshal([]byte(initApplyRaw), &initApply); err != nil || !initApply.Aligned {
+				t.Fatalf("setup did not align: %s err=%v", initApplyRaw, err)
+			}
+
+			// Modify main.go (stale) and delete extra.go (orphan), then declare the host reason.
+			writeVolumeTestFile(t, root, "main.go", "package main\n\nfunc main() { println(\"updated\") }\n")
+			if err := os.Remove(filepath.Join(root, "extra.go")); err != nil {
+				t.Fatal(err)
+			}
+			_ = callVolumeTool(t, session, "aoci_overview", map[string]any{
+				"check_only":       true,
+				"refresh_reasons":  []string{reason},
+				"refresh_event_id": "evt-" + reason,
+			})
+
+			// Apply only main.go's updated Entry, leaving extra.go as an orphan.
+			mainSHA := volumeSourceSHA(t, root, "main.go")
+			applyRaw := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+				"entries": []map[string]any{{
+					"path":          "main.go",
+					"source_sha256": mainSHA,
+					"new_entry":     "main.go[CD9S]: F:run the updated fixture | R:aoci.meta.txt | A:main | S:Keep execution deterministic",
+				}},
+			})
+			var applied autoResult
+			if err := json.Unmarshal([]byte(applyRaw), &applied); err != nil {
+				t.Fatal(err)
+			}
+			if applied.Status != autoStatusApplied || applied.Aligned || applied.Remaining != 1 {
+				t.Fatalf("expected unaligned Apply with remaining=1 orphan, got %#v", applied)
+			}
+
+			checkRaw := callVolumeTool(t, session, "aoci_overview", map[string]any{"check_only": true})
+			var check struct {
+				Assessment cognitionRefreshAssessment `json:"assessment"`
+			}
+			if err := json.Unmarshal([]byte(checkRaw), &check); err != nil {
+				t.Fatal(err)
+			}
+			if check.Assessment.Semantic.Count != 0 || check.Assessment.RefreshStatus != machinecontract.RefreshStatusRequired {
+				t.Fatalf("check_only expected semantic_change_count=0 and %q, got count=%d status=%q",
+					machinecontract.RefreshStatusRequired, check.Assessment.Semantic.Count, check.Assessment.RefreshStatus)
+			}
+			if applied.RefreshStatus != check.Assessment.RefreshStatus {
+				t.Fatalf("Apply refresh_status=%q diverged from check_only=%q (reasons=%v, semantic_count=%d)",
+					applied.RefreshStatus, check.Assessment.RefreshStatus, applied.RefreshReasons, check.Assessment.Semantic.Count)
 			}
 		})
 	}

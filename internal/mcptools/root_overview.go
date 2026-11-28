@@ -495,10 +495,15 @@ func handleRootOverviewUpdate(root, mcpServiceVersion string, in rootOverviewIn,
 		})), recovered)
 	}
 	appendAutoFinalizeEvent(root, autoStatusApplied, metrics)
-	proof, _ := BuildTerminalProof(root)
+	proof, facts := BuildTerminalProof(root)
 	applied := 1
 	if written.AlreadyApplied {
 		applied = 0
+	}
+	hasPendingSemantic := false
+	if !proof.Aligned && facts != nil {
+		_, _, _, ordered := countVolumeSemanticObjects(facts.CodeDrift, facts.DatabaseCognition)
+		hasPendingSemantic = len(ordered) > 0
 	}
 	result := autoResult{
 		Version: 1, Status: autoStatusApplied, Aligned: proof.Aligned, Attempted: 1, Applied: applied,
@@ -506,7 +511,7 @@ func handleRootOverviewUpdate(root, mcpServiceVersion string, in rootOverviewIn,
 		Metrics: metrics, Findings: machineFindings{}, RetryScope: []string{}, NextAction: "none",
 		TerminalProof: proof, RootOverviewResult: written,
 	}
-	applyAutoRefreshOutcome(&result, refreshSession)
+	applyAutoRefreshOutcome(&result, refreshSession, hasPendingSemantic)
 	return rootOverviewProgressFields(textResult(renderAutoResult(result)), recovered)
 }
 

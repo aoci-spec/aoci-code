@@ -1031,7 +1031,7 @@ func handleMCPUpdateBatchReviewed(
 			result.NextAction = "none"
 		}
 	}
-	applyAutoRefreshOutcome(&result, refreshSession)
+	applyAutoRefreshOutcome(&result, refreshSession, alignment.semanticRemaining > 0)
 	if optimizationContext == nil && alignment.transportBudget > 0 {
 		return textResult(renderBoundedApplyResult(result, alignment.findings, alignment.transportBudget))
 	}
