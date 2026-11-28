@@ -2,6 +2,18 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- Mixed Code+Database Apply batches where one Volume's bytes stay identical
+  (advancing only its Baseline source fingerprint or Database Evidence binding)
+  now guard the unchanged Volume in the version-4 recovery receipt, validate the
+  receipt before any formal write, recognize the sibling Volume's postimage
+  during Baseline verification and replay, and report
+  `formal_writes_started: true` whenever a formal Volume or Baseline write has
+  landed before a stop. Active version-4 receipts left behind by `v0.2.0-rc6` or
+  earlier in this state remain readable on upgrade so identical resubmission
+  resumes and archives them (or rolls back safely before Baseline advancement).
+
 ## v0.2.0-rc6
 
 The sixth 0.2.0 candidate fixes what two real-host first builds exposed, each

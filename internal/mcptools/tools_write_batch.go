@@ -50,15 +50,16 @@ type AtomicUpdateItem struct {
 
 // AtomicBatchOutcome is the result of planning or applying a whole batch successfully.
 type AtomicBatchOutcome struct {
-	Items            []*UpdateOutcome
-	Volume           string
-	Volumes          []string
-	BaselineNote     string
-	BaselineComplete bool
-	DryRun           bool
-	AlreadyApplied   bool
-	AppliedCount     int
-	RecoveredCount   int
+	Items               []*UpdateOutcome
+	Volume              string
+	Volumes             []string
+	BaselineNote        string
+	BaselineComplete    bool
+	FormalWritesStarted bool
+	DryRun              bool
+	AlreadyApplied      bool
+	AppliedCount        int
+	RecoveredCount      int
 }
 
 func (plan *atomicBatchPlan) volumeID() string {
@@ -375,7 +376,8 @@ func applyUpdateEntriesAtomicBound(
 		}
 		return &AtomicBatchOutcome{
 			Items: plan.outcomes, Volume: plan.volumeID(), Volumes: plan.volumeIDs(), BaselineNote: baselineNote,
-			BaselineComplete: baselineComplete, AlreadyApplied: true, RecoveredCount: len(plan.outcomes),
+			BaselineComplete: baselineComplete, FormalWritesStarted: plan.volumePlan.formalWritesStarted,
+			AlreadyApplied: true, RecoveredCount: len(plan.outcomes),
 		}, nil
 	}
 
@@ -390,16 +392,21 @@ func applyUpdateEntriesAtomicBound(
 	}
 
 	appliedCount := len(plan.outcomes)
-	if plan.volumePlan != nil && !baselineComplete {
-		appliedCount = 0
+	formalWritesStarted := appliedCount > 0
+	if plan.volumePlan != nil {
+		formalWritesStarted = plan.volumePlan.formalWritesStarted
+		if !baselineComplete {
+			appliedCount = 0
+		}
 	}
 	return &AtomicBatchOutcome{
-		Items:            plan.outcomes,
-		Volume:           plan.volumeID(),
-		Volumes:          plan.volumeIDs(),
-		BaselineNote:     baselineNote,
-		BaselineComplete: baselineComplete,
-		AppliedCount:     appliedCount,
+		Items:               plan.outcomes,
+		Volume:              plan.volumeID(),
+		Volumes:             plan.volumeIDs(),
+		BaselineNote:        baselineNote,
+		BaselineComplete:    baselineComplete,
+		FormalWritesStarted: formalWritesStarted,
+		AppliedCount:        appliedCount,
 	}, nil
 }
 

@@ -743,13 +743,20 @@ Targets use the fixed Code-then-Database order. Every candidate is applied and
 validated in memory before formal replacement. The existing AtomicWriteCAS is
 invoked at most once for Code, at most once for Database, and at most once for
 the combined Baseline/Database Binding postimage. If no target was replaced,
-failure leaves zero formal changes. If one target is visible and a later target
-or Baseline step fails, success is forbidden and the existing Entries recovery
-path retains a version-4 receipt with each affected Volume id, path, exact
-preimage bytes, and postimage plus the Baseline preimage identity.
-Retrying the identical evidence-bound candidate rolls forward remaining bytes,
-advances the unchanged Baseline map, records the existing Ledger/governance
-evidence, archives recovery, and is idempotent.
+failure leaves zero formal changes. If one target is visible and a later target or Baseline step fails, success is
+forbidden, formal_writes_started reports true, and the existing Entries recovery
+path retains a version-4 receipt with each byte-changed Volume id, path, exact
+preimage bytes, and postimage plus the Baseline preimage identity and Guards.
+When a mixed batch changes one Volume's bytes while the sibling Volume stays
+byte-identical (advancing only its Baseline source fingerprint or Database
+Evidence binding), the unchanged Volume is recorded in Guards rather than
+Assets; the receipt is validated with the same reader before any formal write so
+it is always readable and replayable, and pre-fix version-4 receipts that named
+both batch identities alongside the written sibling Volume remain readable on
+upgrade for forward resume or pre-Baseline rollback. Retrying the identical
+evidence-bound candidate rolls forward remaining bytes, advances the unchanged
+Baseline map, records the existing Ledger/governance evidence, archives
+recovery, and is idempotent.
 
 When policy selects rollback before Baseline advancement, and source/Evidence,
 Root, Meta, non-write guards, Baseline, and every participant are still proven

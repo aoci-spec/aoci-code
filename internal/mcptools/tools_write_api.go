@@ -885,7 +885,7 @@ func handleMCPUpdateBatchReviewed(
 			Aligned:             false,
 			Attempted:           len(input),
 			Applied:             outcome.AppliedCount,
-			FormalWritesStarted: outcome.AppliedCount > 0 || optimizationFormalWritesStarted,
+			FormalWritesStarted: outcome.FormalWritesStarted || outcome.AppliedCount > 0 || optimizationFormalWritesStarted,
 			Receipt:             currentWriteCognitionReceipt(root, mcpServiceVersion),
 			Metrics:             metrics,
 			Audit:               buildAutoAudit(input, outcome),
