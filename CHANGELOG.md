@@ -12,6 +12,11 @@ All notable public changes to AOCI-CODE will be documented in this file.
   At least one complete table is always delivered; when a single table still
   exceeds the transport budget, it ships complete with
   `transport_budget_exceeded: true` (omitted when within budget).
+- Intermediate unaligned `aoci_update_entry` Apply responses during multi-batch
+  authoring or a first build now report `refresh_status:
+  refresh_deferred_until_stable` through the same pending refresh status
+  decision used by `aoci_overview(check_only=true)`; only the aligned Apply
+  reports `refresh_ready_for_overview`.
 
 ## v0.2.0-rc6
 

@@ -1,6 +1,7 @@
 package mcptools
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/format"
 	"os"
@@ -606,5 +607,245 @@ func TestPendingRefreshKeepsReliableReceiptUncertainNotInvalid(t *testing.T) {
 	broken := session.evaluate(overviewIn{CheckOnly: true}, moved, clean, nil, "")
 	if broken.State != cognitionStateInvalid {
 		t.Fatalf("an identity break must stay invalid, got %q", broken.State)
+	}
+}
+
+func TestMultiBatchAuthoringApplyDefersRefreshUntilAlignedAndMatchesCheckOnly(t *testing.T) {
+	t.Run("sequential_multi_batch", func(t *testing.T) {
+		root := buildVolumeRepo(t, true, false)
+		cfg, err := config.LoadBase(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const batchSize = 5
+		if err := cfg.SetCognitionRefreshThreshold(batchSize); err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.SetCodeCognitionBatchEntries(batchSize); err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.SetCodeCognitionParallelBatches(1); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		totalFiles := batchSize * 2
+		for i := 0; i < totalFiles; i++ {
+			rel := fmt.Sprintf("item_%02d.go", i)
+			writeVolumeTestFile(t, root, rel, fmt.Sprintf("package main\n\nfunc Item%02d() int { return %d }\n", i, i))
+		}
+
+		session := connectMCPClient(t, root)
+		buildEntries := func(maintain volumeMaintainResult) []map[string]any {
+			entries := make([]map[string]any, 0, len(maintain.Candidates))
+			for _, candidate := range maintain.Candidates {
+				name := filepath.Base(candidate.Path)
+				entries = append(entries, map[string]any{
+					"path":          candidate.Path,
+					"source_sha256": candidate.SourceSHA256,
+					"new_entry":     name + "[CD7S]: F:provide deterministic multi-batch test behavior | R:- | A:- | S:-",
+				})
+			}
+			return entries
+		}
+
+		// Batch 1: Maintain observes >= cognition_refresh_threshold candidates and
+		// records semantic_threshold in the session. Apply leaves governance unaligned.
+		firstMaintainRaw := callVolumeTool(t, session, "aoci_maintain", map[string]any{})
+		var firstMaintain volumeMaintainResult
+		if err := json.Unmarshal([]byte(firstMaintainRaw), &firstMaintain); err != nil {
+			t.Fatal(err)
+		}
+		if len(firstMaintain.Candidates) != batchSize || firstMaintain.Batch.Remaining != batchSize {
+			t.Fatalf("batch 1 unexpected size: candidates=%d remaining=%d", len(firstMaintain.Candidates), firstMaintain.Batch.Remaining)
+		}
+		firstApplyRaw := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+			"entries": buildEntries(firstMaintain),
+		})
+		var firstApply autoResult
+		if err := json.Unmarshal([]byte(firstApplyRaw), &firstApply); err != nil {
+			t.Fatal(err)
+		}
+		if firstApply.Status != autoStatusApplied || firstApply.Aligned || firstApply.Remaining != batchSize {
+			t.Fatalf("batch 1 apply did not stay unaligned with remaining=%d: %#v", batchSize, firstApply)
+		}
+		if firstApply.RefreshStatus != machinecontract.RefreshStatusDeferredUntilStable {
+			t.Fatalf("intermediate unaligned Apply must report %q, got %q (reasons=%v)",
+				machinecontract.RefreshStatusDeferredUntilStable, firstApply.RefreshStatus, firstApply.RefreshReasons)
+		}
+		if !containsRefreshReason(firstApply.RefreshReasons, machinecontract.RefreshReasonSemanticThreshold) {
+			t.Fatalf("intermediate unaligned Apply lost semantic_threshold reason: %v", firstApply.RefreshReasons)
+		}
+
+		// check_only at the exact same intermediate point shares the same decision.
+		midCheckRaw := callVolumeTool(t, session, "aoci_overview", map[string]any{"check_only": true})
+		var midCheck struct {
+			Assessment cognitionRefreshAssessment `json:"assessment"`
+		}
+		if err := json.Unmarshal([]byte(midCheckRaw), &midCheck); err != nil {
+			t.Fatal(err)
+		}
+		if midCheck.Assessment.RefreshStatus != machinecontract.RefreshStatusDeferredUntilStable {
+			t.Fatalf("intermediate check_only refresh_status=%q, want %q (parity with Apply)",
+				midCheck.Assessment.RefreshStatus, machinecontract.RefreshStatusDeferredUntilStable)
+		}
+
+		// Batch 2: completes remaining authoring and aligns governance; Apply now
+		// reports refresh_ready_for_overview.
+		secondMaintainRaw := callVolumeTool(t, session, "aoci_maintain", map[string]any{})
+		var secondMaintain volumeMaintainResult
+		if err := json.Unmarshal([]byte(secondMaintainRaw), &secondMaintain); err != nil {
+			t.Fatal(err)
+		}
+		if len(secondMaintain.Candidates) != batchSize || secondMaintain.Batch.Remaining != 0 {
+			t.Fatalf("batch 2 unexpected size: candidates=%d remaining=%d", len(secondMaintain.Candidates), secondMaintain.Batch.Remaining)
+		}
+		secondApplyRaw := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+			"entries": buildEntries(secondMaintain),
+		})
+		var secondApply autoResult
+		if err := json.Unmarshal([]byte(secondApplyRaw), &secondApply); err != nil {
+			t.Fatal(err)
+		}
+		if secondApply.Status != autoStatusApplied || !secondApply.Aligned || secondApply.Remaining != 0 {
+			t.Fatalf("batch 2 apply did not align governance: %#v", secondApply)
+		}
+		if secondApply.RefreshStatus != machinecontract.RefreshStatusReadyForOverview {
+			t.Fatalf("aligned Apply must report %q, got %q (reasons=%v)",
+				machinecontract.RefreshStatusReadyForOverview, secondApply.RefreshStatus, secondApply.RefreshReasons)
+		}
+		if !containsRefreshReason(secondApply.RefreshReasons, machinecontract.RefreshReasonSemanticThreshold) {
+			t.Fatalf("aligned Apply lost semantic_threshold reason: %v", secondApply.RefreshReasons)
+		}
+
+		// check_only after alignment agrees with the aligned Apply.
+		finalCheckRaw := callVolumeTool(t, session, "aoci_overview", map[string]any{"check_only": true})
+		var finalCheck struct {
+			Assessment cognitionRefreshAssessment `json:"assessment"`
+		}
+		if err := json.Unmarshal([]byte(finalCheckRaw), &finalCheck); err != nil {
+			t.Fatal(err)
+		}
+		if finalCheck.Assessment.RefreshStatus != machinecontract.RefreshStatusReadyForOverview {
+			t.Fatalf("aligned check_only refresh_status=%q, want %q",
+				finalCheck.Assessment.RefreshStatus, machinecontract.RefreshStatusReadyForOverview)
+		}
+	})
+
+	t.Run("parallel_sibling_wave", func(t *testing.T) {
+		root := buildVolumeRepo(t, true, false)
+		cfg, err := config.LoadBase(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const batchSize = 5
+		if err := cfg.SetCognitionRefreshThreshold(batchSize); err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.SetCodeCognitionBatchEntries(batchSize); err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.SetCodeCognitionParallelBatches(2); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < batchSize*2; i++ {
+			rel := fmt.Sprintf("par_%02d.go", i)
+			writeVolumeTestFile(t, root, rel, fmt.Sprintf("package main\n\nfunc Par%02d() int { return %d }\n", i, i))
+		}
+		session := connectMCPClient(t, root)
+		buildEntries := func(maintain volumeMaintainResult) []map[string]any {
+			entries := make([]map[string]any, 0, len(maintain.Candidates))
+			for _, candidate := range maintain.Candidates {
+				name := filepath.Base(candidate.Path)
+				entries = append(entries, map[string]any{
+					"path":          candidate.Path,
+					"source_sha256": candidate.SourceSHA256,
+					"new_entry":     name + "[CD7S]: F:provide deterministic parallel-batch test behavior | R:- | A:- | S:-",
+				})
+			}
+			return entries
+		}
+		firstRaw := callVolumeTool(t, session, "aoci_maintain", map[string]any{})
+		var first volumeMaintainResult
+		if err := json.Unmarshal([]byte(firstRaw), &first); err != nil {
+			t.Fatal(err)
+		}
+		if first.CodePlan == nil || len(first.CodePlan.Siblings) != 1 {
+			t.Fatalf("expected 1 parallel sibling, got %#v", first.CodePlan)
+		}
+		siblingID := first.CodePlan.Siblings[0].BatchID
+		firstApplyRaw := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+			"code_batch_id": first.CodePlan.BatchID,
+			"entries":       buildEntries(first),
+		})
+		var firstApply autoResult
+		if err := json.Unmarshal([]byte(firstApplyRaw), &firstApply); err != nil {
+			t.Fatal(err)
+		}
+		// Remaining outside issued siblings is 0, yet governance is not aligned while sibling 2 is outstanding.
+		if firstApply.Aligned || firstApply.Remaining != 0 || firstApply.RefreshStatus != machinecontract.RefreshStatusDeferredUntilStable {
+			t.Fatalf("parallel intermediate Apply must stay unaligned and defer refresh: aligned=%v remaining=%d refresh=%q",
+				firstApply.Aligned, firstApply.Remaining, firstApply.RefreshStatus)
+		}
+		secondRaw := callVolumeTool(t, session, "aoci_maintain", map[string]any{"batch_id": siblingID})
+		var second volumeMaintainResult
+		if err := json.Unmarshal([]byte(secondRaw), &second); err != nil {
+			t.Fatal(err)
+		}
+		secondApplyRaw := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+			"code_batch_id": second.CodePlan.BatchID,
+			"entries":       buildEntries(second),
+		})
+		var secondApply autoResult
+		if err := json.Unmarshal([]byte(secondApplyRaw), &secondApply); err != nil {
+			t.Fatal(err)
+		}
+		if !secondApply.Aligned || secondApply.RefreshStatus != machinecontract.RefreshStatusReadyForOverview {
+			t.Fatalf("final parallel sibling Apply must align and report %q, got aligned=%v refresh=%q",
+				machinecontract.RefreshStatusReadyForOverview, secondApply.Aligned, secondApply.RefreshStatus)
+		}
+	})
+}
+
+func TestPendingRefreshStatusSharedAcrossCheckOnlyAndApply(t *testing.T) {
+	session, current, clean := deliveredTestSession()
+	session.noteSemanticThreshold(10, 5)
+
+	dirty := clean
+	dirty.Count = 5
+	dirty.SemanticStale = 5
+	dirty.GovernanceAligned = false
+	dirty.GovernanceBlockerCount = 5
+
+	// Unaligned intermediate state: Apply and check_only (not stable_checkpoint) agree.
+	_, applyUnaligned, reasonsUnaligned := session.autoRefreshOutcome(current, false)
+	checkUnaligned := session.evaluate(overviewIn{CheckOnly: true}, current, dirty, nil, "")
+	if applyUnaligned != machinecontract.RefreshStatusDeferredUntilStable ||
+		checkUnaligned.RefreshStatus != machinecontract.RefreshStatusDeferredUntilStable ||
+		!containsRefreshReason(reasonsUnaligned, machinecontract.RefreshReasonSemanticThreshold) {
+		t.Fatalf("unaligned parity mismatch: apply=%q (%v) check_only=%q",
+			applyUnaligned, reasonsUnaligned, checkUnaligned.RefreshStatus)
+	}
+
+	// Explicit stable_checkpoint on dirty tree still requires refresh.
+	stable := true
+	checkStableDirty := session.evaluate(overviewIn{CheckOnly: true, StableCheckpoint: &stable}, current, dirty, nil, "")
+	if checkStableDirty.RefreshStatus != machinecontract.RefreshStatusRequired {
+		t.Fatalf("stable_checkpoint on dirty tree must remain %q, got %q",
+			machinecontract.RefreshStatusRequired, checkStableDirty.RefreshStatus)
+	}
+
+	// Aligned state: Apply and check_only agree on refresh_ready_for_overview.
+	_, applyAligned, reasonsAligned := session.autoRefreshOutcome(current, true)
+	checkAligned := session.evaluate(overviewIn{CheckOnly: true}, current, clean, nil, "")
+	if applyAligned != machinecontract.RefreshStatusReadyForOverview ||
+		checkAligned.RefreshStatus != machinecontract.RefreshStatusReadyForOverview ||
+		!containsRefreshReason(reasonsAligned, machinecontract.RefreshReasonSemanticThreshold) {
+		t.Fatalf("aligned parity mismatch: apply=%q (%v) check_only=%q",
+			applyAligned, reasonsAligned, checkAligned.RefreshStatus)
 	}
 }

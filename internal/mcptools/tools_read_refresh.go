@@ -631,11 +631,7 @@ func (session *cognitionRefreshSession) evaluateRefresh(
 	case input.CheckOnly && len(reasons) == 0 && session.capacityStopMatches(owner, current) && !identityReliable:
 		status = machinecontract.RefreshStatusNotRequired
 	case (initial || projectCheckpoint) && !facts.GovernanceAligned:
-		if facts.Count > 0 && !stable {
-			status = machinecontract.RefreshStatusDeferredUntilStable
-		} else {
-			status = machinecontract.RefreshStatusRequired
-		}
+		status = pendingRefreshStatus(false, facts.Count > 0, stable)
 	case initial:
 		status = machinecontract.RefreshStatusReadyForOverview
 	case !identityMatches:
@@ -644,12 +640,8 @@ func (session *cognitionRefreshSession) evaluateRefresh(
 		status = machinecontract.RefreshStatusReadyForOverview
 	case len(reasons) == 0:
 		status = machinecontract.RefreshStatusNotRequired
-	case facts.Count > 0 && !stable:
-		status = machinecontract.RefreshStatusDeferredUntilStable
-	case !facts.GovernanceAligned:
-		status = machinecontract.RefreshStatusRequired
 	default:
-		status = machinecontract.RefreshStatusReadyForOverview
+		status = pendingRefreshStatus(facts.GovernanceAligned, facts.Count > 0, stable)
 	}
 
 	// invalid is reserved for identity breaks: no delivery in this session, or a
@@ -709,6 +701,20 @@ func (session *cognitionRefreshSession) evaluateRefresh(
 		DeliveryGuidance: guidance,
 		Interruption:     interruption,
 		checkpointProof:  proof,
+	}
+}
+
+// pendingRefreshStatus maps governance alignment and in-flight semantic work
+// onto the existing refresh_status vocabulary. Both check_only / Overview
+// evaluation and post-Apply refresh projection share this decision.
+func pendingRefreshStatus(aligned, hasPendingSemanticWork, stable bool) string {
+	switch {
+	case hasPendingSemanticWork && !stable:
+		return machinecontract.RefreshStatusDeferredUntilStable
+	case !aligned:
+		return machinecontract.RefreshStatusRequired
+	default:
+		return machinecontract.RefreshStatusReadyForOverview
 	}
 }
 

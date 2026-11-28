@@ -215,10 +215,7 @@ func (session *cognitionRefreshSession) autoRefreshOutcome(
 	if len(reasons) == 0 {
 		return receipt, "", nil
 	}
-	status := machinecontract.RefreshStatusRequired
-	if aligned {
-		status = machinecontract.RefreshStatusReadyForOverview
-	}
+	status := pendingRefreshStatus(aligned, !aligned, false)
 	receipt = receiptWithRefresh(
 		receipt,
 		session.generation,

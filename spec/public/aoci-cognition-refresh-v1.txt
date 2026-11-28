@@ -165,8 +165,11 @@ Overview.
 
 When aoci_maintain observes the machine threshold, it preserves
 semantic_threshold in the current MCP session before Apply advances the
-Baseline. Maintain and the aligned aoci_update_entry result expose the existing
-refresh_status and refresh_reasons fields additively. An aligned result reports
+Baseline. Maintain and aoci_update_entry results expose the existing
+refresh_status and refresh_reasons fields additively using the same pending
+refresh status decision as check_only: while governance is not yet aligned
+(such as intermediate batches of a multi-batch authoring wave or first build),
+Apply reports refresh_deferred_until_stable; an aligned result reports
 refresh_ready_for_overview. That result's terminal_proof is the alignment
 proof; the Agent decides whether its next phase needs an explicit Overview.
 
