@@ -1,8 +1,12 @@
 package codebatch
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -48,8 +52,9 @@ func TestLargeCodeCandidatePlansUseCompleteBoundedBatches(t *testing.T) {
 
 func TestCodeCandidateReceiptRejectsPartialAndStaleSubmission(t *testing.T) {
 	root := t.TempDir()
+	candidates := materializeCodeCandidates(t, root, codeCandidates(201))
 	plan, err := BuildPlan(root, strings.Repeat("a", 64), strings.Repeat("b", 64), "aoci.code.txt",
-		strings.Repeat("c", 64), codeCandidates(201), 200)
+		strings.Repeat("c", 64), candidates, 200)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +77,16 @@ func TestCodeCandidateReceiptRejectsPartialAndStaleSubmission(t *testing.T) {
 	if _, err := ValidateSubmission(root, plan.BatchID, strings.Repeat("d", 64), plan.ScopePolicyIdentity,
 		plan.CodeVolumePath, plan.CodeVolumeSHA256, submissions, false); err == nil {
 		t.Fatal("stale composite identity was accepted")
+	}
+	// Modifying a source file on disk turns an incomplete submission into plan_stale.
+	driftedPath := filepath.Join(root, filepath.FromSlash(plan.Candidates[199].Path))
+	if err := os.WriteFile(driftedPath, []byte("package main\n// drifted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = ValidateSubmission(root, plan.BatchID, plan.CompositeIdentity, plan.ScopePolicyIdentity,
+		plan.CodeVolumePath, plan.CodeVolumeSHA256, submissions[:199], false)
+	if err == nil || err.Error() != "code_candidate_plan_stale" {
+		t.Fatalf("drifted source with partial submission must return code_candidate_plan_stale, got %v", err)
 	}
 }
 
@@ -117,6 +132,24 @@ func codeCandidates(count int) []Candidate {
 		path := fmt.Sprintf("%04d.go", index)
 		result = append(result, Candidate{Target: Target{ObjectRef: "code:" + path, Path: path,
 			Change: "create", SourceSHA256: fmt.Sprintf("%064x", index+1)}})
+	}
+	return result
+}
+
+func materializeCodeCandidates(t *testing.T, root string, candidates []Candidate) []Candidate {
+	t.Helper()
+	result := append([]Candidate{}, candidates...)
+	for i := range result {
+		content := []byte(fmt.Sprintf("package fixture\n// %s\n", result[i].Path))
+		full := filepath.Join(root, filepath.FromSlash(result[i].Path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(content)
+		result[i].SourceSHA256 = hex.EncodeToString(sum[:])
 	}
 	return result
 }

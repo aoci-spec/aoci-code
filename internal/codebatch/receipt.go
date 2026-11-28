@@ -169,6 +169,9 @@ func ValidateSubmission(root, batchID, compositeIdentity, scopePolicyIdentity, c
 // a single batch and a sibling: every issued target once, each binding exact.
 func matchSubmission(root string, receipt Receipt, submissions []Submission) error {
 	if len(submissions) != len(receipt.Targets) {
+		if !receiptSourcesCurrent(root, receipt) {
+			return fmt.Errorf("code_candidate_plan_stale")
+		}
 		seen := make(map[string]bool, len(submissions))
 		for _, item := range submissions {
 			if item.ObjectRef != "" {

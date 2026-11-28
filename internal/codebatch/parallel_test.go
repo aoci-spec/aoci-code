@@ -386,7 +386,7 @@ func TestValidateParallelSubmissionJudgesTheReplayedVolume(t *testing.T) {
 	preimage := seedVolume(t, root, "pkg/a.go")
 	ids := parallelIdentities(preimage)
 	plan := NewParallelPlan(ids)
-	all := codeCandidates(5)
+	all := materializeCodeCandidates(t, root, codeCandidates(5))
 	budget := Budget{Total: 24576}
 	if _, err := BuildSiblingPlan(root, plan.LogicalPlan, ids.CompositeIdentity, ids.ScopePolicyIdentity, ids.CodeVolumePath, ids.CodeVolumeSHA256, all, all[:2], 0, budget); err == nil {
 		t.Fatal("a sibling needs a positive cap")

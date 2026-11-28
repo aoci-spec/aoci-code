@@ -469,6 +469,63 @@ func TestVolumeCodeIncompleteBatchReturnsRepairRequiredNamingMissingPaths(t *tes
 	})
 }
 
+func TestVolumeCodeIncompleteBatchWithDriftedSourceStaysStopped(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		driftIndex int
+		omitIndex  int
+	}{
+		{name: "drifted_target_omitted", driftIndex: 2, omitIndex: 2},
+		{name: "drifted_target_submitted", driftIndex: 0, omitIndex: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := buildLargeCodeCandidateRepo(t, 6)
+			pinSingleBatch(t, root)
+			session := connectMCPClient(t, root)
+			maintain := maintainVolumeBatch(t, session)
+			plan := wireCodePlan(maintain)
+			if len(plan.Candidates) != 6 {
+				t.Fatalf("expected 6 issued candidates, got %d", len(plan.Candidates))
+			}
+
+			// Mutate the chosen source file on disk after Maintain issued the batch.
+			drifted := plan.Candidates[tc.driftIndex]
+			fullPath := filepath.Join(root, filepath.FromSlash(drifted.Path))
+			beforeBytes, err := os.ReadFile(fullPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(fullPath, append(beforeBytes, []byte("// source drift\n")...), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			fullArgs := codeBatchArguments(plan)
+			fullEntries := fullArgs["entries"].([]map[string]any)
+			partialEntries := make([]map[string]any, 0, len(fullEntries)-1)
+			for i, entry := range fullEntries {
+				if i == tc.omitIndex {
+					continue
+				}
+				partialEntries = append(partialEntries, entry)
+			}
+			partialArgs := map[string]any{
+				"code_batch_id": plan.BatchID,
+				"entries":       partialEntries,
+			}
+			codeBefore := readCodeBatchFormalAsset(t, root, "aoci.code.txt")
+			baselineBefore := readCodeBatchFormalAsset(t, root, filepath.Join(".aoci", "baseline.json"))
+
+			rejected := applyVolumeBatch(t, session, partialArgs)
+			if rejected.Status != autoStatusStopped || rejected.Applied != 0 || rejected.FormalWritesStarted ||
+				rejected.PreserveOtherCandidates || len(rejected.RetryScope) != 0 {
+				t.Fatalf("%s: drifted source on incomplete batch must remain stopped, got %#v", tc.name, rejected)
+			}
+			assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
+			assertCodeBatchFormalAssetUnchanged(t, root, filepath.Join(".aoci", "baseline.json"), baselineBefore)
+		})
+	}
+}
+
 func oneHexTypo(value string) string {
 	if strings.HasSuffix(value, "0") {
 		return strings.TrimSuffix(value, "0") + "1"
