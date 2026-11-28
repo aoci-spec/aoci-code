@@ -877,6 +877,40 @@ func handleMCPUpdateBatchReviewed(
 			),
 		}))
 	}
+	if optimizationContext != nil && !optimizationContext.AlreadyAdvanced && optimizationRecoveryNeedsCompletion {
+		// Entries and Baseline are already durable at the proven postimage.
+		// Archive the retained Entries transaction into history/ BEFORE
+		// acknowledging any attached Observe review or advancing the draft
+		// checkpoint: otherwise the active entries-<key>.json blocks
+		// scopechange.Build (managed_scope_other_transaction_pending) and
+		// deadlocks optimization+observe_review batches. Because
+		// cognitionOptimizationTransactionComplete verifies the archived
+		// receipt in history/, any subsequent crash or checkpoint CAS failure
+		// remains idempotently recoverable on same-batch retry.
+		if cleanupErr := CompleteUpdateEntriesAtomicRecovery(root, items); cleanupErr != nil {
+			metrics := autoMetrics{DeterministicMs: elapsedMilliseconds(start), AOCIToolCalls: 1, SemanticFiles: len(input)}
+			appendAutoFinalizeEvent(root, autoStatusStopped, metrics)
+			checkpoint := optimizationContext.Checkpoint.Checkpoint
+			return textResult(renderAutoResult(autoResult{
+				Version:             1,
+				Status:              autoStatusStopped,
+				Aligned:             false,
+				Attempted:           len(input),
+				Applied:             optimizationContext.Replaced,
+				FormalWritesStarted: optimizationFormalWritesStarted,
+				Receipt:             currentWriteCognitionReceipt(root, mcpServiceVersion),
+				Metrics:             metrics,
+				Findings:            machineFindings{genericMachineFinding("cognition_optimization_recovery_cleanup_failed", cleanupErr.Error())},
+				NextAction:          "retry_same_cognition_optimization_batch",
+				Optimization: &cognitionOptimizationStatus{Version: cognitionOptimizationVersion,
+					OptimizationID: checkpoint.OptimizationID, State: "recovery_cleanup_required",
+					CurrentBatchID: checkpoint.CurrentBatchID,
+					TotalTargets:   checkpoint.ReviewedCount + len(checkpoint.RemainingObjectRefs), Included: len(input),
+					Reviewed: checkpoint.ReviewedCount, NoChange: checkpoint.NoChangeCount, Replaced: checkpoint.ReplacedCount,
+					Remaining: len(checkpoint.RemainingObjectRefs), ContinuationRequired: true},
+			}))
+		}
+	}
 	var review *batchObserveReview
 	var reviewBlocked *autoResult
 	var reviewFail *Fail
@@ -885,7 +919,27 @@ func handleMCPUpdateBatchReviewed(
 	}
 	reviewWrote := review != nil && review.Status == machinecontract.ObserveReviewStatusAcknowledged
 	alignment := inspectAutoAlignment(root, mcpServiceVersion, outcome, optimizationContext == nil)
-	if reviewBlocked != nil || reviewFail != nil {
+	if reviewBlocked != nil {
+		alignment.aligned, alignment.terminalProof, alignment.rootOverview = false, nil, nil
+		for _, finding := range reviewBlocked.Findings {
+			code := finding.RuleCode
+			if code == "" {
+				code = finding.Code
+			}
+			detail := finding.Cause
+			if detail == "" {
+				detail = finding.Message
+			}
+			switch {
+			case code != "" && detail != "":
+				alignment.findings = append(alignment.findings, "["+code+"] "+detail)
+			case code != "":
+				alignment.findings = append(alignment.findings, code)
+			case detail != "":
+				alignment.findings = append(alignment.findings, detail)
+			}
+		}
+	} else if reviewFail != nil {
 		alignment.aligned, alignment.terminalProof, alignment.rootOverview = false, nil, nil
 	}
 	var optimization *cognitionOptimizationStatus
@@ -902,30 +956,6 @@ func handleMCPUpdateBatchReviewed(
 		}
 		optimizationErr = fmt.Errorf("ordinary governance is not aligned after the optimization batch: %s", strings.Join(sample, "; "))
 	}
-	if optimizationContext != nil && !optimizationContext.AlreadyAdvanced && optimizationRecoveryNeedsCompletion && optimizationErr == nil {
-		// Archive the retained existing transaction proof before advancing the
-		// draft checkpoint. If the subsequent checkpoint CAS fails, the archived
-		// receipt still proves the exact postimage for an idempotent same-batch
-		// retry.
-		if cleanupErr := CompleteUpdateEntriesAtomicRecovery(root, items); cleanupErr != nil {
-			metrics := autoMetrics{DeterministicMs: elapsedMilliseconds(start), AOCIToolCalls: 1, SemanticFiles: len(input)}
-			appendAutoFinalizeEvent(root, autoStatusStopped, metrics)
-			checkpoint := optimizationContext.Checkpoint.Checkpoint
-			return textResult(renderAutoResult(autoResult{
-				ObserveReview: review,
-				Version:       1, Status: autoStatusStopped, Aligned: false, Attempted: len(input), Applied: optimizationContext.Replaced,
-				FormalWritesStarted: optimizationFormalWritesStarted || reviewWrote, Receipt: currentWriteCognitionReceipt(root, mcpServiceVersion), Metrics: metrics,
-				Findings:   machineFindings{genericMachineFinding("cognition_optimization_recovery_cleanup_failed", cleanupErr.Error())},
-				NextAction: "retry_same_cognition_optimization_batch",
-				Optimization: &cognitionOptimizationStatus{Version: cognitionOptimizationVersion,
-					OptimizationID: checkpoint.OptimizationID, State: "recovery_cleanup_required",
-					CurrentBatchID: checkpoint.CurrentBatchID,
-					TotalTargets:   checkpoint.ReviewedCount + len(checkpoint.RemainingObjectRefs), Included: len(input),
-					Reviewed: checkpoint.ReviewedCount, NoChange: checkpoint.NoChangeCount, Replaced: checkpoint.ReplacedCount,
-					Remaining: len(checkpoint.RemainingObjectRefs), ContinuationRequired: true},
-			}))
-		}
-	}
 	if optimizationErr == nil {
 		optimization, optimizationErr = advanceCognitionOptimizationUpdate(root, optimizationContext)
 	}
@@ -939,9 +969,14 @@ func handleMCPUpdateBatchReviewed(
 		}
 		appendAutoFinalizeEvent(root, autoStatusStopped, metrics)
 		checkpoint := optimizationContext.Checkpoint.Checkpoint
+		var observeCurrent *observeReviewListing
+		if reviewBlocked != nil {
+			observeCurrent = reviewBlocked.ObserveReviewCurrent
+		}
 		return textResult(renderAutoResult(autoResult{
-			ObserveReview: review,
-			Version:       1, Status: autoStatusStopped, Aligned: false, Attempted: len(input), Applied: applied,
+			ObserveReview:        review,
+			ObserveReviewCurrent: observeCurrent,
+			Version:              1, Status: autoStatusStopped, Aligned: false, Attempted: len(input), Applied: applied,
 			FormalWritesStarted: optimizationFormalWritesStarted || reviewWrote, Receipt: currentWriteCognitionReceipt(root, mcpServiceVersion), Metrics: metrics,
 			Findings:   machineFindings{genericMachineFinding("cognition_optimization_checkpoint_advance_failed", optimizationErr.Error())},
 			NextAction: "retry_same_cognition_optimization_batch",

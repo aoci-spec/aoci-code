@@ -161,8 +161,219 @@ func TestObserveReviewDriftDuringEntryCommitKeepsNewEvidencePending(t *testing.T
 		result.ObserveReviewCurrent.ReviewDigest == maintain.ObserveReview.ReviewDigest {
 		t.Fatalf("the committed Entry should be reported and the changed review remain pending: %#v", result)
 	}
+	if !slices.ContainsFunc([]cognition.RepairFinding(result.Findings), func(finding cognition.RepairFinding) bool {
+		return strings.Contains(finding.Cause, "observe_review_stale")
+	}) {
+		t.Fatalf("mid-apply Observe drift must preserve the observe_review_stale finding: %+v", result.Findings)
+	}
 	if after := maintainResultOf(t, root); after.Governance.ManagedScope.ObservedPendingReview != 1 {
 		t.Fatal("an unseen Observe change was acknowledged")
+	}
+}
+
+func TestObserveReviewWithOptimizationBatchAppliesWithoutDeadlock(t *testing.T) {
+	setupOptimizationWithPendingObserve := func(t *testing.T) (string, optimizationMaintainPayload, string) {
+		t.Helper()
+		root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+		cfg, err := config.LoadBase(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.SetAutomationMode(config.AutomationModeAuto); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		session := connectMCPClient(t, root)
+		optMaintain := callCognitionOptimizationMaintain(t, session, cognitionOptimizationObjectRefs(3))
+		if optMaintain.CodePlan == nil || len(optMaintain.Candidates) != 3 {
+			t.Fatalf("expected 3 optimization candidates: %#v", optMaintain)
+		}
+		// Introduce Observe evidence drift after issuing the optimization batch.
+		writeVolumeTestFile(t, root, "optimized/optimization_test.go", "package optimized\n\n// Observe drift while optimization batch is open.\n")
+		ordinary := maintainResultOf(t, root)
+		if ordinary.ObserveReview == nil || ordinary.Governance.ManagedScope.ObservedPendingReview != 1 {
+			t.Fatalf("expected 1 pending Observe review: %#v", ordinary)
+		}
+		return root, optMaintain, ordinary.ObserveReview.ReviewDigest
+	}
+
+	t.Run("rejected_incomplete_then_replaced_applies_and_aligns", func(t *testing.T) {
+		root, optMaintain, digest := setupOptimizationWithPendingObserve(t)
+		session := connectMCPClient(t, root)
+		reviewArg := map[string]any{"review_digest": digest, "reviewed_by": "agy-agent"}
+
+		fullArgs := optimizationUpdateArguments(optMaintain, func(position int, candidate optimizationCandidatePayload) string {
+			if position == 0 {
+				return refinedOptimizationEntry(t, candidate.ExistingEntry)
+			}
+			return candidate.ExistingEntry
+		})
+		fullArgs["observe_review"] = reviewArg
+		partialArgs := map[string]any{
+			"code_batch_id":  optMaintain.CodePlan.BatchID,
+			"entries":        fullArgs["entries"].([]map[string]any)[:2],
+			"observe_review": reviewArg,
+		}
+
+		baselineBefore := volumeFileText(t, root, ".aoci/baseline.json")
+		codeBefore := volumeFileText(t, root, "aoci.code.txt")
+		rejected := applyVolumeBatch(t, session, partialArgs)
+		if rejected.Status == autoStatusApplied || rejected.Applied != 0 || rejected.FormalWritesStarted || rejected.ObserveReview != nil {
+			t.Fatalf("incomplete optimization batch must not acknowledge review or write: %#v", rejected)
+		}
+		if volumeFileText(t, root, ".aoci/baseline.json") != baselineBefore || volumeFileText(t, root, "aoci.code.txt") != codeBefore {
+			t.Fatal("rejected optimization batch mutated Baseline or Code Volume")
+		}
+		if afterReject := maintainResultOf(t, root); afterReject.Governance.ManagedScope.ObservedPendingReview != 1 {
+			t.Fatalf("rejected optimization batch cleared pending Observe review: %#v", afterReject.Governance.ManagedScope)
+		}
+
+		// Submitting the complete optimization batch (Replaced > 0) with valid
+		// observe_review must archive the Entries receipt before acknowledging
+		// Observe, avoiding managed_scope_other_transaction_pending deadlock.
+		applied := applyVolumeBatch(t, session, fullArgs)
+		if applied.Status != autoStatusApplied || !applied.Aligned || applied.Applied != 1 || !applied.FormalWritesStarted ||
+			applied.ObserveReview == nil || applied.ObserveReview.Status != machinecontract.ObserveReviewStatusAcknowledged ||
+			applied.Optimization == nil || applied.Optimization.State != "complete" || applied.Optimization.Replaced != 1 {
+			t.Fatalf("optimization batch with observe_review did not apply and align cleanly: %#v review=%#v opt=%#v",
+				applied, applied.ObserveReview, applied.Optimization)
+		}
+		assertNoActiveOptimizationRecovery(t, root)
+		assertOrdinaryVolumeGovernanceAligned(t, root)
+	})
+
+	t.Run("observe_drift_during_optimization_archives_entries_and_recovers_without_deadlock", func(t *testing.T) {
+		root, optMaintain, digest := setupOptimizationWithPendingObserve(t)
+		session := connectMCPClient(t, root)
+		args := optimizationUpdateArguments(optMaintain, func(position int, candidate optimizationCandidatePayload) string {
+			if position == 0 {
+				return refinedOptimizationEntry(t, candidate.ExistingEntry)
+			}
+			return candidate.ExistingEntry
+		})
+		args["observe_review"] = map[string]any{"review_digest": digest, "reviewed_by": "agy-agent"}
+
+		previous := beforeVolumeBatchCommitLocked
+		beforeVolumeBatchCommitLocked = func(r string) {
+			writeVolumeTestFile(t, r, "optimized/optimization_test.go", "package optimized\n\n// Drifted again during optimization Entries commit.\n")
+		}
+		t.Cleanup(func() { beforeVolumeBatchCommitLocked = previous })
+
+		stopped := applyVolumeBatch(t, session, args)
+		beforeVolumeBatchCommitLocked = previous
+		if stopped.Status != autoStatusStopped || stopped.Aligned || !stopped.FormalWritesStarted ||
+			stopped.ObserveReview != nil || stopped.ObserveReviewCurrent == nil ||
+			stopped.ObserveReviewCurrent.ReviewDigest == digest ||
+			stopped.Optimization == nil || stopped.Optimization.State != "checkpoint_recovery_required" {
+			t.Fatalf("mid-commit Observe drift during optimization must stop with current review listing: %#v", stopped)
+		}
+		if !slices.ContainsFunc([]cognition.RepairFinding(stopped.Findings), func(finding cognition.RepairFinding) bool {
+			return strings.Contains(finding.Cause, "observe_review_stale")
+		}) {
+			t.Fatalf("mid-commit Observe drift during optimization must preserve observe_review_stale: %+v", stopped.Findings)
+		}
+		// Entries receipt was archived into history/, so no active transaction deadlocks recovery.
+		assertNoActiveOptimizationRecovery(t, root)
+
+		args["observe_review"] = map[string]any{
+			"review_digest": stopped.ObserveReviewCurrent.ReviewDigest,
+			"reviewed_by":   "agy-agent",
+		}
+		recovered := applyVolumeBatch(t, session, args)
+		if recovered.Status != autoStatusApplied || !recovered.Aligned ||
+			recovered.ObserveReview == nil || recovered.ObserveReview.Status != machinecontract.ObserveReviewStatusAcknowledged ||
+			recovered.Optimization == nil || recovered.Optimization.State != "complete" {
+			t.Fatalf("retrying optimization with current observe_review digest did not recover: %#v review=%#v opt=%#v",
+				recovered, recovered.ObserveReview, recovered.Optimization)
+		}
+		assertNoActiveOptimizationRecovery(t, root)
+		assertOrdinaryVolumeGovernanceAligned(t, root)
+	})
+}
+
+func TestObserveReviewWithParallelSiblingBatchesAppliesCleanly(t *testing.T) {
+	root := pendingObserveRepo(t, config.AutomationModeAuto)
+	for i := 1; i <= 4; i++ {
+		writeVolumeTestFile(t, root, fmt.Sprintf("part%d.go", i), fmt.Sprintf("package sample\n\nfunc Part%d() int { return %d }\n", i, i))
+	}
+	cfg, err := config.LoadBase(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetCodeCognitionBatchEntries(2); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetCodeCognitionParallelBatches(2); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	session := connectMCPClient(t, root)
+	lead := maintainJSON(t, session, nil)
+	plan := codePlanOf(t, lead)
+	siblings := siblingsOf(plan)
+	if len(siblings) != 1 {
+		t.Fatalf("expected 1 parallel sibling beside lead, got %#v", siblings)
+	}
+	sibling := maintainJSON(t, session, map[string]any{"batch_id": siblings[0]["batch_id"]})
+	reviewMap, ok := lead["observe_review"].(map[string]any)
+	if !ok || reviewMap["review_digest"] == "" {
+		t.Fatalf("lead parallel batch must carry pending observe_review: %#v", lead)
+	}
+	digest := reviewMap["review_digest"].(string)
+	reviewArg := map[string]any{"review_digest": digest, "reviewed_by": "agy-agent"}
+
+	buildArgs := func(batch map[string]any) map[string]any {
+		candidates := batch["candidates"].([]any)
+		entries := make([]map[string]any, 0, len(candidates))
+		for _, raw := range candidates {
+			cand := raw.(map[string]any)
+			rel := cand["path"].(string)
+			entries = append(entries, map[string]any{
+				"path":          rel,
+				"source_sha256": cand["source_sha256"].(string),
+				"candidate_id":  cand["candidate_id"].(string),
+				"new_entry":     filepath.Base(rel) + "[CD5T]: F:Implement parallel fixture part | R:- | A:- | S:-",
+			})
+		}
+		return map[string]any{
+			"code_batch_id":  codePlanOf(t, batch)["batch_id"].(string),
+			"entries":        entries,
+			"observe_review": reviewArg,
+		}
+	}
+
+	leadArgs := buildArgs(lead)
+	incompleteLead := map[string]any{
+		"code_batch_id":  leadArgs["code_batch_id"],
+		"entries":        leadArgs["entries"].([]map[string]any)[:1],
+		"observe_review": reviewArg,
+	}
+	baselineBefore := volumeFileText(t, root, ".aoci/baseline.json")
+	codeBefore := volumeFileText(t, root, "aoci.code.txt")
+	rejected := applyVolumeBatch(t, session, incompleteLead)
+	if rejected.Status == autoStatusApplied || rejected.Applied != 0 || rejected.FormalWritesStarted || rejected.ObserveReview != nil {
+		t.Fatalf("incomplete parallel sibling must not acknowledge review or write: %#v", rejected)
+	}
+	if volumeFileText(t, root, ".aoci/baseline.json") != baselineBefore || volumeFileText(t, root, "aoci.code.txt") != codeBefore {
+		t.Fatal("rejected parallel sibling mutated Baseline or Code Volume")
+	}
+
+	leadApplied := applyVolumeBatch(t, session, leadArgs)
+	if leadApplied.Status != autoStatusApplied || leadApplied.Aligned || leadApplied.Applied != 2 || !leadApplied.FormalWritesStarted ||
+		leadApplied.ObserveReview == nil || leadApplied.ObserveReview.Status != machinecontract.ObserveReviewStatusAcknowledged {
+		t.Fatalf("lead parallel batch did not apply and acknowledge observe_review: %#v review=%#v", leadApplied, leadApplied.ObserveReview)
+	}
+
+	siblingApplied := applyVolumeBatch(t, session, buildArgs(sibling))
+	if siblingApplied.Status != autoStatusApplied || !siblingApplied.Aligned || siblingApplied.Applied != 2 ||
+		siblingApplied.ObserveReview == nil || siblingApplied.ObserveReview.Status != machinecontract.ObserveReviewStatusNotPending {
+		t.Fatalf("second parallel sibling did not finish alignment with spent review as not_pending: %#v review=%#v",
+			siblingApplied, siblingApplied.ObserveReview)
 	}
 }
 
