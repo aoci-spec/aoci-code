@@ -718,3 +718,39 @@ func TestOrdinaryBatchReplayWritingObserveAckOmitsZeroFormalWritesWording(t *tes
 		t.Fatalf("true zero-write duplicate replay must keep duplicate wording %q, got %q", want, third.NextAction)
 	}
 }
+
+// rv94 M1: Scope publishes the Baseline before it archives its receipt. A
+// failure after that publication still left a formal write behind, so a
+// replay that only confirms the Observe review must report it as started.
+func TestObserveAckFailingAfterBaselinePublishReportsFormalWrites(t *testing.T) {
+	root := pendingObserveRepoWithWork(t, config.AutomationModeAuto)
+	maintain := maintainResultOf(t, root)
+	if maintain.ObserveReview == nil || maintain.ObserveReview.Total != 1 {
+		t.Fatalf("expected 1 pending Observe review, got %#v", maintain.ObserveReview)
+	}
+	session := connectMCPClient(t, root)
+	if first := applyVolumeBatch(t, session, codeBatchArguments(wireCodePlan(maintain))); first.Status != autoStatusApplied || first.Applied != 1 {
+		t.Fatalf("first Entries commit should succeed while Observe remains pending: %#v", first)
+	}
+	baselineBefore := volumeFileText(t, root, ".aoci/baseline.json")
+	replayArgs := codeBatchArguments(wireCodePlan(maintain))
+	replayArgs["observe_review"] = map[string]any{
+		"review_digest": maintain.ObserveReview.ReviewDigest,
+		"reviewed_by":   "agy-agent",
+	}
+	restoreFault := scopechange.SetTransactionFaultForTest(func(point string) error {
+		if point == "after_publish__aoci_baseline_json" {
+			return errors.New("injected_scope_failure_after_baseline_publish")
+		}
+		return nil
+	})
+	t.Cleanup(restoreFault)
+	result := applyVolumeBatch(t, session, replayArgs)
+	restoreFault()
+	if volumeFileText(t, root, ".aoci/baseline.json") == baselineBefore {
+		t.Fatal("the injected failure must follow the Baseline publication")
+	}
+	if result.Applied != 0 || !result.FormalWritesStarted || result.NextAction != machinecontract.MaintainActionClosePendingRecovery {
+		t.Fatalf("a Baseline published before the Scope failure must be reported: %#v", result)
+	}
+}

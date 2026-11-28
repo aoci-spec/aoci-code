@@ -177,6 +177,9 @@ zero remaining semantic work (such as orphan-only debt), Apply reports
 refresh_required; an aligned result reports refresh_ready_for_overview. That
 result's terminal_proof is the alignment proof; the Agent decides whether its
 next phase needs an explicit Overview.
+One exception is known: after an authenticated session, a default
+check_only (without cognition-state/v2) can report refresh_ready_for_overview
+while governance is not yet aligned; the v2 checkpoint and Apply agree.
 
 6. Required order
 

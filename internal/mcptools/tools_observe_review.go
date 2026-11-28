@@ -9,6 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
@@ -358,9 +359,14 @@ func inspectObserveReviewForBatch(root, mcpServiceVersion string, request *obser
 	if !confirm {
 		return nil, nil, nil
 	}
+	baselineBefore, _ := baseline.HashFile(filepath.Join(root, ".aoci", "baseline.json"))
 	applied, err := scopechange.Apply(root, preview, nil)
 	if err != nil {
-		return nil, nil, &Fail{Code: errBadArgs, Msg: localeSafeMCPDetail(err.Error())}
+		// Scope publishes the Baseline before it archives its receipt, so an
+		// error can follow a write that landed (rv94): report it as started.
+		baselineAfter, _ := baseline.HashFile(filepath.Join(root, ".aoci", "baseline.json"))
+		return nil, nil, &Fail{Code: errBadArgs, Msg: localeSafeMCPDetail(err.Error()),
+			FormalWritesStarted: baselineBefore.SHA256 != baselineAfter.SHA256}
 	}
 	return &batchObserveReview{Status: machinecontract.ObserveReviewStatusAcknowledged, ReviewDigest: request.ReviewDigest,
 		ReviewedBy: request.ReviewedBy, Acknowledged: len(facts.ObservedEvidence), AcknowledgedPaths: preview.CandidateSet.ObserveReview.Paths,

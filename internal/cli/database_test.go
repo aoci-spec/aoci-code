@@ -881,7 +881,8 @@ func TestAutoAcceptDefersToRestoreWhenCodeBaselineIsUnreadable(t *testing.T) {
 	if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
 		t.Fatal(err)
 	}
-	// The restore is a git checkout, so it is offered only in a checkout.
+	// Commit the aligned state so the restore the deferral names has a commit
+	// to restore the formal assets from.
 	testkit.InitGit(t, root)
 	testkit.Commit(t, root, "aligned")
 	testkit.WriteFile(t, root, ".aoci/baseline.json", "<<<<<<< ours\n")
@@ -931,12 +932,15 @@ func TestAutoAcceptReportsPersistedEvidenceWhenBootstrapStops(t *testing.T) {
 			}
 			var failure struct {
 				Details struct {
+					SourceID    string `json:"accepted_source_id"`
 					SnapshotSHA string `json:"accepted_source_snapshot_sha256"`
 					Tables      int    `json:"accepted_tables"`
+					BaselineRef string `json:"accepted_baseline_ref"`
 				} `json:"details"`
 			}
 			if err := json.Unmarshal([]byte(out), &failure); err != nil || failure.Details.SnapshotSHA != snapshot.SourceSnapshotSHA256 ||
-				failure.Details.Tables != len(snapshot.Tables) {
+				failure.Details.Tables != len(snapshot.Tables) ||
+				failure.Details.SourceID != "primary" || failure.Details.BaselineRef != ".aoci/database-baseline.json" {
 				t.Errorf("the failure does not name the persisted Evidence: %s", out)
 			}
 			assertEvidenceAccepted(t, root, snapshot.SourceSnapshotSHA256)
