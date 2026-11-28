@@ -33,18 +33,20 @@ type maintainIn struct {
 const maintainIntentCognitionOptimization = "cognition_optimization"
 
 type databaseMaintainResult struct {
-	Version           int                    `json:"version"`
-	Status            string                 `json:"status"`
-	Aligned           bool                   `json:"aligned"`
-	RequestedScope    string                 `json:"requested_scope"`
-	EffectiveScope    string                 `json:"effective_scope"`
-	Assessment        dbcognition.Assessment `json:"database_cognition"`
-	Plan              *dbcognition.Plan      `json:"candidate_plan,omitempty"`
-	AuthoringContract string                 `json:"authoring_contract,omitempty"`
-	Receipt           cognitionReceipt       `json:"cognition_receipt"`
-	Metrics           autoMetrics            `json:"metrics"`
-	Findings          []string               `json:"findings,omitempty"`
-	NextAction        string                 `json:"next_action"`
+	Version                 int                    `json:"version"`
+	Status                  string                 `json:"status"`
+	Aligned                 bool                   `json:"aligned"`
+	RequestedScope          string                 `json:"requested_scope"`
+	EffectiveScope          string                 `json:"effective_scope"`
+	Assessment              dbcognition.Assessment `json:"database_cognition"`
+	Plan                    *dbcognition.Plan      `json:"candidate_plan,omitempty"`
+	TransportBudgetBytes    int                    `json:"transport_budget_bytes,omitempty"`
+	TransportBudgetExceeded bool                   `json:"transport_budget_exceeded,omitempty"`
+	AuthoringContract       string                 `json:"authoring_contract,omitempty"`
+	Receipt                 cognitionReceipt       `json:"cognition_receipt"`
+	Metrics                 autoMetrics            `json:"metrics"`
+	Findings                []string               `json:"findings,omitempty"`
+	NextAction              string                 `json:"next_action"`
 }
 
 func handleMaintainInput(root, mcpServiceVersion string, input maintainIn, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
@@ -171,6 +173,7 @@ func handleDatabaseMaintain(root, mcpServiceVersion, requestedScope string) *mcp
 		EffectiveScope: cognition.ScopeDatabase, Assessment: assessment, Receipt: receipt,
 		Metrics: autoMetrics{AOCIToolCalls: 1}, Findings: []string{}, NextAction: assessment.NextAction,
 	}
+	var data []byte
 	switch {
 	case assessment.CognitionCurrent:
 		result.Status = autoStatusApplied
@@ -194,26 +197,88 @@ func handleDatabaseMaintain(root, mcpServiceVersion, requestedScope string) *mcp
 		result.Findings = append(result.Findings, "code_siblings_outstanding")
 		result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
 	default:
-		objectLimit, evidenceLimit := loaded.cfg.DatabaseCognitionBatchLimits()
-		plan, planErr := dbcognition.BuildPlan(root, assessment, loaded.set, objectLimit, evidenceLimit)
-		if planErr != nil {
-			result.Findings = append(result.Findings, planErr.Error())
-			break
-		}
-		result.Status = autoStatusRepairRequired
-		result.Plan = &plan
-		result.NextAction = plan.NextAction
 		assembled, contractErr := buildAuthoringContract(loaded.cfg, loaded.set.Meta.Raw, []string{cognition.ScopeDatabase})
 		if contractErr != nil {
 			return failResult(&Fail{Code: errInternal, Msg: "database_authoring_contract_invalid"})
 		}
-		result.AuthoringContract = strings.Join(assembled.Instructions[1:], "\n\n")
+		authoringContract := strings.Join(assembled.Instructions[1:], "\n\n")
+		objectLimit, evidenceLimit := loaded.cfg.DatabaseCognitionBatchLimits()
+		plan, planErr := dbcognition.PreparePlan(root, assessment, loaded.set, objectLimit, evidenceLimit)
+		if planErr != nil {
+			result.Findings = append(result.Findings, planErr.Error())
+			break
+		}
+		budget := maintainTransportBudget(loaded.cfg)
+		result.Metrics.SemanticFiles = assessment.Summary.Missing + assessment.Summary.Stale + assessment.Summary.Unbaselined
+		measure := func(candidate dbcognition.Plan, exceeded bool) (databaseMaintainResult, []byte, error) {
+			wire := result
+			wire.Status = autoStatusRepairRequired
+			wire.Plan = &candidate
+			wire.TransportBudgetBytes = budget
+			wire.TransportBudgetExceeded = exceeded
+			wire.AuthoringContract = authoringContract
+			wire.NextAction = candidate.NextAction
+			wire.Metrics.DeterministicMs = elapsedMilliseconds(start)
+			payload, err := json.Marshal(wire)
+			return wire, payload, err
+		}
+		chosenResult, chosenData, marshalErr := measure(plan, false)
+		if marshalErr != nil {
+			return errResult(errInternal, "database_maintain_result_invalid", "")
+		}
+		if len(chosenData)+1 > budget {
+			if plan.TargetCount <= 1 {
+				chosenResult, chosenData, marshalErr = measure(plan, true)
+				if marshalErr != nil {
+					return errResult(errInternal, "database_maintain_result_invalid", "")
+				}
+			} else {
+				lo, hi := 1, plan.TargetCount-1
+				foundBest := false
+				for lo <= hi {
+					mid := lo + (hi-lo)/2
+					cutPlan, cutErr := dbcognition.PreparePlan(root, assessment, loaded.set, mid, evidenceLimit)
+					if cutErr != nil {
+						return errResult(errInternal, "database_maintain_result_invalid", "")
+					}
+					candidateResult, candidateData, candidateErr := measure(cutPlan, false)
+					if candidateErr != nil {
+						return errResult(errInternal, "database_maintain_result_invalid", "")
+					}
+					if len(candidateData)+1 <= budget {
+						chosenResult = candidateResult
+						chosenData = candidateData
+						foundBest = true
+						lo = mid + 1
+					} else {
+						if mid == 1 && !foundBest {
+							candidateResult, candidateData, candidateErr = measure(cutPlan, true)
+							if candidateErr != nil {
+								return errResult(errInternal, "database_maintain_result_invalid", "")
+							}
+							chosenResult = candidateResult
+							chosenData = candidateData
+							foundBest = true
+						}
+						hi = mid - 1
+					}
+				}
+			}
+		}
+		if err := dbcognition.PublishPlan(root, *chosenResult.Plan); err != nil {
+			return failResult(&Fail{Code: errInternal, Msg: "database_candidate_batch_issue_failed", Hint: writeMessage("entry.batch.hint.replan")})
+		}
+		result = chosenResult
+		data = chosenData
 	}
-	result.Metrics.DeterministicMs = elapsedMilliseconds(start)
-	result.Metrics.SemanticFiles = assessment.Summary.Missing + assessment.Summary.Stale + assessment.Summary.Unbaselined
-	data, marshalErr := json.Marshal(result)
-	if marshalErr != nil {
-		return errResult(errInternal, "database_maintain_result_invalid", "")
+	if data == nil {
+		result.Metrics.DeterministicMs = elapsedMilliseconds(start)
+		result.Metrics.SemanticFiles = assessment.Summary.Missing + assessment.Summary.Stale + assessment.Summary.Unbaselined
+		var marshalErr error
+		data, marshalErr = json.Marshal(result)
+		if marshalErr != nil {
+			return errResult(errInternal, "database_maintain_result_invalid", "")
+		}
 	}
 	ledgerResult := ledger.ResultOK
 	if result.Status == autoStatusStopped {

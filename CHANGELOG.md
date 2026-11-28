@@ -2,6 +2,17 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- Database Maintain (both no-argument / `scope="all"` Volumes Maintain and
+  explicit `scope="database"`) now caps its serialized response (including its
+  trailing newline) to the team transport budget
+  `maintain_transport_budget_bytes`, while keeping
+  `database_cognition_batch_evidence_bytes` as the Evidence-byte upper bound.
+  At least one complete table is always delivered; when a single table still
+  exceeds the transport budget, it ships complete with
+  `transport_budget_exceeded: true` (omitted when within budget).
+
 ## v0.2.0-rc6
 
 The sixth 0.2.0 candidate fixes what two real-host first builds exposed, each
