@@ -2,6 +2,20 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- Submitting an incomplete authoring batch against a valid, still-current
+  machine-issued receipt (Code, parallel sibling, Database, or cognition
+  optimization) now returns zero-write `repair_required` with localized
+  findings naming the missing candidate(s) (omitting `candidate_index` since
+  omitted targets have no submitted position, and summarizing count plus the
+  leading 10 targets when more than 10 are missing) instead of `stopped` with
+  an unlocalized fallback. Hosts preserve already-authored Entries, add every
+  missing candidate from the same issued batch's candidate list, and resubmit
+  the complete batch. Submissions with over-submitted or unissued targets, a
+  wrong batch identity that cannot prove one current receipt, or drifted
+  source, Evidence, or Volume preimages still return `stopped`.
+
 ## v0.2.0-rc6
 
 The sixth 0.2.0 candidate fixes what two real-host first builds exposed, each
