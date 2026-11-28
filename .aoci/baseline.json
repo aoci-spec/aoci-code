@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-11-28T22:01:07Z",
+  "updated_at": "2026-11-28T22:08:31Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "726640c1879a01897375e90f3e5f316214ce77ae1cc53071fc14f595c933904c",
-      "size": 243936,
-      "normalized_sha256": "726640c1879a01897375e90f3e5f316214ce77ae1cc53071fc14f595c933904c"
+      "sha256": "0fc4825ec5f2cd009157c4f7168ff6f4c16675b1a8c3d2d1ecd3a8570f63b910",
+      "size": 243923,
+      "normalized_sha256": "0fc4825ec5f2cd009157c4f7168ff6f4c16675b1a8c3d2d1ecd3a8570f63b910"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -6328,10 +6328,10 @@
     },
     "internal/mcptools/tools_observe_review.go": {
       "role": "index",
-      "sha256": "5e97f78bcaa75e798048b75cf54d9494e41cc095688c2a9228c5153486f082bb",
-      "size": 20374,
-      "normalized_sha256": "5e97f78bcaa75e798048b75cf54d9494e41cc095688c2a9228c5153486f082bb",
-      "format_sha256": "5e97f78bcaa75e798048b75cf54d9494e41cc095688c2a9228c5153486f082bb",
+      "sha256": "7ecb3eef7f09ecbaaacc70b981490bbd84197a55074b839d12b677d4e1ed5419",
+      "size": 20319,
+      "normalized_sha256": "7ecb3eef7f09ecbaaacc70b981490bbd84197a55074b839d12b677d4e1ed5419",
+      "format_sha256": "7ecb3eef7f09ecbaaacc70b981490bbd84197a55074b839d12b677d4e1ed5419",
       "format_kind": "gofmt"
     },
     "internal/mcptools/tools_observe_review_test.go": {
@@ -7168,10 +7168,10 @@
     },
     "internal/scopechange/authorization_test.go": {
       "role": "observe",
-      "sha256": "4ddcfc4d9c00ff5a94f8d4db635c353468af1f7719d5bcdb4173a5dc03cde650",
-      "size": 13442,
-      "normalized_sha256": "4ddcfc4d9c00ff5a94f8d4db635c353468af1f7719d5bcdb4173a5dc03cde650",
-      "format_sha256": "4ddcfc4d9c00ff5a94f8d4db635c353468af1f7719d5bcdb4173a5dc03cde650",
+      "sha256": "e8e6bbed05d6ab4870c54f9639122c723141629e1b778355d3c39b89231fa214",
+      "size": 14557,
+      "normalized_sha256": "e8e6bbed05d6ab4870c54f9639122c723141629e1b778355d3c39b89231fa214",
+      "format_sha256": "e8e6bbed05d6ab4870c54f9639122c723141629e1b778355d3c39b89231fa214",
       "format_kind": "gofmt"
     },
     "internal/scopechange/budget_volumes.go": {
@@ -7320,10 +7320,10 @@
     },
     "internal/scopechange/transaction.go": {
       "role": "index",
-      "sha256": "4cd1f08138245ae2457257edb2f5ad82c94f996aefa2cb23f4488890bb8f58eb",
-      "size": 37023,
-      "normalized_sha256": "4cd1f08138245ae2457257edb2f5ad82c94f996aefa2cb23f4488890bb8f58eb",
-      "format_sha256": "4cd1f08138245ae2457257edb2f5ad82c94f996aefa2cb23f4488890bb8f58eb",
+      "sha256": "7eac7cd51a335ce4d59ee31219186b980d08bda26ac6892b161a26960b0b72d4",
+      "size": 37649,
+      "normalized_sha256": "7eac7cd51a335ce4d59ee31219186b980d08bda26ac6892b161a26960b0b72d4",
+      "format_sha256": "7eac7cd51a335ce4d59ee31219186b980d08bda26ac6892b161a26960b0b72d4",
       "format_kind": "gofmt"
     },
     "internal/scopechange/transaction_test.go": {
