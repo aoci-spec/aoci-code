@@ -42,11 +42,38 @@ All notable public changes to AOCI-CODE will be documented in this file.
   prove one current receipt, or a drifted source file (including a symlink
   replacing a managed regular file), Evidence, Composite, Scope, or Volume
   preimage, returns `stopped` across all domains.
+- Database Maintain (both no-argument / `scope="all"` Volumes Maintain and
+  explicit `scope="database"`, including aligned or blocked responses with zero
+  candidates) now folds `cognition_current` items out of
+  `database_cognition.items`, caps advisory lists with `list_truncation` totals
+  while preserving `summary` counts and complete current-page Evidence, and
+  caps its complete serialized response (including its trailing newline) to the
+  team transport budget `maintain_transport_budget_bytes` while keeping
+  `database_cognition_batch_evidence_bytes` as the multi-table Evidence-byte
+  upper bound. A single table whose Evidence exceeds
+  `database_cognition_batch_evidence_bytes` is still delivered alone without
+  truncation, and any single-table (or sample-free) response that still exceeds
+  `maintain_transport_budget_bytes` ships complete with
+  `transport_budget_exceeded: true` (omitted when within budget).
+- Maintain now records `semantic_threshold` from the same deduplicated
+  semantic-change count as `aoci_overview(check_only=true)` before Baseline
+  advances so transport-budget batch splitting never loses a reached threshold.
+  `aoci_update_entry` Apply passes its live post-Apply governance alignment and
+  remaining semantic-change count (excluding orphans) to the same pending
+  refresh status decision as `check_only`: unaligned Apply with remaining
+  semantic work reports `refresh_deferred_until_stable`, unaligned Apply with
+  zero remaining semantic work (such as orphan-only debt) reports
+  `refresh_required`, and aligned Apply reports `refresh_ready_for_overview`.
 
-Known limitation: in a repository root that is not a Git checkout, the
+Known limitations:
+
+- In a repository root that is not a Git checkout, the
 restore advice for an unreadable formal asset still names a `git -C` command
 that cannot run there; restore the files from your own copy instead.
-
+- After an authenticated session, the default (non-v2) `check_only` can report
+  `refresh_ready_for_overview` while governance is not yet aligned; the
+  `cognition-state/v2` checkpoint and Apply agree. An early Overview is
+  delivered and marked unreliable, so no stale cognition is claimed.
 
 ## v0.2.0-rc6
 

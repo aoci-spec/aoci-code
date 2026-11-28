@@ -110,16 +110,27 @@ timeouts are deliberately not part of selection identity.
 
 ## Batching and atomicity
 
-Targets sort by canonical `object_ref`. A page is bounded by object count and
-the complete canonical Evidence-byte sum. Machine defaults and bounds live only
-in `internal/machinecontract`; optional team keys
-`database_cognition_batch_objects` and
-`database_cognition_batch_evidence_bytes` may tune large projects, while local
-configuration cannot override them. The byte default (64 KiB) is the
-operative gate at real table sizes: a few KB per canonical table keeps a page
-inside a Host tool-result window while narrow tables still reach the object
-count. One oversized table is returned alone; Evidence is never truncated and
-no token predictor is used.
+Targets sort by canonical `object_ref`. A page is bounded by object count, the
+complete canonical Evidence-byte sum, and the team transport budget
+(`maintain_transport_budget_bytes`, measured over the complete serialized
+Maintain response including its trailing newline). Machine defaults and bounds
+live only in `internal/machinecontract`; optional team keys
+`database_cognition_batch_objects`, `database_cognition_batch_evidence_bytes`,
+and `maintain_transport_budget_bytes` may tune large projects, while local
+configuration cannot override them. `database_cognition_batch_evidence_bytes`
+(default 64 KiB) remains the upper bound on cumulative raw Table Evidence for
+multi-table pages, while `maintain_transport_budget_bytes` (default 24 KiB;
+40 KiB under Claude Code `init`) keeps the complete Maintain response —
+including aligned or blocked responses with zero candidates — inside the Host
+tool-result window by folding `cognition_current` items out of
+`database_cognition.items` and capping advisory lists with `list_truncation`
+totals while preserving complete `summary` counts and complete current-page
+Evidence. A single table whose own canonical Table Evidence exceeds
+`database_cognition_batch_evidence_bytes` is still allowed through alone as the
+page's first target without truncation, and when that single-table Maintain
+response also exceeds `maintain_transport_budget_bytes` it ships complete with
+`transport_budget_exceeded: true` (omitted when within budget); Evidence is
+never truncated and no token predictor is used.
 
 Every target must appear exactly once. Candidate order is irrelevant, but a
 missing, duplicate, additional, invalid, or stale item rejects the whole page.

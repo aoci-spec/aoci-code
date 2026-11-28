@@ -311,6 +311,48 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 		if result.DatabasePlan != nil {
 			databaseCount = result.DatabasePlan.TargetCount
 		}
+		if result.CodePlan == nil && databaseCount > 1 {
+			budget := maintainTransportBudget(loaded.cfg)
+			lockRelease := result.releasePlanLock
+			lo, hi := 1, databaseCount-1
+			var bestResult volumeMaintainResult
+			var bestData []byte
+			foundBest := false
+			for lo <= hi {
+				mid := lo + (hi-lo)/2
+				candidateResult := base
+				buildVolumeDatabaseCandidates(root, loaded, &candidateResult, mid)
+				if failure := finishVolumeMaintainResult(root, loaded, &candidateResult, requested, codeWork, observeRides, includeInstructions, refreshSession); failure != nil {
+					return failure
+				}
+				candidateResult.Metrics.DeterministicMs = elapsedMilliseconds(start)
+				candidateResult.Metrics.SemanticFiles = len(candidateResult.Candidates)
+				candidateData, candidateFits, candidateErr := maintainPayload(candidateResult, loaded.cfg)
+				if candidateErr != nil {
+					return failResult(&Fail{Code: errInternal, Msg: "volumes_maintain_result_invalid"})
+				}
+				if candidateFits && len(candidateData)+1 <= budget {
+					bestResult = candidateResult
+					bestData = candidateData
+					foundBest = true
+					lo = mid + 1
+				} else {
+					if mid == 1 && candidateFits && !foundBest {
+						bestResult = candidateResult
+						bestData = candidateData
+						foundBest = true
+					}
+					hi = mid - 1
+				}
+			}
+			if !foundBest {
+				return failResult(&Fail{Code: errInternal, Msg: "volumes_maintain_result_invalid"})
+			}
+			bestResult.releasePlanLock = lockRelease
+			result = bestResult
+			data = bestData
+			break
+		}
 		if databaseCount > 0 {
 			databaseLimit = databaseCount / 2
 		} else if narrowSiblingLimit > 0 {
@@ -340,7 +382,10 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 	}
 	response := maintainResponse(data, result, refreshSession)
 	if refreshSession != nil && !response.IsError {
-		refreshSession.noteSemanticThreshold(len(result.Candidates), loaded.cfg.CognitionRefreshThreshold)
+		refreshSession.noteSemanticThreshold(
+			semanticFactsFromVolumeGovernance(loaded, facts).Count,
+			loaded.cfg.CognitionRefreshThreshold,
+		)
 	}
 	ledgerResult := ledger.ResultOK
 	if result.Status == autoStatusStopped || response.IsError {
@@ -736,6 +781,9 @@ func buildVolumeDatabaseCandidates(root string, loaded *cognitionRepoCtx, result
 		return
 	}
 	result.DatabasePlan = &plan
+	if result.Batch.TransportBudgetBytes == 0 {
+		result.Batch.TransportBudgetBytes = maintainTransportBudget(loaded.cfg)
+	}
 	for _, candidate := range plan.Candidates {
 		change := cognition.ImpactChangeUpdate
 		if candidate.CognitionState == machinecontract.DatabaseCognitionMissing {

@@ -202,11 +202,11 @@ type autoResult struct {
 	Optimization            *cognitionOptimizationStatus `json:"optimization,omitempty"`
 }
 
-func applyAutoRefreshOutcome(result *autoResult, session *cognitionRefreshSession) {
+func applyAutoRefreshOutcome(result *autoResult, session *cognitionRefreshSession, hasPendingSemanticWork bool) {
 	if result == nil || session == nil {
 		return
 	}
-	receipt, status, reasons := session.autoRefreshOutcome(result.Receipt, result.Aligned)
+	receipt, status, reasons := session.autoRefreshOutcome(result.Receipt, result.Aligned, hasPendingSemanticWork)
 	result.Receipt = receipt
 	result.RefreshStatus = status
 	result.RefreshReasons = reasons

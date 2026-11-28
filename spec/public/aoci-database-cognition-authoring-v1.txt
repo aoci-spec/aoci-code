@@ -192,9 +192,20 @@ Credential environment names and timeout policy are not selection identity.
 6. Deterministic multi-table batches
 
 Actionable objects are sorted by canonical object_ref. One page is bounded by
-an object count and the sum of complete canonical Table Evidence bytes. A
-single table larger than the byte budget is delivered alone and is never
-truncated. The machine defaults and allowed bounds are owned only by
+an object count, the sum of complete canonical Table Evidence bytes
+(database_cognition_batch_evidence_bytes), and the team transport budget
+(maintain_transport_budget_bytes) measured over the complete serialized
+Maintain tool response including its trailing newline. Before cutting candidates
+or returning a no-candidate response (aligned or blocked), both ordinary Volumes
+Maintain and explicit scope="database" Maintain fold cognition_current items out
+of database_cognition.items and cap advisory lists with list_truncation totals
+while preserving complete summary counts and complete Table Evidence for every
+candidate in the issued page. A single table whose own canonical Table Evidence
+exceeds database_cognition_batch_evidence_bytes is still delivered alone as the
+first target without truncation; when a single-table (or sample-free) Maintain
+response still exceeds maintain_transport_budget_bytes, the response ships
+complete and sets transport_budget_exceeded: true (omitted when within budget).
+The machine defaults and allowed bounds are owned only by
 internal/machinecontract; optional team configuration may adjust them, while
 local configuration cannot override them.
 

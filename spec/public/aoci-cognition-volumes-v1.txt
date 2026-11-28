@@ -298,9 +298,11 @@ current machine batch of at most the team batch size — the configuration key
 ceiling EntriesBatchMaxItems=200 — cut earlier where the serialized response
 would exceed the team transport budget
 `maintain_transport_budget_bytes` (machine default 24 KiB, inclusive range
-16 KiB through 192 KiB; the batch always carries at least one candidate;
-Database candidates keep their own `database_cognition_batch_evidence_bytes`
-bound) or where its source would pass 20,000 lines of reading (a machine
+16 KiB through 192 KiB; the batch always carries at least one candidate, and
+if a single candidate still exceeds the budget it ships complete with
+`transport_budget_exceeded: true`; Database candidates are bounded by both
+`database_cognition_batch_evidence_bytes` and
+`maintain_transport_budget_bytes`) or where its source would pass 20,000 lines of reading (a machine
 constant; a larger file travels alone, and a candidate whose line count is not
 known never cuts) — and reports
 logical_plan, batch_identity, total_targets, max_entries,
