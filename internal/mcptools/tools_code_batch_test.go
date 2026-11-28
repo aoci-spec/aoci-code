@@ -308,22 +308,25 @@ func TestVolumeCodeIncompleteBatchReturnsRepairRequiredNamingMissingPaths(t *tes
 	t.Cleanup(func() { _ = textassets.SetActiveLocale(previousLocale) })
 
 	for _, tc := range []struct {
-		locale           string
-		wantActionSubstr string
-		wantManySubstr   string
-		forbidSubstr     string
+		locale               string
+		wantActionSubstr     string
+		wantNextActionSubstr string
+		wantManySubstr       string
+		forbidSubstr         string
 	}{
 		{
-			locale:           textassets.DefaultLocale,
-			wantActionSubstr: "Add the missing candidate(s) and resubmit the same complete batch",
-			wantManySubstr:   "+2 more",
-			forbidSubstr:     "unlocalized",
+			locale:               textassets.DefaultLocale,
+			wantActionSubstr:     "Add the missing candidate(s) and resubmit the same complete batch",
+			wantNextActionSubstr: "complete candidate list of the same issued batch",
+			wantManySubstr:       "+2 more",
+			forbidSubstr:         "unlocalized",
 		},
 		{
-			locale:           textassets.LegacyLocale,
-			wantActionSubstr: "补齐缺失候选后重交同一完整批次",
-			wantManySubstr:   "另有2个未列出",
-			forbidSubstr:     "非本Locale",
+			locale:               textassets.LegacyLocale,
+			wantActionSubstr:     "补齐缺失候选后重交同一完整批次",
+			wantNextActionSubstr: "用同一签发批次的完整候选清单补齐全部缺项",
+			wantManySubstr:       "另有2个未列出",
+			forbidSubstr:         "非本Locale",
 		},
 	} {
 		t.Run(tc.locale+"/single_missing_candidate", func(t *testing.T) {
@@ -360,10 +363,20 @@ func TestVolumeCodeIncompleteBatchReturnsRepairRequiredNamingMissingPaths(t *tes
 			codeBefore := readCodeBatchFormalAsset(t, root, "aoci.code.txt")
 			baselineBefore := readCodeBatchFormalAsset(t, root, filepath.Join(".aoci", "baseline.json"))
 
-			rejected := applyVolumeBatch(t, session, partialArgs)
+			rawRejected := callVolumeTool(t, session, "aoci_update_entry", partialArgs)
+			if strings.Contains(rawRejected, `"candidate_index":0`) || strings.Contains(rawRejected, `"candidate_index": 0`) {
+				t.Fatalf("missing-candidate finding must omit candidate_index rather than emitting 0:\n%s", rawRejected)
+			}
+			var rejected autoResult
+			if err := json.Unmarshal([]byte(rawRejected), &rejected); err != nil {
+				t.Fatal(err)
+			}
 			if rejected.Status != autoStatusRepairRequired || rejected.Applied != 0 || rejected.FormalWritesStarted ||
 				!rejected.PreserveOtherCandidates || len(rejected.Findings) != 1 {
 				t.Fatalf("incomplete batch must return zero-write repair_required with 1 finding: %#v", rejected)
+			}
+			if !strings.Contains(rejected.NextAction, tc.wantNextActionSubstr) {
+				t.Fatalf("top-level next_action must instruct adding all missing candidates from same issued batch: %q", rejected.NextAction)
 			}
 			if len(rejected.RetryScope) != 1 || rejected.RetryScope[0] != missing.ObjectRef {
 				t.Fatalf("retry_scope = %v, want [%s]", rejected.RetryScope, missing.ObjectRef)
@@ -409,10 +422,20 @@ func TestVolumeCodeIncompleteBatchReturnsRepairRequiredNamingMissingPaths(t *tes
 			}
 			codeBefore := readCodeBatchFormalAsset(t, root, "aoci.code.txt")
 
-			rejected := applyVolumeBatch(t, session, partialArgs)
+			rawRejected := callVolumeTool(t, session, "aoci_update_entry", partialArgs)
+			if strings.Contains(rawRejected, `"candidate_index":0`) || strings.Contains(rawRejected, `"candidate_index": 0`) {
+				t.Fatalf("many-missing summary finding must omit candidate_index rather than emitting 0:\n%s", rawRejected)
+			}
+			var rejected autoResult
+			if err := json.Unmarshal([]byte(rawRejected), &rejected); err != nil {
+				t.Fatal(err)
+			}
 			if rejected.Status != autoStatusRepairRequired || rejected.Applied != 0 || rejected.FormalWritesStarted ||
-				!rejected.PreserveOtherCandidates || len(rejected.Findings) != 1 {
+				!rejected.PreserveOtherCandidates || len(rejected.Findings) != 1 || len(rejected.RetryScope) != 0 {
 				t.Fatalf("many-missing incomplete batch must return 1 summary repair_required finding: %#v", rejected)
+			}
+			if !strings.Contains(rejected.NextAction, tc.wantNextActionSubstr) {
+				t.Fatalf("many-missing top-level next_action must instruct completing from the same issued batch (not generic field repair): %q", rejected.NextAction)
 			}
 			finding := rejected.Findings[0]
 			if finding.RuleCode != "code_candidate_batch_incomplete" || finding.Field != "entries" ||

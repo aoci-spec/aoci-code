@@ -167,6 +167,7 @@ var requiredEntryWriteMessages = map[string][]any{
 	"entry.repair.action.code_source_sha256":             nil,
 	"entry.repair.action.code_batch_id":                  nil,
 	"entry.repair.action.code_batch_incomplete":          nil,
+	"entry.repair.next_action.batch_incomplete":          nil,
 	"entry.repair.action.candidate":                      {"FRAS"},
 	"entry.repair.action.candidate_whole":                nil,
 	"entry.repair.action.object_missing":                 nil,
@@ -834,6 +835,9 @@ func handleMCPUpdateBatchReviewed(
 			true:  mcpContract(textassets.ContractMaintainActionUpdateRepair),
 			false: mcpContract(textassets.ContractMaintainActionUpdateStopped),
 		}[status == autoStatusRepairRequired]
+		if status == autoStatusRepairRequired && hasIncompleteBatchFinding(findings) {
+			nextAction = writeMessage("entry.repair.next_action.batch_incomplete")
+		}
 		if fail.GlobalStop != nil {
 			nextAction = fail.GlobalStop.SafeNextAction
 		}

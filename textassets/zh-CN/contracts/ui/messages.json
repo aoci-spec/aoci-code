@@ -530,6 +530,7 @@
   "entry.repair.cause.too_long": "%s包含%d个Unicode字符；机器上限为%d个Unicode字符。",
   "entry.repair.cause.too_many_items": "%s包含%d项；机器上限为%d。",
   "entry.repair.cause.volume": "候选volume_id与规范对象身份编码的Domain冲突。",
+  "entry.repair.next_action.batch_incomplete": "用同一签发批次的完整候选清单补齐全部缺项，保持已创作条目逐字节不变，再重新提交同一完整批次。",
   "entry.transaction.hint.recover_header": "先用原Header run完成Baseline/Application恢复，再重试当前治理批次",
   "entry.transaction.pending_header": "存在未完成Header治理事务，当前索引写入零执行",
   "entry.transaction.read_failed": "读取治理事务目录失败: %s",

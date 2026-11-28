@@ -202,6 +202,18 @@ func RepairRetryScope(findings []cognition.RepairFinding) []string {
 	return repairRetryScope(findings)
 }
 
+func hasIncompleteBatchFinding(findings []cognition.RepairFinding) bool {
+	for _, finding := range findings {
+		switch finding.RuleCode {
+		case "code_candidate_batch_incomplete",
+			"database_candidate_batch_incomplete",
+			"cognition_optimization_batch_incomplete":
+			return true
+		}
+	}
+	return false
+}
+
 // unquotedDirectoryFact reads the directory out of a "directory=<quoted>" machine
 // fact. The fact is quoted so that edge whitespace is visible to whoever reads the
 // raw finding; the localized cause quotes it again in the locale's own marks.

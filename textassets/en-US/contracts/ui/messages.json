@@ -530,6 +530,7 @@
   "entry.repair.cause.too_long": "%s contains %d Unicode characters; the machine maximum is %d Unicode characters.",
   "entry.repair.cause.too_many_items": "%s contains %d items; the machine maximum is %d.",
   "entry.repair.cause.volume": "The candidate volume_id conflicts with the domain encoded by its canonical object identity.",
+  "entry.repair.next_action.batch_incomplete": "Use the complete candidate list of the same issued batch to add every missing candidate, keep already-authored entries byte-for-byte unchanged, and resubmit the same complete batch.",
   "entry.transaction.hint.recover_header": "Use the original Header run to complete Baseline and Application recovery before retrying this governance batch",
   "entry.transaction.pending_header": "An unfinished Header governance transaction exists; the current index write performed zero operations",
   "entry.transaction.read_failed": "Could not read the governance transaction directory: %s",
