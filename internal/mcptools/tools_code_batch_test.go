@@ -650,6 +650,156 @@ func TestVolumeCodeOverSubmittedUnissuedTargetStaysStoppedAndControlsPreserved(t
 	})
 }
 
+func TestVolumeCodeIncompleteBatchReportsSubmittedBindingErrorsAndRejectsSymlinkSource(t *testing.T) {
+	t.Run("wrong_candidate_id_on_submitted_item_reported_in_first_round", func(t *testing.T) {
+		root := buildLargeCodeCandidateRepo(t, 6)
+		pinSingleBatch(t, root)
+		session := connectMCPClient(t, root)
+		maintain := maintainVolumeBatch(t, session)
+		plan := wireCodePlan(maintain)
+		missing := plan.Candidates[4]
+		corrupt := plan.Candidates[1]
+		other := plan.Candidates[2]
+
+		fullArgs := codeBatchArguments(plan)
+		fullEntries := fullArgs["entries"].([]map[string]any)
+		partialEntries := make([]map[string]any, 0, len(fullEntries)-1)
+		for i, entry := range fullEntries {
+			if i == 4 {
+				continue
+			}
+			copied := map[string]any{
+				"path":          entry["path"],
+				"source_sha256": entry["source_sha256"],
+				"candidate_id":  entry["candidate_id"],
+				"new_entry":     entry["new_entry"],
+			}
+			if i == 1 {
+				copied["candidate_id"] = other.CandidateID
+			}
+			partialEntries = append(partialEntries, copied)
+		}
+		codeBefore := readCodeBatchFormalAsset(t, root, "aoci.code.txt")
+
+		rejected := applyVolumeBatch(t, session, map[string]any{
+			"code_batch_id": plan.BatchID,
+			"entries":       partialEntries,
+		})
+		if rejected.Status != autoStatusRepairRequired || rejected.Applied != 0 || rejected.FormalWritesStarted {
+			t.Fatalf("expected zero-write repair_required: %#v", rejected)
+		}
+		foundIDMismatch, foundIncomplete := false, false
+		for _, f := range rejected.Findings {
+			if f.RuleCode == "code_candidate_id_mismatch" && f.Path == corrupt.Path && f.CandidateIndex == 2 &&
+				f.Field == "candidate_id" && f.Expected == corrupt.CandidateID && f.Actual == other.CandidateID {
+				foundIDMismatch = true
+			}
+			if f.RuleCode == "code_candidate_batch_incomplete" && f.Path == missing.Path {
+				foundIncomplete = true
+			}
+		}
+		if !foundIDMismatch || !foundIncomplete {
+			t.Fatalf("first round must report both candidate_id_mismatch and missing target: %+v", rejected.Findings)
+		}
+		scopeJoined := strings.Join(rejected.RetryScope, ",")
+		if !strings.Contains(scopeJoined, corrupt.ObjectRef) || !strings.Contains(scopeJoined, missing.ObjectRef) {
+			t.Fatalf("retry_scope must include both corrupt and missing targets: %v", rejected.RetryScope)
+		}
+		assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
+	})
+
+	t.Run("wrong_source_sha256_on_submitted_item_reported_in_first_round", func(t *testing.T) {
+		root := buildLargeCodeCandidateRepo(t, 6)
+		pinSingleBatch(t, root)
+		session := connectMCPClient(t, root)
+		maintain := maintainVolumeBatch(t, session)
+		plan := wireCodePlan(maintain)
+		missing := plan.Candidates[4]
+		corrupt := plan.Candidates[1]
+		badSHA := oneHexTypo(corrupt.SourceSHA256)
+
+		fullArgs := codeBatchArguments(plan)
+		fullEntries := fullArgs["entries"].([]map[string]any)
+		partialEntries := make([]map[string]any, 0, len(fullEntries)-1)
+		for i, entry := range fullEntries {
+			if i == 4 {
+				continue
+			}
+			copied := map[string]any{
+				"path":          entry["path"],
+				"source_sha256": entry["source_sha256"],
+				"candidate_id":  entry["candidate_id"],
+				"new_entry":     entry["new_entry"],
+			}
+			if i == 1 {
+				copied["source_sha256"] = badSHA
+			}
+			partialEntries = append(partialEntries, copied)
+		}
+
+		rejected := applyVolumeBatch(t, session, map[string]any{
+			"code_batch_id": plan.BatchID,
+			"entries":       partialEntries,
+		})
+		if rejected.Status != autoStatusRepairRequired || rejected.Applied != 0 || rejected.FormalWritesStarted {
+			t.Fatalf("expected zero-write repair_required: %#v", rejected)
+		}
+		foundSHAMismatch, foundIncomplete := false, false
+		for _, f := range rejected.Findings {
+			if f.RuleCode == "code_candidate_source_sha256_mismatch" && f.Path == corrupt.Path && f.CandidateIndex == 2 &&
+				f.Field == "source_sha256" && f.Expected == corrupt.SourceSHA256 && f.Actual == badSHA {
+				foundSHAMismatch = true
+			}
+			if f.RuleCode == "code_candidate_batch_incomplete" && f.Path == missing.Path {
+				foundIncomplete = true
+			}
+		}
+		if !foundSHAMismatch || !foundIncomplete {
+			t.Fatalf("first round must report both source_sha256_mismatch and missing target: %+v", rejected.Findings)
+		}
+	})
+
+	t.Run("omitted_source_replaced_by_same_bytes_symlink_stays_stopped", func(t *testing.T) {
+		root := buildLargeCodeCandidateRepo(t, 5)
+		pinSingleBatch(t, root)
+		session := connectMCPClient(t, root)
+		maintain := maintainVolumeBatch(t, session)
+		plan := wireCodePlan(maintain)
+		omitted := plan.Candidates[2]
+		omittedFull := filepath.Join(root, filepath.FromSlash(omitted.Path))
+		origBytes, err := os.ReadFile(omittedFull)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outsideCopy := filepath.Join(t.TempDir(), "identical.go")
+		if err := os.WriteFile(outsideCopy, origBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(omittedFull); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideCopy, omittedFull); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+
+		fullArgs := codeBatchArguments(plan)
+		fullEntries := fullArgs["entries"].([]map[string]any)
+		partialEntries := append([]map[string]any{}, fullEntries[:2]...)
+		partialEntries = append(partialEntries, fullEntries[3:]...)
+		codeBefore := readCodeBatchFormalAsset(t, root, "aoci.code.txt")
+
+		rejected := applyVolumeBatch(t, session, map[string]any{
+			"code_batch_id": plan.BatchID,
+			"entries":       partialEntries,
+		})
+		if rejected.Status != autoStatusStopped || rejected.Applied != 0 || rejected.FormalWritesStarted ||
+			rejected.PreserveOtherCandidates || len(rejected.RetryScope) != 0 {
+			t.Fatalf("omitted source replaced by symlink must stay stopped, got %#v", rejected)
+		}
+		assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
+	})
+}
+
 func oneHexTypo(value string) string {
 	if strings.HasSuffix(value, "0") {
 		return strings.TrimSuffix(value, "0") + "1"

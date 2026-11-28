@@ -97,6 +97,38 @@ func TestCodeCandidateReceiptRejectsPartialAndStaleSubmission(t *testing.T) {
 	if err == nil || err.Error() != "code_candidate_plan_stale" {
 		t.Fatalf("drifted source with partial submission must return code_candidate_plan_stale, got %v", err)
 	}
+	// Replacing an omitted target with a symlink to an identical-bytes copy must still return plan_stale.
+	symlinkRoot := t.TempDir()
+	symlinkCandidates := materializeCodeCandidates(t, symlinkRoot, codeCandidates(4))
+	symlinkPlan, err := BuildPlan(symlinkRoot, strings.Repeat("a", 64), strings.Repeat("b", 64), "aoci.code.txt",
+		strings.Repeat("c", 64), symlinkCandidates, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	omittedPath := filepath.Join(symlinkRoot, filepath.FromSlash(symlinkPlan.Candidates[3].Path))
+	origBytes, err := os.ReadFile(omittedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPath := filepath.Join(t.TempDir(), "copy.go")
+	if err := os.WriteFile(copyPath, origBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(omittedPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(copyPath, omittedPath); err == nil {
+		symlinkSubs := make([]Submission, 0, 3)
+		for _, candidate := range symlinkPlan.Candidates[:3] {
+			symlinkSubs = append(symlinkSubs, Submission{ObjectRef: candidate.ObjectRef,
+				CandidateID: candidate.CandidateID, SourceSHA256: candidate.SourceSHA256})
+		}
+		if _, err := ValidateSubmission(symlinkRoot, symlinkPlan.BatchID, symlinkPlan.CompositeIdentity,
+			symlinkPlan.ScopePolicyIdentity, symlinkPlan.CodeVolumePath, symlinkPlan.CodeVolumeSHA256,
+			symlinkSubs, false); err == nil || err.Error() != "code_candidate_plan_stale" {
+			t.Fatalf("symlink replacing omitted source with identical bytes must return code_candidate_plan_stale, got %v", err)
+		}
+	}
 }
 
 // Packing looks only at deterministic order and the cap, not at entry semantics. Wherever the host points R in the previous batch, outside this batch

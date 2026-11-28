@@ -174,7 +174,11 @@ func matchSubmission(root string, receipt Receipt, submissions []Submission) err
 			issued[target.ObjectRef] = true
 		}
 		seen := make(map[string]bool, len(submissions))
-		for _, item := range submissions {
+		normalized := make([]Submission, 0, len(submissions))
+		for index, item := range submissions {
+			if item.CandidateIndex == 0 {
+				item.CandidateIndex = index + 1
+			}
 			if item.ObjectRef == "" || item.CandidateID == "" || item.SourceSHA256 == "" || seen[item.ObjectRef] {
 				return fmt.Errorf("code_candidate_duplicate_or_invalid")
 			}
@@ -182,13 +186,18 @@ func matchSubmission(root string, receipt Receipt, submissions []Submission) err
 				return fmt.Errorf("code_candidate_batch_mismatch")
 			}
 			seen[item.ObjectRef] = true
+			normalized = append(normalized, item)
 		}
 		if !receiptSourcesCurrent(root, receipt) {
 			return fmt.Errorf("code_candidate_plan_stale")
 		}
-		missing := make([]Target, 0, len(receipt.Targets)-len(seen))
+		issues, used, matched := submissionIssues(receipt, normalized)
+		if !matched {
+			return fmt.Errorf("code_candidate_batch_mismatch")
+		}
+		missing := make([]Target, 0, len(receipt.Targets)-len(used))
 		for _, target := range receipt.Targets {
-			if !seen[target.ObjectRef] {
+			if !used[target.ObjectRef] {
 				missing = append(missing, target)
 			}
 		}
@@ -197,6 +206,7 @@ func matchSubmission(root string, receipt Receipt, submissions []Submission) err
 			ExpectedCount:  len(receipt.Targets),
 			ActualCount:    len(submissions),
 			MissingTargets: missing,
+			Issues:         issues,
 		}
 	}
 	submitted := map[string]Submission{}
@@ -209,7 +219,7 @@ func matchSubmission(root string, receipt Receipt, submissions []Submission) err
 		}
 		submitted[item.ObjectRef] = item
 	}
-	issues, matched := submissionIssues(receipt, submissions)
+	issues, _, matched := submissionIssues(receipt, submissions)
 	if !matched {
 		return fmt.Errorf("code_candidate_batch_mismatch")
 	}
@@ -262,12 +272,39 @@ func resolveExactSubmissionReceipt(root, compositeIdentity, scopePolicyIdentity,
 
 func receiptSourcesCurrent(root string, receipt Receipt) bool {
 	for _, target := range receipt.Targets {
+		if !isManagedRegularFile(root, target.Path) {
+			return false
+		}
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(target.Path)))
 		if err != nil {
 			return false
 		}
 		digest := sha256.Sum256(data)
 		if hex.EncodeToString(digest[:]) != target.SourceSHA256 {
+			return false
+		}
+	}
+	return true
+}
+
+func isManagedRegularFile(root, relPath string) bool {
+	rel, err := afs.NormalizeRelPath(relPath)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(rel, "/")
+	current := root
+	for index, part := range parts {
+		current = filepath.Join(current, part)
+		info, statErr := os.Lstat(current)
+		if statErr != nil || info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+		if index < len(parts)-1 {
+			if !info.IsDir() {
+				return false
+			}
+		} else if !info.Mode().IsRegular() {
 			return false
 		}
 	}
@@ -292,7 +329,7 @@ func submissionExactlyMatches(receipt Receipt, submissions []Submission) bool {
 	return len(targets) == 0
 }
 
-func submissionIssues(receipt Receipt, submissions []Submission) ([]SubmissionIssue, bool) {
+func submissionIssues(receipt Receipt, submissions []Submission) ([]SubmissionIssue, map[string]bool, bool) {
 	byObject := make(map[string]Target, len(receipt.Targets))
 	byCandidate := make(map[string]Target, len(receipt.Targets))
 	for _, target := range receipt.Targets {
@@ -313,7 +350,7 @@ func submissionIssues(receipt Receipt, submissions []Submission) ([]SubmissionIs
 			pathSourceMatches := item.SourceSHA256 == pathTarget.SourceSHA256
 			candidateSourceMatches := item.SourceSHA256 == candidateTarget.SourceSHA256
 			if pathSourceMatches == candidateSourceMatches {
-				return nil, false
+				return nil, nil, false
 			}
 			if candidateSourceMatches {
 				target = candidateTarget
@@ -322,7 +359,7 @@ func submissionIssues(receipt Receipt, submissions []Submission) ([]SubmissionIs
 			target, ok = candidateTarget, true
 		}
 		if !ok || used[target.ObjectRef] {
-			return nil, false
+			return nil, nil, false
 		}
 		used[target.ObjectRef] = true
 		base := SubmissionIssue{CandidateIndex: candidateIndex, Path: target.Path, ObjectRef: target.ObjectRef}
@@ -345,7 +382,7 @@ func submissionIssues(receipt Receipt, submissions []Submission) ([]SubmissionIs
 			issues = append(issues, issue)
 		}
 	}
-	return issues, len(used) == len(receipt.Targets)
+	return issues, used, len(used) == len(submissions)
 }
 
 func LoadReceipt(root, batchID string) (Receipt, error) {

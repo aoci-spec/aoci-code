@@ -205,15 +205,19 @@ func RepairRetryScope(findings []cognition.RepairFinding) []string {
 }
 
 func hasIncompleteBatchFinding(findings []cognition.RepairFinding) bool {
+	if len(findings) == 0 {
+		return false
+	}
 	for _, finding := range findings {
 		switch finding.RuleCode {
 		case "code_candidate_batch_incomplete",
 			"database_candidate_batch_incomplete",
 			"cognition_optimization_batch_incomplete":
-			return true
+		default:
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // unquotedDirectoryFact reads the directory out of a "directory=<quoted>" machine
