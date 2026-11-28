@@ -2,11 +2,15 @@ package mcptools
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
@@ -76,6 +80,89 @@ func TestObserveReviewRidesWithTheBatchUnderAuto(t *testing.T) {
 	// A spent digest on an aligned repository is a no-op, never a fault.
 	if again := applyVolumeBatch(t, session, arguments); again.ObserveReview == nil || again.ObserveReview.Status != machinecontract.ObserveReviewStatusNotPending {
 		t.Fatalf("a spent review is not reported as not_pending: %#v", again.ObserveReview)
+	}
+}
+
+func TestRejectedBatchDoesNotAcknowledgeObserveReview(t *testing.T) {
+	for _, defect := range []string{"incomplete", "bad_binding", "empty_entries", "fras", "budget", "first_write_failure"} {
+		t.Run(defect, func(t *testing.T) {
+			root := pendingObserveRepoWithWork(t, config.AutomationModeAuto)
+			if defect == "budget" {
+				// Establish the policy before changing the Observe file again.
+				activateEnforceBudget(t, root)
+				writeVolumeTestFile(t, root, "main_test.go", "package sample\n// pending review after the budget change\n")
+			}
+			writeVolumeTestFile(t, root, "second.go", "package sample\n\nfunc Second() int { return 3 }\n")
+			maintain := maintainResultOf(t, root)
+			if len(maintain.Candidates) < 2 || maintain.ObserveReview == nil || maintain.Governance.ManagedScope.ObservedPendingReview != 1 {
+				t.Fatalf("fixture must issue multiple Entries and one review: candidates=%d review=%#v", len(maintain.Candidates), maintain.ObserveReview)
+			}
+			arguments := codeBatchArguments(wireCodePlan(maintain))
+			arguments["observe_review"] = map[string]any{"review_digest": maintain.ObserveReview.ReviewDigest, "reviewed_by": "codex-agent"}
+			entries := arguments["entries"].([]map[string]any)
+			beforeBaseline := volumeFileText(t, root, ".aoci/baseline.json")
+			beforeCode := volumeFileText(t, root, "aoci.code.txt")
+			switch defect {
+			case "incomplete":
+				arguments["entries"] = entries[:1]
+			case "bad_binding":
+				entries[0]["candidate_id"] = strings.Repeat("f", 64)
+			case "empty_entries":
+				arguments["entries"] = []map[string]any{}
+			case "fras":
+				entries[0]["new_entry"] = filepath.Base(entries[0]["path"].(string)) + "[CD5S]: F:" + strings.Repeat("x", 1000) + " | R:- | A:- | S:-"
+			case "budget":
+				relations := make([]string, 8)
+				for i := range relations {
+					relations[i] = fmt.Sprintf("code:src/relation%02d.go", i)
+				}
+				entries[0]["new_entry"] = filepath.Base(entries[0]["path"].(string)) + "[CD3S]: F:fixture | R:" + strings.Join(relations, ",") + " | A:- | S:-"
+			case "first_write_failure":
+				previous := writeAtomicIndex
+				writeAtomicIndex = func(string, []byte, string) error { return errors.New("injected first Entry write failure") }
+				t.Cleanup(func() { writeAtomicIndex = previous })
+			}
+			result := applyVolumeBatch(t, connectMCPClient(t, root), arguments)
+			if result.Status == autoStatusApplied || result.Applied != 0 || result.FormalWritesStarted || result.ObserveReview != nil {
+				t.Errorf("a rejected batch recorded a review or claimed writes: status=%s review=%#v", result.Status, result.ObserveReview)
+			}
+			expectedRule := map[string]string{
+				"bad_binding": "code_candidate_id_mismatch",
+				"fras":        "fras_f_too_long",
+				"budget":      "entry_field_budget_exceeded",
+			}[defect]
+			if expectedRule != "" && !slices.ContainsFunc([]cognition.RepairFinding(result.Findings), func(finding cognition.RepairFinding) bool { return finding.RuleCode == expectedRule }) {
+				t.Errorf("fixture did not exercise %s: %+v", expectedRule, result.Findings)
+			}
+			if beforeBaseline != volumeFileText(t, root, ".aoci/baseline.json") || beforeCode != volumeFileText(t, root, "aoci.code.txt") {
+				t.Error("rejected batch changed the Baseline or Code Volume")
+			}
+			if after := maintainResultOf(t, root); after.Governance.ManagedScope.ObservedPendingReview != 1 ||
+				after.ObserveReview == nil || after.ObserveReview.ReviewDigest != maintain.ObserveReview.ReviewDigest {
+				t.Error("the original Observe review must still be pending")
+			}
+		})
+	}
+}
+
+func TestObserveReviewDriftDuringEntryCommitKeepsNewEvidencePending(t *testing.T) {
+	root := pendingObserveRepoWithWork(t, config.AutomationModeAuto)
+	maintain := maintainResultOf(t, root)
+	arguments := codeBatchArguments(wireCodePlan(maintain))
+	arguments["observe_review"] = map[string]any{"review_digest": maintain.ObserveReview.ReviewDigest, "reviewed_by": "codex-agent"}
+	previous := beforeVolumeBatchCommitLocked
+	beforeVolumeBatchCommitLocked = func(root string) {
+		writeVolumeTestFile(t, root, "notes.txt", "different Observe bytes after the submitted review\n")
+	}
+	t.Cleanup(func() { beforeVolumeBatchCommitLocked = previous })
+	result := applyVolumeBatch(t, connectMCPClient(t, root), arguments)
+	if result.Status != autoStatusApplied || result.Applied != 1 || result.Aligned || !result.FormalWritesStarted ||
+		result.ObserveReview != nil || result.ObserveReviewCurrent == nil ||
+		result.ObserveReviewCurrent.ReviewDigest == maintain.ObserveReview.ReviewDigest {
+		t.Fatalf("the committed Entry should be reported and the changed review remain pending: %#v", result)
+	}
+	if after := maintainResultOf(t, root); after.Governance.ManagedScope.ObservedPendingReview != 1 {
+		t.Fatal("an unseen Observe change was acknowledged")
 	}
 }
 
