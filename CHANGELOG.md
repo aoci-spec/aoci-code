@@ -90,6 +90,13 @@ that cannot run there; restore the files from your own copy instead.
   `refresh_ready_for_overview` while governance is not yet aligned; the
   `cognition-state/v2` checkpoint and Apply agree. An early Overview is
   delivered and marked unreliable, so no stale cognition is claimed.
+- A program other than AOCI that rewrites an unchanged formal Volume in the
+  instant between the final fingerprint check and the Baseline save can still
+  have that Volume's planned fingerprint recorded; AOCI assumes no concurrent
+  writer of the same privilege edits formal assets during an Apply.
+- When `.aoci/baseline.json` is a symbolic link (unsupported), a zero-change
+  resubmission reports `formal_writes_started: true` because the Baseline
+  digest cannot be read; nothing is written.
 
 ## v0.2.0-rc6
 
