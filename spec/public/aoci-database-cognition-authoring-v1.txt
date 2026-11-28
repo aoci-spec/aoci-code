@@ -52,11 +52,15 @@ existing Database Volume.
 When the Volume is absent, Maintain remains read-only. Without accepted Evidence
 it returns snapshot_or_repair_evidence. With accepted Evidence and outstanding
 Code authoring, it issues the Code work first. Once Code governance is ready,
-the shared next action is bootstrap_database_cognition. Required Observe review
-is completed before Bootstrap. In auto mode, baseline accept can create the
-Volume when Code is ready. If Code governance is pending, acceptance succeeds
-and reports database_bootstrap_deferred with the next action. After Code aligns,
-the Host runs Bootstrap when the shared verdict requests it. Bootstrap creates
+the shared next action is bootstrap_database_cognition. Bootstrap requires
+the Code Volume to match its Baseline and required Observe review to be complete.
+In auto mode, baseline accept can create the Volume when governance prerequisites
+are met. Otherwise successful acceptance reports database_bootstrap_deferred
+with the shared safe_next_action, such as scan_to_establish_baseline, Code
+authoring, or formal asset restoration. When more sources owe Evidence, it also
+reports the source IDs in evidence_sources so the Host can snapshot and accept
+their Evidence. The Host runs Bootstrap when the shared verdict requests it.
+Bootstrap creates
 the Database descriptor and marker-only Volume under the Database Cognition
 Bootstrap contract. D1 does not create, delete, or
 declare a Volume; write Root or Meta; migrate a Legacy repository; infer a
@@ -102,7 +106,8 @@ Given reliable current Evidence, the formal Database Entry, and this binding:
   identities match;
 - evidence_unavailable: reliable saved Evidence cannot be obtained;
 - evidence_invalid: saved Evidence is damaged or non-canonical;
-- source_disabled: the configured source is disabled.
+- source_disabled: the configured source is disabled. The source remains visible
+  in status. It blocks governance only when a formal table Entry depends on it.
 
 Unavailable is never empty. Snapshot and Verify never refresh cognition
 bindings. Evidence Baseline acceptance never makes cognition current. A rename
@@ -256,7 +261,9 @@ The existing database CLI group adds:
 It reports the stable assessment schema, configured source count, Database
 Volume state, Evidence and Entry counts, all cognition-state counts,
 network_accessed=false, and a next_action token. It reads only local files.
-Database Maintain exposes the same assessment through the existing MCP tool.
+When Database work is owed, status projects the next action from shared Volumes
+governance. Database Maintain uses the same assessment for an absent Volume and
+reports the batch step after it issues table candidates.
 Database alignment is not presented as overall Code or repository alignment.
 
 The MCP tool set remains exactly nine. Ordinary Overview and check_only

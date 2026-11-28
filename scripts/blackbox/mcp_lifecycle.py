@@ -1632,8 +1632,8 @@ def suite_governance_database_before_code(rep, work):
     connection.close()
     session = None
     try:
-        def command(*args, expect_ok=True):
-            rc, value, out, errs = cli(fx, *args, expect_ok=expect_ok)
+        def command(*args, expect_ok=True, repository=fx):
+            rc, value, out, errs = cli(repository, *args, expect_ok=expect_ok)
             if expect_ok:
                 assert rc == 0, (args, out[:300], errs[:300])
             return rc, value
@@ -1670,12 +1670,19 @@ def suite_governance_database_before_code(rep, work):
         assert not err and jload(disabled_text).get("aligned"), disabled_text[:350]
 
         command(*source_add, "--replace")
+        backup_add = ("database", "source", "add", "--source-id", "backup", "--engine", "sqlite", "--path", db_path)
+        command(*backup_add)
         no_evidence, _, err = maintain(session)
         assert not err and no_evidence.get("next_action") == "snapshot_or_repair_evidence", no_evidence.get("next_action")
         next_step("snapshot_or_repair_evidence")
         _, snapshot = command("database", "snapshot", "--source", "local")
-        _, accepted = command("database", "baseline", "accept", "--source", "local",
-                              "--snapshot-sha", snapshot["source_snapshot_sha256"])
+        accept = ("database", "baseline", "accept", "--source", "local", "--snapshot-sha", snapshot["source_snapshot_sha256"])
+        _, partial = command(*accept)
+        deferred = partial.get("database_bootstrap_deferred") or {}
+        assert deferred.get("safe_next_action") == "snapshot_or_repair_evidence" and deferred.get("evidence_sources") == ["backup"], deferred
+        next_step("snapshot_or_repair_evidence")
+        command(*backup_add, "--replace", "--disabled")
+        _, accepted = command(*accept)
         rc, too_early = command("database", "cognition", "bootstrap", expect_ok=False)
         diagnostic = too_early.get("details") or {}
         assert rc != 0 and diagnostic.get("cause_code") == "database_bootstrap_code_governance_not_ready", too_early
@@ -1689,6 +1696,8 @@ def suite_governance_database_before_code(rep, work):
         db_only_text, err = text_of(session.call("aoci_maintain", {"scope": "database"}))
         db_only = jload(db_only_text)
         assert not err and not db_only.get("aligned") and db_only.get("next_action") == maintain_action, db_only_text[:350]
+        _, db_status = command("database", "cognition", "status")
+        assert db_status.get("next_action") == maintain_action and db_status.get("evidence_table_count") == 1, db_status
 
         tested_sibling = False
         for _ in range(30):
@@ -1734,6 +1743,9 @@ def suite_governance_database_before_code(rep, work):
         database_batch = database.get("database_plan") or {}
         tables = database.get("candidates") or []
         assert not err and len(tables) == 1 and tables[0].get("domain") == "database", tables
+        _, db_status = command("database", "cognition", "status")
+        assert db_status.get("blocking_source_count") == 0 and any(
+            s.get("source_id") == "backup" and s.get("state") == "source_disabled" for s in db_status.get("sources", [])), db_status
         next_step(maintain_action)
         table_text, err = text_of(session.call("aoci_update_entry", {"batch_id": database_batch["batch_id"],
             "entries": [{"object_ref": tables[0]["object_ref"], "candidate_id": tables[0]["candidate_id"],
@@ -1741,7 +1753,23 @@ def suite_governance_database_before_code(rep, work):
         assert not err and (jload(table_text).get("terminal_proof") or {}).get("aligned"), table_text[:350]
         assert aligned(fx)[0], "Verify must finish aligned"
         next_step("none")
-        rep.rec("governance", name, "PASS", "Code authoring → Bootstrap → table authoring → aligned")
+
+        command(*source_add, "--replace", "--disabled")
+        blocked, _, err = maintain(session)
+        findings = (blocked.get("governance") or {}).get("findings") or []
+        assert not err and blocked.get("status") == "stopped" and any(
+            f.get("code") == "database_source_disabled" and f.get("target") == tables[0]["object_ref"] for f in findings), findings
+        command(*source_add, "--replace")
+        assert aligned(fx)[0], "restoring the bound source must restore alignment"
+
+        unscanned = deploy("a", work, "gov-database-before-scan")
+        command("init", "--locale", "en-US", repository=unscanned)
+        command(*source_add, repository=unscanned)
+        _, early_snapshot = command("database", "snapshot", "--source", "local", repository=unscanned)
+        _, early_accept = command(*accept[:-1], early_snapshot["source_snapshot_sha256"], repository=unscanned)
+        early = early_accept.get("database_bootstrap_deferred") or {}
+        assert early.get("safe_next_action") == "scan_to_establish_baseline", early_accept
+        rep.rec("governance", name, "PASS", "Evidence and scan deferrals, Code → Bootstrap → table alignment, disabled sources")
     except (AssertionError, KeyError) as error:
         rep.rec("governance", name, "FAIL", str(error))
     finally:

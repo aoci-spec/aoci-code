@@ -176,19 +176,20 @@ func handleDatabaseMaintain(root, mcpServiceVersion, requestedScope string) *mcp
 		result.Status = autoStatusApplied
 		result.Aligned = true
 	case assessment.DatabaseVolumeState == cognition.AssetAbsent:
-		if loaded.set.LayoutMode == cognition.LayoutVolumesV1 && assessment.NextAction == machinecontract.DatabaseCognitionActionBootstrapVolume {
+		if loaded.set.LayoutMode == cognition.LayoutVolumesV1 {
 			facts, err := volumegovernance.Assess(root, loaded.cfg, loaded.set)
 			if err != nil {
 				return failResult(&Fail{Code: errIndexInvalid, Msg: "volumes_governance_assess_failed"})
 			}
-			result.NextAction = facts.NextRequiredAction
-			result.Assessment.NextAction = facts.NextRequiredAction
+			result.Assessment = facts.DatabaseCognitionReport()
+			result.NextAction = result.Assessment.NextAction
 		}
 		result.Findings = append(result.Findings, result.NextAction)
 	case assessment.BlockingSourceCount > 0 || assessment.Summary.Orphan+assessment.Summary.EvidenceUnavailable+assessment.Summary.EvidenceInvalid+assessment.Summary.SourceDisabled > 0:
 		for _, source := range assessment.Sources {
 			// A declared-only source blocks nothing, so it is no finding here.
-			if source.State != machinecontract.DatabaseCognitionCurrent && source.State != machinecontract.DatabaseCognitionEngineNotImplemented {
+			if source.State != machinecontract.DatabaseCognitionCurrent && source.State != machinecontract.DatabaseCognitionEngineNotImplemented &&
+				source.State != machinecontract.DatabaseCognitionSourceDisabled {
 				result.Findings = append(result.Findings, source.State+": "+source.SourceID)
 			}
 		}

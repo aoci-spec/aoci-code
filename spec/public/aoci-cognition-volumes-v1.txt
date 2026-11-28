@@ -197,7 +197,7 @@ scope, safe business-source inventory, existing Baseline and Database Binding,
 accepted saved Database Evidence, cognition budget, relations, and current
 transaction/recovery state. The assessment is not a new public protocol
 family, Baseline, or authority. Given identical formal bytes, Baseline,
-configuration, and Evidence, all four consumers must agree on layout, enabled
+configuration, and Evidence, the consumers must agree on layout, enabled
 domains, structural validity, governance alignment, object/source/binding
 counts, drift, Evidence and Binding state, budget, pending work, blockers, and
 the one next required action. It always reports network_accessed=false.
@@ -210,7 +210,11 @@ Evidence and current bindings; AOCI never connects to obtain them.
 
 For an enabled, collectable source with accepted Evidence and no Database
 Volume, the shared decision keeps Code authoring and required Observe review
-ahead of bootstrap_database_cognition. Outstanding Code siblings still
+ahead of bootstrap_database_cognition. Auto acceptance and Database Cognition
+status project the shared next action for pending work, including missing Code
+Baseline, missing Evidence for another source, and formal asset restoration.
+A disabled source contributes a blocker only for formal table Entries that
+depend on it. Outstanding Code siblings still
 complete through their issued batches. Closing Code reports Bootstrap as the
 next step and keeps governance unaligned until Database authoring completes.
 

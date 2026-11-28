@@ -9,6 +9,12 @@ All notable public changes to AOCI-CODE will be documented in this file.
   when Bootstrap is deferred. Once Code and required Observe review are
   complete, Guide, Maintain, Check, Verify, the status page, and the Apply
   terminal proof direct the Host to Bootstrap the Database Volume.
+- Database Cognition status and auto acceptance follow the shared next action.
+  Auto acceptance identifies sources still owing Evidence or prompts for `scan`
+  when the Code Baseline is absent. Both Bootstrap entry points stop before
+  formal writes if Code Volume bytes conflict with their Baseline. Disabled
+  sources without formal table Entries remain visible and carry no authoring
+  blocker.
 
 ## v0.2.0-rc6
 

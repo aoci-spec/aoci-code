@@ -242,7 +242,8 @@ func inspectCognitionVolumeAlignment(
 		for _, source := range database.Sources {
 			// A declared-only source blocks nothing, as Maintain answers
 			// (audit G2-03).
-			if source.State != machinecontract.DatabaseCognitionCurrent && source.State != machinecontract.DatabaseCognitionEngineNotImplemented {
+			if source.State != machinecontract.DatabaseCognitionCurrent && source.State != machinecontract.DatabaseCognitionEngineNotImplemented &&
+				source.State != machinecontract.DatabaseCognitionSourceDisabled {
 				findings = append(findings, source.State+": source:"+source.SourceID)
 			}
 		}

@@ -148,6 +148,25 @@ func TestEvidenceBlockerSummaryCountsObjectsNotSources(t *testing.T) {
 	}
 }
 
+func TestDisabledSourceBlocksOnlyForItsFormalEntries(t *testing.T) {
+	root, sources := databaseFixture(t, []string{"users"}, nil)
+	disabled := sources[0]
+	disabled.SourceID, disabled.Enabled = "deactivated", false
+	sources = append(sources, disabled)
+	state := baseline.NewBaseline(nil)
+	assessment := Assess(root, sources, loadFixtureSet(t, root), state)
+	if assessment.BlockingSourceCount != 0 || assessment.Summary.Missing != 1 ||
+		assessment.Sources[0].State != machinecontract.DatabaseCognitionSourceDisabled {
+		t.Fatalf("unused disabled source must stay visible without blocking: %+v", assessment)
+	}
+	writeDatabaseVolume(t, root, []string{"users", "another"})
+	sources[0].Enabled = false
+	assessment = Assess(root, sources, loadFixtureSet(t, root), state)
+	if assessment.CognitionCurrent || assessment.BlockingSourceCount != 1 || assessment.Summary.SourceDisabled != 2 {
+		t.Fatalf("only the disabled source with Entries must block, once: %+v", assessment)
+	}
+}
+
 func TestSavedEvidenceMustMatchCurrentSourceSelection(t *testing.T) {
 	root, sources := databaseFixture(t, []string{"users"}, nil)
 	set := loadFixtureSet(t, root)

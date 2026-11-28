@@ -10,8 +10,15 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/databasebootstrap"
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 	"github.com/spf13/cobra"
 )
+
+type deferredDatabaseBootstrap struct {
+	databasebootstrap.Diagnostic
+	EvidenceSources []string `json:"evidence_sources,omitempty"`
+}
 
 func newDatabaseBaselineCmd() *cobra.Command {
 	command := &cobra.Command{Use: "baseline", Short: cliMessage("cli.short.database_baseline")}
@@ -47,14 +54,14 @@ func newDatabaseBaselineAcceptCmd() *cobra.Command {
 				return databaseBootstrapExitError(err)
 			}
 			result := struct {
-				Version                   int                           `json:"version"`
-				SourceID                  string                        `json:"source_id"`
-				SourceSnapshotSHA256      string                        `json:"source_snapshot_sha256"`
-				AcceptedTables            int                           `json:"accepted_tables"`
-				BaselineRef               string                        `json:"baseline_ref"`
-				BusinessDataRead          bool                          `json:"business_data_read"`
-				DatabaseBootstrap         *databasebootstrap.Result     `json:"database_bootstrap,omitempty"`
-				DatabaseBootstrapDeferred *databasebootstrap.Diagnostic `json:"database_bootstrap_deferred,omitempty"`
+				Version                   int                        `json:"version"`
+				SourceID                  string                     `json:"source_id"`
+				SourceSnapshotSHA256      string                     `json:"source_snapshot_sha256"`
+				AcceptedTables            int                        `json:"accepted_tables"`
+				BaselineRef               string                     `json:"baseline_ref"`
+				BusinessDataRead          bool                       `json:"business_data_read"`
+				DatabaseBootstrap         *databasebootstrap.Result  `json:"database_bootstrap,omitempty"`
+				DatabaseBootstrapDeferred *deferredDatabaseBootstrap `json:"database_bootstrap_deferred,omitempty"`
 			}{1, sourceID, snapshot.SourceSnapshotSHA256, len(snapshot.Tables), ".aoci/database-baseline.json", false, bootstrapResult, deferred}
 			if flagJSON {
 				return writeDatabaseJSON(cmd, result)
@@ -63,7 +70,7 @@ func newDatabaseBaselineAcceptCmd() *cobra.Command {
 			if bootstrapResult != nil {
 				fmt.Fprintln(cmd.OutOrStdout(), cliMessage("database.bootstrap.completed"))
 			} else if deferred != nil {
-				fmt.Fprintln(cmd.OutOrStdout(), cliMessage("database.bootstrap.deferred_code"))
+				fmt.Fprintln(cmd.OutOrStdout(), deferred.message())
 			}
 			return nil
 		},
@@ -74,7 +81,21 @@ func newDatabaseBaselineAcceptCmd() *cobra.Command {
 	return command
 }
 
-func autoBootstrapDatabaseCognition(root string) (*databasebootstrap.Result, *databasebootstrap.Diagnostic, error) {
+func (deferred *deferredDatabaseBootstrap) message() string {
+	switch deferred.SafeNextAction {
+	case machinecontract.DatabaseCognitionActionMaintain:
+		return cliMessage("database.bootstrap.deferred_code")
+	case machinecontract.MaintainActionScanToEstablishBaseline:
+		return cliMessage("database.bootstrap.deferred_scan")
+	case machinecontract.DatabaseCognitionActionSnapshotOrRepair:
+		if len(deferred.EvidenceSources) > 0 {
+			return cliMessage("database.bootstrap.deferred_evidence", strings.Join(deferred.EvidenceSources, ", "))
+		}
+	}
+	return cliMessage("database.bootstrap.deferred_action", deferred.SafeNextAction)
+}
+
+func autoBootstrapDatabaseCognition(root string) (*databasebootstrap.Result, *deferredDatabaseBootstrap, error) {
 	cfg, err := config.LoadReadOnly(root)
 	if err != nil || cfg.EffectiveAutomationMode() != config.AutomationModeAuto {
 		return nil, nil, err
@@ -95,12 +116,18 @@ func autoBootstrapDatabaseCognition(root string) (*databasebootstrap.Result, *da
 		return result, nil, err
 	}
 	preview, err := databasebootstrap.Prepare(root, time.Now())
-	if errors.Is(err, databasebootstrap.ErrCodeGovernanceNotReady) {
-		deferred := databasebootstrap.Diagnose(err)
-		return nil, &deferred, nil
-	}
 	if errors.Is(err, databasebootstrap.ErrNotReady) {
-		return nil, nil, nil
+		diagnostic := databasebootstrap.Diagnose(err)
+		facts, assessErr := volumegovernance.Assess(root, cfg, set)
+		if assessErr != nil {
+			return nil, nil, assessErr
+		}
+		diagnostic.SafeNextAction = facts.NextRequiredAction
+		if facts.Result == volumegovernance.ResultBlocked {
+			_, diagnostic.SafeNextAction = facts.BlockingRemediation()
+		}
+		_, sources := facts.DatabaseEvidenceRemediation()
+		return nil, &deferredDatabaseBootstrap{Diagnostic: diagnostic, EvidenceSources: sources}, nil
 	}
 	if err != nil {
 		return nil, nil, err

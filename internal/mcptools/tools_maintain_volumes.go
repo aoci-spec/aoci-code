@@ -928,50 +928,7 @@ func blockingFinding(facts *volumegovernance.Facts, orphans []string) (string, s
 	if len(orphans) > 0 {
 		return "orphan", machinecontract.MaintainActionExplicitOrphanRemove
 	}
-	// Observe review is the blocker only when the facts chose it: finalize
-	// names it solely when no harder blocking finding exists, so a pending
-	// review beside a budget or scope stop never offers the acknowledge
-	// shortcut (#162).
-	if facts != nil && facts.NextRequiredAction == machinecontract.ActionReviewObservedEvidence {
-		return "observed_pending", machinecontract.ActionReviewObservedEvidence
-	}
-	codes := map[string]bool{}
-	if facts != nil {
-		for _, finding := range facts.Findings {
-			codes[finding.Code] = true
-		}
-	}
-	for _, step := range []struct{ code, action string }{
-		{"recovery_pending", machinecontract.MaintainActionClosePendingRecovery},
-		{"baseline_missing", machinecontract.MaintainActionScanToEstablishBaseline},
-	} {
-		if codes[step.code] {
-			return step.code, step.action
-		}
-	}
-	// A Volume a merge left unlike its Baseline record: authoring findings
-	// usually precede it in the list, and none of them is the blocker. It
-	// comes before a Scope Change and the budget: activation refuses over the
-	// drifted bytes, and a budget read from a mixed index says nothing.
-	if facts != nil && len(facts.RestoreSet()) > 0 {
-		for _, finding := range facts.Findings {
-			if strings.HasSuffix(finding.Code, "_volume_unbaselined") && finding.Cause == volumegovernance.CauseVolumeChangedAfterBaseline {
-				return finding.Code, machinecontract.MaintainActionRestoreFormalAssets
-			}
-		}
-	}
-	for _, step := range []struct{ code, action string }{
-		{"scope_change_required", machinecontract.MaintainActionActivateScopeChange},
-		{"cognition_budget_exceeded", machinecontract.MaintainActionResolveCognitionBudget},
-	} {
-		if codes[step.code] {
-			return step.code, step.action
-		}
-	}
-	if facts != nil && len(facts.Findings) > 0 {
-		return facts.Findings[0].Code, machinecontract.MaintainActionResolveBlocker
-	}
-	return "", machinecontract.MaintainActionResolveBlocker
+	return facts.BlockingRemediation()
 }
 
 // maintainBlocker names, for the Ledger, what stopped a Maintain: the
