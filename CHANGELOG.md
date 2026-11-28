@@ -4,8 +4,12 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
-- An attached Observe review is recorded after Entries Apply succeeds.
-  Rejected submissions preserve the Baseline and the pending review.
+- An attached Observe review is recorded after Entries Apply succeeds (and for
+  cognition optimization batches, after archiving the completed Entries
+  recovery receipt so the Scope transaction is never blocked). Rejected
+  submissions preserve the Baseline and the pending review, and mid-Apply
+  Observe drift preserves `observe_review_stale` alongside
+  `observe_review_current`.
 - Each explicit Code or Database batch ID requires all its issued Entries.
   Omitting a domain refuses the whole request, including any removals or
   updates in the other domain. Standalone removals remain available by path.
