@@ -919,27 +919,7 @@ func handleMCPUpdateBatchReviewed(
 	}
 	reviewWrote := review != nil && review.Status == machinecontract.ObserveReviewStatusAcknowledged
 	alignment := inspectAutoAlignment(root, mcpServiceVersion, outcome, optimizationContext == nil)
-	if reviewBlocked != nil {
-		alignment.aligned, alignment.terminalProof, alignment.rootOverview = false, nil, nil
-		for _, finding := range reviewBlocked.Findings {
-			code := finding.RuleCode
-			if code == "" {
-				code = finding.Code
-			}
-			detail := finding.Cause
-			if detail == "" {
-				detail = finding.Message
-			}
-			switch {
-			case code != "" && detail != "":
-				alignment.findings = append(alignment.findings, "["+code+"] "+detail)
-			case code != "":
-				alignment.findings = append(alignment.findings, code)
-			case detail != "":
-				alignment.findings = append(alignment.findings, detail)
-			}
-		}
-	} else if reviewFail != nil {
+	if reviewBlocked != nil || reviewFail != nil {
 		alignment.aligned, alignment.terminalProof, alignment.rootOverview = false, nil, nil
 	}
 	var optimization *cognitionOptimizationStatus
@@ -970,16 +950,28 @@ func handleMCPUpdateBatchReviewed(
 		appendAutoFinalizeEvent(root, autoStatusStopped, metrics)
 		checkpoint := optimizationContext.Checkpoint.Checkpoint
 		var observeCurrent *observeReviewListing
+		var nextCommands []string
+		nextAction := "retry_same_cognition_optimization_batch"
+		findings := make(machineFindings, 0, 2)
 		if reviewBlocked != nil {
+			// Keep structured review findings (such as observe_review_stale)
+			// outside alignment truncation and reuse the review next_action.
+			findings = append(findings, reviewBlocked.Findings...)
 			observeCurrent = reviewBlocked.ObserveReviewCurrent
+			if reviewBlocked.NextAction != "" {
+				nextAction = reviewBlocked.NextAction
+			}
+			nextCommands = reviewBlocked.NextCommands
 		}
+		findings = append(findings, genericMachineFinding("cognition_optimization_checkpoint_advance_failed", optimizationErr.Error()))
 		return textResult(renderAutoResult(autoResult{
 			ObserveReview:        review,
 			ObserveReviewCurrent: observeCurrent,
 			Version:              1, Status: autoStatusStopped, Aligned: false, Attempted: len(input), Applied: applied,
 			FormalWritesStarted: optimizationFormalWritesStarted || reviewWrote, Receipt: currentWriteCognitionReceipt(root, mcpServiceVersion), Metrics: metrics,
-			Findings:   machineFindings{genericMachineFinding("cognition_optimization_checkpoint_advance_failed", optimizationErr.Error())},
-			NextAction: "retry_same_cognition_optimization_batch",
+			Findings:     findings,
+			NextAction:   nextAction,
+			NextCommands: nextCommands,
 			Optimization: &cognitionOptimizationStatus{Version: cognitionOptimizationVersion,
 				OptimizationID: checkpoint.OptimizationID, State: "checkpoint_recovery_required",
 				CurrentBatchID: checkpoint.CurrentBatchID,
@@ -1061,6 +1053,7 @@ func handleMCPUpdateBatchReviewed(
 	if reviewBlocked != nil {
 		result.ObserveReviewCurrent = reviewBlocked.ObserveReviewCurrent
 		result.NextAction, result.NextCommands = reviewBlocked.NextAction, reviewBlocked.NextCommands
+		result.Findings = append(append(machineFindings(nil), reviewBlocked.Findings...), result.Findings...)
 	} else if reviewFail != nil {
 		// Entries are already durable. Report the outstanding review action
 		// without turning a successful Entries Apply into a zero-write refusal.
@@ -1072,7 +1065,7 @@ func handleMCPUpdateBatchReviewed(
 		return textResult(renderBoundedApplyResult(result, alignment.findings, alignment.transportBudget))
 	}
 	if alignment.snapshotLockFailure == "" {
-		result.Findings = genericMachineFindings(alignment.findings)
+		result.Findings = append(result.Findings, genericMachineFindings(alignment.findings)...)
 	}
 	return textResult(renderAutoResult(result))
 }

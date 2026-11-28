@@ -162,9 +162,13 @@ func TestObserveReviewDriftDuringEntryCommitKeepsNewEvidencePending(t *testing.T
 		t.Fatalf("the committed Entry should be reported and the changed review remain pending: %#v", result)
 	}
 	if !slices.ContainsFunc([]cognition.RepairFinding(result.Findings), func(finding cognition.RepairFinding) bool {
-		return strings.Contains(finding.Cause, "observe_review_stale")
+		return finding.RuleCode == "observe_review_stale" && finding.Field == "observe_review.review_digest" &&
+			finding.Expected == result.ObserveReviewCurrent.ReviewDigest && finding.Actual == maintain.ObserveReview.ReviewDigest
 	}) {
-		t.Fatalf("mid-apply Observe drift must preserve the observe_review_stale finding: %+v", result.Findings)
+		t.Fatalf("mid-apply Observe drift must preserve the structured observe_review_stale finding: %+v", result.Findings)
+	}
+	if result.NextAction != machinecontract.ObserveReviewActionReviewCurrent {
+		t.Fatalf("mid-apply Observe drift must point to review_current_observe_evidence, got %q", result.NextAction)
 	}
 	if after := maintainResultOf(t, root); after.Governance.ManagedScope.ObservedPendingReview != 1 {
 		t.Fatal("an unseen Observe change was acknowledged")
@@ -270,9 +274,13 @@ func TestObserveReviewWithOptimizationBatchAppliesWithoutDeadlock(t *testing.T) 
 			t.Fatalf("mid-commit Observe drift during optimization must stop with current review listing: %#v", stopped)
 		}
 		if !slices.ContainsFunc([]cognition.RepairFinding(stopped.Findings), func(finding cognition.RepairFinding) bool {
-			return strings.Contains(finding.Cause, "observe_review_stale")
+			return finding.RuleCode == "observe_review_stale" && finding.Field == "observe_review.review_digest" &&
+				finding.Expected == stopped.ObserveReviewCurrent.ReviewDigest && finding.Actual == digest
 		}) {
-			t.Fatalf("mid-commit Observe drift during optimization must preserve observe_review_stale: %+v", stopped.Findings)
+			t.Fatalf("mid-commit Observe drift during optimization must preserve structured observe_review_stale: %+v", stopped.Findings)
+		}
+		if stopped.NextAction != machinecontract.ObserveReviewActionReviewCurrent {
+			t.Fatalf("mid-commit Observe drift during optimization must use review_current_observe_evidence, got %q", stopped.NextAction)
 		}
 		// Entries receipt was archived into history/, so no active transaction deadlocks recovery.
 		assertNoActiveOptimizationRecovery(t, root)
@@ -386,4 +394,133 @@ func TestObserveReviewStillStopsUnderAReviewPosture(t *testing.T) {
 		maintain.ObserveReview == nil || maintain.ObserveReview.Confirm == nil || maintain.ObserveReview.Confirm.Tool != "aoci_maintain" {
 		t.Fatalf("a review posture must keep the stop: status=%s next=%s review=%#v", maintain.Status, maintain.NextAction, maintain.ObserveReview)
 	}
+}
+
+func TestObserveReviewStaleSurvivesAlignmentTruncation(t *testing.T) {
+	t.Run("optimization_six_observe_files_drift", func(t *testing.T) {
+		root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+		cfg, err := config.LoadBase(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.SetAutomationMode(config.AutomationModeAuto); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		session := connectMCPClient(t, root)
+		optMaintain := callCognitionOptimizationMaintain(t, session, cognitionOptimizationObjectRefs(3))
+		if optMaintain.CodePlan == nil || len(optMaintain.Candidates) != 3 {
+			t.Fatalf("expected 3 optimization candidates: %#v", optMaintain)
+		}
+		// Six Observe files drift after the optimization batch is issued (rv92-R2 repro).
+		for i := 1; i <= 6; i++ {
+			writeVolumeTestFile(t, root, fmt.Sprintf("optimized/obs_%d_test.go", i), fmt.Sprintf("package optimized\n// v1 observe %d\n", i))
+		}
+		ordinary := maintainResultOf(t, root)
+		if ordinary.ObserveReview == nil || ordinary.ObserveReview.Total != 6 {
+			t.Fatalf("expected 6 pending Observe files, got %#v", ordinary.ObserveReview)
+		}
+		initialDigest := ordinary.ObserveReview.ReviewDigest
+
+		args := optimizationUpdateArguments(optMaintain, func(position int, candidate optimizationCandidatePayload) string {
+			if position == 0 {
+				return refinedOptimizationEntry(t, candidate.ExistingEntry)
+			}
+			return candidate.ExistingEntry
+		})
+		args["observe_review"] = map[string]any{"review_digest": initialDigest, "reviewed_by": "agy-agent"}
+
+		// All six Observe files drift again after Entries commit/archive and before Observe acknowledgement.
+		previous := beforeVolumeBatchCommitLocked
+		beforeVolumeBatchCommitLocked = func(r string) {
+			for i := 1; i <= 6; i++ {
+				writeVolumeTestFile(t, r, fmt.Sprintf("optimized/obs_%d_test.go", i), fmt.Sprintf("package optimized\n// v2 observe %d\n", i))
+			}
+		}
+		t.Cleanup(func() { beforeVolumeBatchCommitLocked = previous })
+
+		stopped := applyVolumeBatch(t, session, args)
+		beforeVolumeBatchCommitLocked = previous
+
+		if stopped.Status != autoStatusStopped || stopped.Aligned || !stopped.FormalWritesStarted ||
+			stopped.ObserveReview != nil || stopped.ObserveReviewCurrent == nil ||
+			stopped.ObserveReviewCurrent.Total != 6 || stopped.ObserveReviewCurrent.ReviewDigest == initialDigest ||
+			stopped.Optimization == nil || stopped.Optimization.State != "checkpoint_recovery_required" {
+			t.Fatalf("six-file mid-commit Observe drift must stop with fresh 6-item listing: %#v", stopped)
+		}
+		if stopped.NextAction != machinecontract.ObserveReviewActionReviewCurrent {
+			t.Fatalf("next_action must be %q (not retry_same_cognition_optimization_batch), got %q",
+				machinecontract.ObserveReviewActionReviewCurrent, stopped.NextAction)
+		}
+		if !slices.ContainsFunc([]cognition.RepairFinding(stopped.Findings), func(finding cognition.RepairFinding) bool {
+			return finding.RuleCode == "observe_review_stale" &&
+				finding.Field == "observe_review.review_digest" &&
+				finding.Expected == stopped.ObserveReviewCurrent.ReviewDigest &&
+				finding.Actual == initialDigest
+		}) {
+			t.Fatalf("structured observe_review_stale finding was truncated away under 6-file drift: %+v", stopped.Findings)
+		}
+		codeAfterFirst := volumeFileText(t, root, "aoci.code.txt")
+		assertNoActiveOptimizationRecovery(t, root)
+
+		args["observe_review"] = map[string]any{
+			"review_digest": stopped.ObserveReviewCurrent.ReviewDigest,
+			"reviewed_by":   "agy-agent",
+		}
+		recovered := applyVolumeBatch(t, session, args)
+		if recovered.Status != autoStatusApplied || !recovered.Aligned || recovered.Applied != 0 ||
+			recovered.ObserveReview == nil || recovered.ObserveReview.Status != machinecontract.ObserveReviewStatusAcknowledged ||
+			recovered.ObserveReview.Acknowledged != 6 ||
+			recovered.Optimization == nil || recovered.Optimization.State != "complete" || recovered.Optimization.Replaced != 1 {
+			t.Fatalf("retry with fresh 6-file digest must complete without rewriting Code Volume: %#v review=%#v opt=%#v",
+				recovered, recovered.ObserveReview, recovered.Optimization)
+		}
+		if volumeFileText(t, root, "aoci.code.txt") != codeAfterFirst {
+			t.Fatal("retry with fresh digest rewrote aoci.code.txt")
+		}
+		assertNoActiveOptimizationRecovery(t, root)
+		assertOrdinaryVolumeGovernanceAligned(t, root)
+	})
+
+	t.Run("ordinary_batch_truncated_alignment_keeps_structured_observe_review_stale", func(t *testing.T) {
+		root := pendingObserveRepoWithWork(t, config.AutomationModeAuto)
+		maintain := maintainResultOf(t, root)
+		initialDigest := maintain.ObserveReview.ReviewDigest
+		arguments := codeBatchArguments(wireCodePlan(maintain))
+		arguments["observe_review"] = map[string]any{"review_digest": initialDigest, "reviewed_by": "agy-agent"}
+
+		// Exceed MaintainTransportListLimit (20) with 22 pending Observe files so alignment findings truncate.
+		previous := beforeVolumeBatchCommitLocked
+		beforeVolumeBatchCommitLocked = func(r string) {
+			writeVolumeTestFile(t, r, "notes.txt", "changed notes during ordinary commit\n")
+			for i := 1; i <= machinecontract.MaintainTransportListLimit+1; i++ {
+				writeVolumeTestFile(t, r, fmt.Sprintf("obs_%02d_test.go", i), fmt.Sprintf("package sample\n// obs %d\n", i))
+			}
+		}
+		t.Cleanup(func() { beforeVolumeBatchCommitLocked = previous })
+
+		result := applyVolumeBatch(t, connectMCPClient(t, root), arguments)
+		beforeVolumeBatchCommitLocked = previous
+
+		if result.Status != autoStatusApplied || result.Aligned || result.Applied != 1 || !result.FormalWritesStarted ||
+			result.ObserveReview != nil || result.ObserveReviewCurrent == nil ||
+			result.ObserveReviewCurrent.ReviewDigest == initialDigest {
+			t.Fatalf("ordinary batch with mid-commit >20 Observe drift must report committed entry and fresh listing: %#v", result)
+		}
+		if result.NextAction != machinecontract.ObserveReviewActionReviewCurrent {
+			t.Fatalf("ordinary mid-commit drift next_action must be %q, got %q",
+				machinecontract.ObserveReviewActionReviewCurrent, result.NextAction)
+		}
+		if result.FindingsTruncated == nil {
+			t.Fatalf("fixture must exercise findings_truncated: finding_count=%d findings=%d", result.FindingCount, len(result.Findings))
+		}
+		if len(result.Findings) == 0 || result.Findings[0].RuleCode != "observe_review_stale" ||
+			result.Findings[0].Field != "observe_review.review_digest" ||
+			result.Findings[0].Expected != result.ObserveReviewCurrent.ReviewDigest ||
+			result.Findings[0].Actual != initialDigest {
+			t.Fatalf("structured observe_review_stale must stay pinned outside alignment truncation: %+v", result.Findings)
+		}
+	})
 }

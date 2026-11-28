@@ -122,9 +122,15 @@ type applyFindingsTruncation struct {
 
 func renderBoundedApplyResult(result autoResult, findings []string, budget int) string {
 	limit := machinecontract.MaintainTransportListLimit
+	pinned := append(machineFindings(nil), result.Findings...)
 	sample := genericMachineFindings(findings[:min(len(findings), limit)])
+	combine := func(count int) machineFindings {
+		combined := make(machineFindings, 0, len(pinned)+count)
+		combined = append(combined, pinned...)
+		return append(combined, sample[:count]...)
+	}
 	if len(findings) <= limit {
-		result.Findings = sample
+		result.Findings = combine(len(sample))
 		if wire := renderAutoResult(result); len(wire) <= budget {
 			return wire
 		}
@@ -134,19 +140,30 @@ func renderBoundedApplyResult(result autoResult, findings []string, budget int) 
 		}
 	}
 	byKind := make(map[string]int)
+	for _, finding := range pinned {
+		kind := finding.RuleCode
+		if kind == "" {
+			kind = finding.Code
+		}
+		if kind == "" {
+			kind = "machine_finding"
+		}
+		byKind[kind]++
+	}
 	for _, finding := range findings {
 		// Alignment findings use "kind: detail" or a bare machine code.
 		kind, _, _ := strings.Cut(finding, ": ")
 		byKind[kind]++
 	}
-	result.FindingsTruncated = &applyFindingsTruncation{Limit: limit, ByteLimit: budget, Total: len(findings), ByKind: byKind}
+	result.FindingsTruncated = &applyFindingsTruncation{Limit: limit, ByteLimit: budget, Total: len(pinned) + len(findings), ByKind: byKind}
 	// Like Maintain, measure the actual serialized tool text with its newline.
 	// With the totals fixed, every extra finding only increases the wire size.
+	// Pinned findings (such as structured observe_review_stale) stay outside truncation.
 	firstOverBudget := sort.Search(len(sample)+1, func(count int) bool {
-		result.Findings = sample[:count]
+		result.Findings = combine(count)
 		return len(renderAutoResult(result)) > budget
 	})
-	result.Findings = sample[:max(0, firstOverBudget-1)]
+	result.Findings = combine(max(0, firstOverBudget-1))
 	if firstOverBudget == 0 {
 		result.TransportBudgetExceeded = true
 	}
