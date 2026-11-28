@@ -64,6 +64,22 @@ All notable public changes to AOCI-CODE will be documented in this file.
   semantic work reports `refresh_deferred_until_stable`, unaligned Apply with
   zero remaining semantic work (such as orphan-only debt) reports
   `refresh_required`, and aligned Apply reports `refresh_ready_for_overview`.
+- Mixed Code+Database Apply batches where one Volume's bytes stay identical
+  (advancing only its Baseline source fingerprint or Database Evidence binding)
+  now guard the unchanged Volume in the version-4 recovery receipt, validate the
+  receipt before any formal write, verify every Volume fingerprint against its
+  planned postimage or Guard before saving `.aoci/baseline.json` (preserving
+  the active receipt and original Baseline if third-party bytes appear),
+  recognize the sibling Volume's postimage during Baseline verification and
+  replay, and report `formal_writes_started: true` with non-zero-write
+  completion wording whenever a Volume write or Baseline publication actually
+  lands (including crash-recovery replays and fingerprint-only Applies, while
+  true zero-change resubmissions keep `formal_writes_started: false`). Active
+  version-4 receipts left behind by `v0.2.0-rc6` or earlier in this state
+  remain readable on upgrade so identical resubmission resumes and archives
+  them (or rolls back safely before Baseline advancement). Complete any active
+  recovery with the current version before downgrading to `v0.2.0-rc6` or
+  earlier, because older binaries reject the guarded version-4 receipt shape.
 
 Known limitations:
 

@@ -907,7 +907,7 @@ func handleMCPUpdateBatchReviewed(
 			Aligned:             false,
 			Attempted:           len(input),
 			Applied:             outcome.AppliedCount,
-			FormalWritesStarted: outcome.AppliedCount > 0 || optimizationFormalWritesStarted,
+			FormalWritesStarted: outcome.FormalWritesStarted || outcome.AppliedCount > 0 || optimizationFormalWritesStarted,
 			Receipt:             currentWriteCognitionReceipt(root, mcpServiceVersion),
 			Metrics:             metrics,
 			Audit:               buildAutoAudit(input, outcome),
@@ -1013,6 +1013,12 @@ func handleMCPUpdateBatchReviewed(
 	}
 	audit := buildAutoAudit(input, outcome)
 	appendAutoFinalizeEvent(root, autoStatusApplied, metrics)
+	formalWritesStarted := applied > 0
+	if optimizationContext != nil {
+		formalWritesStarted = optimizationFormalWritesStarted
+	} else if outcome != nil && outcome.FormalWritesStarted {
+		formalWritesStarted = true
+	}
 	result := autoResult{
 		ObserveReview:       review,
 		Version:             1,
@@ -1021,7 +1027,7 @@ func handleMCPUpdateBatchReviewed(
 		Attempted:           len(input),
 		Applied:             applied,
 		Remaining:           alignment.remaining,
-		FormalWritesStarted: map[bool]bool{true: optimizationFormalWritesStarted, false: applied > 0}[optimizationContext != nil],
+		FormalWritesStarted: formalWritesStarted,
 		Receipt:             alignment.receipt,
 		Metrics:             metrics,
 		Audit:               audit,
@@ -1030,6 +1036,7 @@ func handleMCPUpdateBatchReviewed(
 			alignment.aligned,
 			applied,
 			duplicate,
+			formalWritesStarted,
 		),
 		Optimization:  optimization,
 		TerminalProof: alignment.terminalProof,
