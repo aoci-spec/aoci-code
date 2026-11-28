@@ -63,6 +63,8 @@ func inspectAutoAlignment(root, mcpServiceVersion string, outcome *AtomicBatchOu
 		if proof.Aligned {
 			codebatch.ClearSoloBuild(root)
 			result.rootOverview = rootOverviewInvitation(loaded, facts)
+		} else if facts != nil && facts.Result == volumegovernance.ResultEvidenceRequired {
+			result.nextCommands = evidenceNextCommands(root, facts)
 		} else {
 			result.nextCommands = blockedNextCommands(root, facts, nil)
 		}

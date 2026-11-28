@@ -127,11 +127,11 @@ func blockedNextCommands(root string, facts *volumegovernance.Facts, databaseOrp
 	return append(restore, composeNextCommands(prefix, suffixes...)...)
 }
 
-// evidenceNextCommands names the offline-evidence refresh chain for a stopped
-// database domain. The MCP server itself never connects: the snapshot and
-// acceptance run through the CLI with host-provisioned credentials, and the
-// no-argument Maintain that follows is already the tool the caller is holding.
-func evidenceNextCommands(root string) []string {
+// evidenceNextCommands renders the CLI continuation selected by governance.
+func evidenceNextCommands(root string, facts *volumegovernance.Facts) []string {
+	if facts.NextRequiredAction == machinecontract.DatabaseCognitionActionBootstrapVolume {
+		return composeNextCommands(nextCommandPrefixFor(root), machinecontract.RemediationCommandDatabaseBootstrap)
+	}
 	return composeNextCommands(nextCommandPrefixFor(root),
 		machinecontract.RemediationCommandDatabaseSnapshot,
 		machinecontract.RemediationCommandDatabaseBaselineAccept,

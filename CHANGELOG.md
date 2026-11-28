@@ -2,6 +2,14 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- Accepting Database Evidence before Code is aligned preserves the accepted
+  Evidence and lets Maintain issue Code work. Auto-mode acceptance reports
+  when Bootstrap is deferred. Once Code and required Observe review are
+  complete, Guide, Maintain, Check, Verify, the status page, and the Apply
+  terminal proof direct the Host to Bootstrap the Database Volume.
+
 ## v0.2.0-rc6
 
 The sixth 0.2.0 candidate fixes what two real-host first builds exposed, each

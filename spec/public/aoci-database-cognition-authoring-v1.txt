@@ -50,10 +50,15 @@ receive new table Entries. D1 may add or update multiple table Entries in one
 existing Database Volume.
 
 When the Volume is absent, Maintain remains read-only. Without accepted Evidence
-it returns snapshot_or_repair_evidence. With accepted Evidence it returns
-bootstrap_database_cognition. The auto CLI lifecycle router, not Maintain or
-D1 Apply, may then create the Database descriptor and marker-only Volume under
-the Database Cognition Bootstrap contract. D1 does not create, delete, or
+it returns snapshot_or_repair_evidence. With accepted Evidence and outstanding
+Code authoring, it issues the Code work first. Once Code governance is ready,
+the shared next action is bootstrap_database_cognition. Required Observe review
+is completed before Bootstrap. In auto mode, baseline accept can create the
+Volume when Code is ready. If Code governance is pending, acceptance succeeds
+and reports database_bootstrap_deferred with the next action. After Code aligns,
+the Host runs Bootstrap when the shared verdict requests it. Bootstrap creates
+the Database descriptor and marker-only Volume under the Database Cognition
+Bootstrap contract. D1 does not create, delete, or
 declare a Volume; write Root or Meta; migrate a Legacy repository; infer a
 layout; or perform D2 Bootstrap.
 
@@ -135,8 +140,9 @@ F/R/A/S rules, canonical database:// relation identity rules, and one complete
 legal Database Entry validated by the formal parser and validator. It does not
 require an earlier scope=database call. It returns no target-specific proposed
 tag or FRAS field. Orphan and unreliable Evidence stop for review. An absent
-Volume routes to snapshot_or_repair_evidence or bootstrap_database_cognition
-according to the accepted Evidence state; a current state needs no action.
+Volume routes to snapshot_or_repair_evidence when Evidence is missing. With
+accepted Evidence, required Observe review and Code authoring stay ahead of
+bootstrap_database_cognition. A current state needs no action.
 
 The Evidence Bundle version remains database-evidence-bundle/v1 and includes
 business_data_read=false and semantic_candidate_included=false. Its next_action

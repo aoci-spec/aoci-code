@@ -42,25 +42,28 @@ func newDatabaseBaselineAcceptCmd() *cobra.Command {
 			if err := dbevidence.AcceptSnapshot(root, snapshot, snapshotSHA); err != nil {
 				return &ExitError{Code: ExitInvalid, MachineCode: "database_snapshot_binding_mismatch", Msg: cliMessage("database.error.snapshot_binding", sourceID)}
 			}
-			bootstrapResult, err := autoBootstrapDatabaseCognition(root)
+			bootstrapResult, deferred, err := autoBootstrapDatabaseCognition(root)
 			if err != nil {
 				return databaseBootstrapExitError(err)
 			}
 			result := struct {
-				Version              int                       `json:"version"`
-				SourceID             string                    `json:"source_id"`
-				SourceSnapshotSHA256 string                    `json:"source_snapshot_sha256"`
-				AcceptedTables       int                       `json:"accepted_tables"`
-				BaselineRef          string                    `json:"baseline_ref"`
-				BusinessDataRead     bool                      `json:"business_data_read"`
-				DatabaseBootstrap    *databasebootstrap.Result `json:"database_bootstrap,omitempty"`
-			}{1, sourceID, snapshot.SourceSnapshotSHA256, len(snapshot.Tables), ".aoci/database-baseline.json", false, bootstrapResult}
+				Version                   int                           `json:"version"`
+				SourceID                  string                        `json:"source_id"`
+				SourceSnapshotSHA256      string                        `json:"source_snapshot_sha256"`
+				AcceptedTables            int                           `json:"accepted_tables"`
+				BaselineRef               string                        `json:"baseline_ref"`
+				BusinessDataRead          bool                          `json:"business_data_read"`
+				DatabaseBootstrap         *databasebootstrap.Result     `json:"database_bootstrap,omitempty"`
+				DatabaseBootstrapDeferred *databasebootstrap.Diagnostic `json:"database_bootstrap_deferred,omitempty"`
+			}{1, sourceID, snapshot.SourceSnapshotSHA256, len(snapshot.Tables), ".aoci/database-baseline.json", false, bootstrapResult, deferred}
 			if flagJSON {
 				return writeDatabaseJSON(cmd, result)
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), cliMessage("database.baseline.accepted", sourceID, len(snapshot.Tables), snapshot.SourceSnapshotSHA256))
 			if bootstrapResult != nil {
 				fmt.Fprintln(cmd.OutOrStdout(), cliMessage("database.bootstrap.completed"))
+			} else if deferred != nil {
+				fmt.Fprintln(cmd.OutOrStdout(), cliMessage("database.bootstrap.deferred_code"))
 			}
 			return nil
 		},
@@ -71,33 +74,39 @@ func newDatabaseBaselineAcceptCmd() *cobra.Command {
 	return command
 }
 
-func autoBootstrapDatabaseCognition(root string) (*databasebootstrap.Result, error) {
+func autoBootstrapDatabaseCognition(root string) (*databasebootstrap.Result, *databasebootstrap.Diagnostic, error) {
 	cfg, err := config.LoadReadOnly(root)
 	if err != nil || cfg.EffectiveAutomationMode() != config.AutomationModeAuto {
-		return nil, err
+		return nil, nil, err
 	}
 	set, err := cognition.Load(root, cfg.IndexPath)
 	if err != nil || set == nil || set.LayoutMode != cognition.LayoutVolumesV1 || set.Volumes[cognition.ScopeDatabase] != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	pending, err := databasebootstrap.Pending(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(pending) > 0 {
 		if len(pending) != 1 {
-			return nil, fmt.Errorf("database_bootstrap_recovery_ambiguous")
+			return nil, nil, fmt.Errorf("database_bootstrap_recovery_ambiguous")
 		}
-		return databasebootstrap.Resume(root, pending[0])
+		result, err := databasebootstrap.Resume(root, pending[0])
+		return result, nil, err
 	}
 	preview, err := databasebootstrap.Prepare(root, time.Now())
+	if errors.Is(err, databasebootstrap.ErrCodeGovernanceNotReady) {
+		deferred := databasebootstrap.Diagnose(err)
+		return nil, &deferred, nil
+	}
 	if errors.Is(err, databasebootstrap.ErrNotReady) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return databasebootstrap.Apply(root, preview)
+	result, err := databasebootstrap.Apply(root, preview)
+	return result, nil, err
 }
 
 func newDatabaseEvidenceCmd() *cobra.Command {

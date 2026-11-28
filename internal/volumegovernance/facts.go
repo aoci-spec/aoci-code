@@ -362,6 +362,15 @@ type Facts struct {
 	ObservedReviewDigest string             `json:"-"`
 }
 
+// CodeReadyForDatabaseBootstrap is shared by governance routing and the
+// Bootstrap preflight. Database Evidence does not establish Code readiness.
+func (facts *Facts) CodeReadyForDatabaseBootstrap() bool {
+	drift := facts.CodeDrift
+	return facts.StructureValid && facts.Code.AssetState == cognition.AssetPresent &&
+		facts.ManagedScope.Aligned && facts.ManagedScope.ObservedPendingReview == 0 &&
+		len(drift.Missing)+len(drift.Orphan)+len(drift.Stale)+len(drift.Unbaselined) == 0
+}
+
 // DatabaseEvidenceRemediation describes the next operation for an Evidence
 // stop. Only sources with missing or invalid Evidence need a snapshot.
 func (facts *Facts) DatabaseEvidenceRemediation() (bootstrap bool, snapshotSources []string) {
@@ -1144,11 +1153,9 @@ func assessDatabase(root string, cfg *config.Config, facts *Facts) {
 // database cognition status alone said snapshot_or_repair_evidence. The
 // contract routes an absent Volume to snapshot_or_repair_evidence without
 // accepted Evidence and to bootstrap_database_cognition with it; finalize
-// takes that next action from the assessment once an evidence finding is
-// present. A disabled source governs nothing here, and a declaration whose
+// admits bootstrap after Code governance permits it. A disabled source
+// governs nothing here, and a declaration whose
 // engine has no collector stays informational, as in the present-Volume path.
-// Bootstrap itself needs only Code governance, so the verdict never blocks
-// the command that clears it.
 func assessDeclaredSourcesWithoutVolume(facts *Facts, cfg *config.Config) {
 	assessment := facts.DatabaseCognition
 	facts.DatabaseEvidence.Configured = len(cfg.DatabaseSources)
@@ -1168,8 +1175,7 @@ func assessDeclaredSourcesWithoutVolume(facts *Facts, cfg *config.Config) {
 		}
 	}
 	if assessment.NextAction == machinecontract.DatabaseCognitionActionBootstrapVolume {
-		facts.Findings = append(facts.Findings, Finding{Code: "database_evidence_bootstrap_required", Domain: cognition.ScopeDatabase,
-			SafeRepairAction: "aoci database cognition bootstrap, which baseline accept already runs under automation.mode=auto"})
+		facts.Findings = append(facts.Findings, Finding{Code: "database_evidence_bootstrap_required", Domain: cognition.ScopeDatabase})
 	}
 }
 
@@ -1346,14 +1352,17 @@ func finalize(facts *Facts) {
 		facts.Result, facts.NextRequiredAction = ResultBlocked, ResultBlocked
 	case observedPending:
 		facts.Result, facts.NextRequiredAction = ResultBlocked, machinecontract.ActionReviewObservedEvidence
-	case evidence:
+	// Evidence collection can run independently. Publishing a Database Volume
+	// binds the Code preimage, so an accepted snapshot waits for Code authoring.
+	case evidence && !(facts.DatabaseCognition.NextAction == machinecontract.DatabaseCognitionActionBootstrapVolume &&
+		authoring && !facts.CodeReadyForDatabaseBootstrap()):
 		facts.Result = ResultEvidenceRequired
 		facts.NextRequiredAction = facts.DatabaseCognition.NextAction
 		if facts.NextRequiredAction == "" || facts.NextRequiredAction == machinecontract.DatabaseCognitionActionNoActionRequired {
 			facts.NextRequiredAction = machinecontract.DatabaseCognitionActionSnapshotOrRepair
 		}
 	case authoring:
-		facts.Result, facts.NextRequiredAction = ResultAuthoringRequired, ResultAuthoringRequired
+		facts.Result, facts.NextRequiredAction = ResultAuthoringRequired, machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
 	default:
 		facts.Result, facts.NextRequiredAction = ResultAligned, "none"
 	}
