@@ -51,7 +51,17 @@ func newDatabaseBaselineAcceptCmd() *cobra.Command {
 			}
 			bootstrapResult, deferred, err := autoBootstrapDatabaseCognition(root)
 			if err != nil {
-				return databaseBootstrapExitError(err)
+				// The Evidence is persisted whatever stopped Bootstrap, so the
+				// failure still names what was accepted (rv88).
+				exitErr := databaseBootstrapExitError(err).(*ExitError)
+				exitErr.Details = struct {
+					databasebootstrap.Diagnostic
+					AcceptedSourceID    string `json:"accepted_source_id"`
+					AcceptedSnapshotSHA string `json:"accepted_source_snapshot_sha256"`
+					AcceptedTables      int    `json:"accepted_tables"`
+					AcceptedBaselineRef string `json:"accepted_baseline_ref"`
+				}{exitErr.Details.(databasebootstrap.Diagnostic), sourceID, snapshot.SourceSnapshotSHA256, len(snapshot.Tables), ".aoci/database-baseline.json"}
+				return exitErr
 			}
 			result := struct {
 				Version                   int                        `json:"version"`

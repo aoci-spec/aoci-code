@@ -881,6 +881,9 @@ func TestAutoAcceptDefersToRestoreWhenCodeBaselineIsUnreadable(t *testing.T) {
 	if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
 		t.Fatal(err)
 	}
+	// The restore is a git checkout, so it is offered only in a checkout.
+	testkit.InitGit(t, root)
+	testkit.Commit(t, root, "aligned")
 	testkit.WriteFile(t, root, ".aoci/baseline.json", "<<<<<<< ours\n")
 	out, _, status := runCLI(t, root, "--json", "database", "baseline", "accept", "--source", "primary", "--snapshot-sha", snapshot.SourceSnapshotSHA256)
 	if status != 0 {
@@ -893,12 +896,59 @@ func TestAutoAcceptDefersToRestoreWhenCodeBaselineIsUnreadable(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatal(err)
 	}
-	if report.AcceptedTables == 0 || report.Deferred == nil ||
+	if report.AcceptedTables != len(snapshot.Tables) || report.Deferred == nil ||
 		report.Deferred.SafeNextAction != "restore_formal_assets_from_one_commit" {
 		t.Errorf("accept did not defer to the formal restore: %s", out)
 	}
+	assertEvidenceAccepted(t, root, snapshot.SourceSnapshotSHA256)
 	if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); !os.IsNotExist(err) {
 		t.Errorf("Bootstrap wrote a Database Volume over an unreadable Baseline: %v", err)
+	}
+}
+
+// A Baseline governance cannot read and cannot restore (here a directory in
+// its place) stops the accept's Bootstrap as the hard error it is, and the
+// failure still names the persisted Evidence (rv88).
+func TestAutoAcceptReportsPersistedEvidenceWhenBootstrapStops(t *testing.T) {
+	for _, mode := range []string{"baseline_is_directory"} {
+		t.Run(mode, func(t *testing.T) {
+			root := scopeActivationFixture(t)
+			configureDatabaseCLISource(t, root)
+			manifest, snapshot, files := databaseCLIFixtureSnapshot(t)
+			if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
+				t.Fatal(err)
+			}
+			baselinePath := filepath.Join(root, ".aoci", "baseline.json")
+			if err := os.Remove(baselinePath); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(baselinePath, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, _, status := runCLI(t, root, "--json", "database", "baseline", "accept", "--source", "primary", "--snapshot-sha", snapshot.SourceSnapshotSHA256)
+			if status == 0 || strings.Contains(out, "restore_formal_assets_from_one_commit") {
+				t.Errorf("an unrestorable Baseline must stop Bootstrap without a git restore: %d %s", status, out)
+			}
+			var failure struct {
+				Details struct {
+					SnapshotSHA string `json:"accepted_source_snapshot_sha256"`
+					Tables      int    `json:"accepted_tables"`
+				} `json:"details"`
+			}
+			if err := json.Unmarshal([]byte(out), &failure); err != nil || failure.Details.SnapshotSHA != snapshot.SourceSnapshotSHA256 ||
+				failure.Details.Tables != len(snapshot.Tables) {
+				t.Errorf("the failure does not name the persisted Evidence: %s", out)
+			}
+			assertEvidenceAccepted(t, root, snapshot.SourceSnapshotSHA256)
+		})
+	}
+}
+
+func assertEvidenceAccepted(t *testing.T, root, snapshotSHA string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, ".aoci", "database-baseline.json"))
+	if err != nil || !strings.Contains(string(data), snapshotSHA) {
+		t.Errorf("the Evidence Baseline does not record %s: %v", snapshotSHA, err)
 	}
 }
 

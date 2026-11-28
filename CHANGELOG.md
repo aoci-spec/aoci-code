@@ -15,6 +15,16 @@ All notable public changes to AOCI-CODE will be documented in this file.
   formal writes if Code Volume bytes conflict with their Baseline. Disabled
   sources without formal table Entries remain visible and carry no authoring
   blocker.
+- With `automation.mode=auto`, `database baseline accept` keeps an accepted
+  Evidence a success when the Code Baseline cannot be read but can be
+  restored, deferring Bootstrap to `restore_formal_assets_from_one_commit`;
+  when Bootstrap stops on any other error, the failure's details name the
+  accepted source, snapshot digest, table count, and Evidence Baseline.
+
+Known limitation: in a repository root that is not a Git checkout, the
+restore advice for an unreadable formal asset still names a `git -C` command
+that cannot run there; restore the files from your own copy instead.
+
 
 ## v0.2.0-rc6
 
