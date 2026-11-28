@@ -749,11 +749,19 @@ func codeSubmissionRepairFindings(root string, mismatch *codebatch.SubmissionErr
 		}
 	}
 	if (mismatch.Code == "code_candidate_batch_incomplete" || mismatch.Code == "cognition_optimization_batch_incomplete") && mismatch.ExpectedCount > 0 {
-		causeKey := "entry.repair.cause.code_batch_incomplete"
-		causeManyKey := "entry.repair.cause.code_batch_incomplete_many"
-		if mismatch.Code == "cognition_optimization_batch_incomplete" {
-			causeKey = "entry.repair.cause.optimization_batch_incomplete"
-			causeManyKey = "entry.repair.cause.optimization_batch_incomplete_many"
+		// Message keys stay literals so the locale consumer test can see them.
+		optimization := mismatch.Code == "cognition_optimization_batch_incomplete"
+		cause := func(args ...any) string {
+			if optimization {
+				return writeMessage("entry.repair.cause.optimization_batch_incomplete", args...)
+			}
+			return writeMessage("entry.repair.cause.code_batch_incomplete", args...)
+		}
+		causeMany := func(args ...any) string {
+			if optimization {
+				return writeMessage("entry.repair.cause.optimization_batch_incomplete_many", args...)
+			}
+			return writeMessage("entry.repair.cause.code_batch_incomplete_many", args...)
 		}
 		const maxIncompleteMissingListed = 10
 		missingCount := len(mismatch.MissingTargets)
@@ -769,7 +777,7 @@ func codeSubmissionRepairFindings(root string, mismatch *codebatch.SubmissionErr
 					RuleCode:                mismatch.Code,
 					Expected:                fmt.Sprintf("batch_entries=%d", mismatch.ExpectedCount),
 					Actual:                  fmt.Sprintf("submitted_entries=%d; missing_count=%d", mismatch.ActualCount, missingCount),
-					Cause:                   writeMessage(causeKey, mismatch.ExpectedCount, mismatch.ActualCount, missingCount, target.Path),
+					Cause:                   cause(mismatch.ExpectedCount, mismatch.ActualCount, missingCount, target.Path),
 					Code:                    mismatch.Code,
 					ObjectRef:               target.ObjectRef,
 				})
@@ -789,7 +797,7 @@ func codeSubmissionRepairFindings(root string, mismatch *codebatch.SubmissionErr
 				RuleCode:       mismatch.Code,
 				Expected:       fmt.Sprintf("batch_entries=%d", mismatch.ExpectedCount),
 				Actual:         fmt.Sprintf("submitted_entries=%d; missing_count=%d", mismatch.ActualCount, missingCount),
-				Cause: writeMessage(causeManyKey,
+				Cause: causeMany(
 					mismatch.ExpectedCount, mismatch.ActualCount, missingCount,
 					maxIncompleteMissingListed, strings.Join(listedPaths, ", "), extra),
 				Code:       mismatch.Code,
