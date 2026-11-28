@@ -2,6 +2,14 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- An attached Observe review is recorded after Entries Apply succeeds.
+  Rejected submissions preserve the Baseline and the pending review.
+- Each explicit Code or Database batch ID requires all its issued Entries.
+  Omitting a domain refuses the whole request, including any removals or
+  updates in the other domain. Standalone removals remain available by path.
+
 ## v0.2.0-rc6
 
 The sixth 0.2.0 candidate fixes what two real-host first builds exposed, each
