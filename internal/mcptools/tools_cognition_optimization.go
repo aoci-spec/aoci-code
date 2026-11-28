@@ -723,7 +723,7 @@ func prepareCognitionOptimizationUpdate(root string, input []updateEntryItemIn) 
 		var submissionErr *codebatch.SubmissionError
 		if errors.As(identityErr, &submissionErr) && submissionErr.Code == "cognition_optimization_batch_incomplete" {
 			if !optimizationReceiptCurrent(root, receipt) {
-				return nil, fmt.Errorf("cognition_optimization_batch_stale")
+				return nil, fmt.Errorf("code_candidate_plan_stale")
 			}
 		}
 		return nil, identityErr
@@ -737,21 +737,12 @@ func optimizationReceiptCurrent(root string, receipt codebatch.Receipt) bool {
 	if fail != nil || loaded == nil || loaded.set == nil {
 		return false
 	}
-	codeAsset := loaded.set.Volumes[cognition.ScopeCode]
-	if codeAsset == nil || codeAsset.Descriptor.Path != receipt.CodeVolumePath || codeAsset.SHA256 != receipt.CodeVolumeSHA256 {
+	facts, err := volumegovernance.Assess(root, loaded.cfg, loaded.set)
+	if err != nil || facts == nil {
 		return false
 	}
-	for _, target := range receipt.Targets {
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(target.Path)))
-		if err != nil {
-			return false
-		}
-		digest := sha256.Sum256(data)
-		if hex.EncodeToString(digest[:]) != target.SourceSHA256 {
-			return false
-		}
-	}
-	return true
+	return codebatch.ReceiptCurrent(root, receipt, facts.CompositeIdentity,
+		facts.ManagedScope.PolicyIdentity, facts.Code.Path, facts.Code.SHA256)
 }
 
 func advanceCognitionOptimizationUpdate(root string, current *cognitionOptimizationUpdateContext) (*cognitionOptimizationStatus, error) {

@@ -155,14 +155,28 @@ func ValidateSubmission(root, batchID, compositeIdentity, scopePolicyIdentity, c
 		}
 		return Receipt{}, err
 	}
-	if !allowPostimage && (receipt.CompositeIdentity != compositeIdentity || receipt.ScopePolicyIdentity != scopePolicyIdentity ||
-		receipt.CodeVolumePath != codeVolumePath || receipt.CodeVolumeSHA256 != codeVolumeSHA256) {
+	if !allowPostimage && !receiptPreimageCurrent(receipt, compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256) {
 		return Receipt{}, fmt.Errorf("code_candidate_plan_stale")
 	}
 	if err := matchSubmission(root, receipt, submissions); err != nil {
 		return Receipt{}, err
 	}
 	return receipt, nil
+}
+
+// ReceiptCurrent verifies that receipt still matches the current Composite,
+// Scope, and Code Volume preimage identities and that every issued target
+// still resolves to a managed regular file with the issued source bytes.
+func ReceiptCurrent(root string, receipt Receipt, compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256 string) bool {
+	return receiptPreimageCurrent(receipt, compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256) &&
+		receiptSourcesCurrent(root, receipt)
+}
+
+func receiptPreimageCurrent(receipt Receipt, compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256 string) bool {
+	return receipt.CompositeIdentity == compositeIdentity &&
+		receipt.ScopePolicyIdentity == scopePolicyIdentity &&
+		receipt.CodeVolumePath == codeVolumePath &&
+		receipt.CodeVolumeSHA256 == codeVolumeSHA256
 }
 
 // matchSubmission is the per-candidate half of a submission check, shared by

@@ -773,7 +773,7 @@ func handleMCPUpdateBatchReviewed(
 				findings := codeSubmissionRepairFindings(root, submissionErr)
 				fail = &Fail{Code: errCandidateInvalid, Msg: submissionErr.Error(),
 					Findings: findings, Repairable: len(findings) > 0}
-			} else if optimizationErr.Error() == "cognition_optimization_batch_stale" {
+			} else if optimizationErr.Error() == "code_candidate_plan_stale" {
 				fail = &Fail{Code: errWriteConflict, Msg: localeSafeWriteDetail(optimizationErr.Error()),
 					Hint: writeMessage("entry.batch.hint.replan")}
 			} else {
