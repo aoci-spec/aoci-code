@@ -181,7 +181,7 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 		case "", cognition.ScopeCode, cognition.ScopeAll:
 			return handleVolumeMaintain(root, mcpServiceVersion, input.Scope, input.IncludeInstructions, loaded, refreshSession)
 		case cognition.ScopeDatabase:
-			return handleDatabaseMaintain(root, mcpServiceVersion, input.Scope)
+			return handleDatabaseMaintainWithSession(root, mcpServiceVersion, input.Scope, refreshSession)
 		default:
 			return failResult(&Fail{Code: errBadArgs, Msg: "maintain_scope_invalid"})
 		}
@@ -199,7 +199,7 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 	case "", cognition.ScopeCode, cognition.ScopeAll:
 		return handleLegacyReadOnlyMaintain(root, mcpServiceVersion)
 	case cognition.ScopeDatabase:
-		return handleDatabaseMaintain(root, mcpServiceVersion, input.Scope)
+		return handleDatabaseMaintainWithSession(root, mcpServiceVersion, input.Scope, refreshSession)
 	default:
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_scope_invalid"})
 	}
@@ -219,6 +219,10 @@ func databaseWaitsForCodeSiblings(root string, loaded *cognitionRepoCtx) bool {
 }
 
 func handleDatabaseMaintain(root, mcpServiceVersion, requestedScope string) *mcp.CallToolResult {
+	return handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope, nil)
+}
+
+func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope string, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
 	start := time.Now()
 	loaded, fail := loadCognitionCtx(root)
 	if fail != nil {
@@ -358,6 +362,21 @@ func handleDatabaseMaintain(root, mcpServiceVersion, requestedScope string) *mcp
 		// A database finding is "<state>: <identity>" or a bare action token;
 		// the Ledger keeps the token and never the source or table identity.
 		event.Blocker = strings.TrimSpace(strings.SplitN(result.Findings[0], ":", 2)[0])
+	}
+	if refreshSession != nil {
+		semanticCount := 0
+		if loaded.set.LayoutMode == cognition.LayoutVolumesV1 {
+			if facts, assessErr := volumegovernance.Assess(root, loaded.cfg, loaded.set); assessErr == nil && facts != nil {
+				semanticCount = semanticFactsFromVolumeGovernance(loaded, facts).Count
+			} else {
+				_, _, _, ordered := countVolumeSemanticObjects(volumegovernance.Drift{}, assessment)
+				semanticCount = len(ordered)
+			}
+		} else {
+			_, _, _, ordered := countVolumeSemanticObjects(volumegovernance.Drift{}, assessment)
+			semanticCount = len(ordered)
+		}
+		refreshSession.noteSemanticThreshold(semanticCount, loaded.cfg.CognitionRefreshThreshold)
 	}
 	ledger.Append(root, loaded.cfg.LedgerEnabled, event)
 	return textResult(string(data) + "\n")

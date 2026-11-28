@@ -12,6 +12,7 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/dbevidence"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
 
@@ -847,5 +848,123 @@ func TestPendingRefreshStatusSharedAcrossCheckOnlyAndApply(t *testing.T) {
 		!containsRefreshReason(reasonsAligned, machinecontract.RefreshReasonSemanticThreshold) {
 		t.Fatalf("aligned parity mismatch: apply=%q (%v) check_only=%q",
 			applyAligned, reasonsAligned, checkAligned.RefreshStatus)
+	}
+}
+
+func TestSemanticThresholdPreservedAcrossTransportSplitDatabaseBatches(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		scope string
+	}{
+		{name: "volumes_no_arg_maintain", scope: ""},
+		{name: "explicit_database_maintain", scope: "database"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const tableCount = 5
+			tables := make([]dbevidence.TableEvidence, 0, tableCount)
+			for i := 0; i < tableCount; i++ {
+				tables = append(tables, largeDatabaseEvidenceTable(fmt.Sprintf("split_%02d", i), 20))
+			}
+			root := databaseBudgetFixture(t, tables, machinecontract.MaintainTransportBudgetBytesMin, 0)
+			cfg, err := config.LoadBase(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cfg.SetCognitionRefreshThreshold(tableCount); err != nil {
+				t.Fatal(err)
+			}
+			if err := config.Save(root, cfg); err != nil {
+				t.Fatal(err)
+			}
+
+			session := connectMCPClient(t, root)
+			args := map[string]any{}
+			if tc.scope != "" {
+				args["scope"] = tc.scope
+			}
+
+			rounds := 0
+			var finalApply autoResult
+			for {
+				raw := callVolumeTool(t, session, "aoci_maintain", args)
+				var batchID string
+				var refs []string
+				var cands []struct{ ref, cid string }
+				if tc.scope == "" {
+					var m volumeMaintainResult
+					if err := json.Unmarshal([]byte(raw), &m); err != nil {
+						t.Fatal(err)
+					}
+					if m.Aligned {
+						break
+					}
+					if m.DatabasePlan == nil || len(m.Candidates) == 0 {
+						t.Fatalf("round %d: expected Database candidates, got %#v", rounds+1, m)
+					}
+					batchID = m.DatabasePlan.BatchID
+					for _, c := range m.Candidates {
+						refs = append(refs, c.ObjectRef)
+						cands = append(cands, struct{ ref, cid string }{c.ObjectRef, c.CandidateID})
+					}
+				} else {
+					var m databaseMaintainResult
+					if err := json.Unmarshal([]byte(raw), &m); err != nil {
+						t.Fatal(err)
+					}
+					if m.Aligned {
+						break
+					}
+					if m.Plan == nil || len(m.Plan.Candidates) == 0 {
+						t.Fatalf("round %d: expected Database plan, got %#v", rounds+1, m)
+					}
+					batchID = m.Plan.BatchID
+					for _, c := range m.Plan.Candidates {
+						refs = append(refs, c.ObjectRef)
+						cands = append(cands, struct{ ref, cid string }{c.ObjectRef, c.CandidateID})
+					}
+				}
+				rounds++
+				if rounds == 1 && len(refs) >= tableCount {
+					t.Fatalf("fixture did not split %d tables under 16 KiB budget: round 1 had %d", tableCount, len(refs))
+				}
+				entries := make([]map[string]any, 0, len(cands))
+				for _, c := range cands {
+					entries = append(entries, map[string]any{
+						"object_ref":   c.ref,
+						"candidate_id": c.cid,
+						"new_entry":    authoredEntryForTable(c.ref),
+					})
+				}
+				applyRaw := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+					"batch_id": batchID,
+					"entries":  entries,
+				})
+				var applied autoResult
+				if err := json.Unmarshal([]byte(applyRaw), &applied); err != nil {
+					t.Fatal(err)
+				}
+				if applied.Status != autoStatusApplied {
+					t.Fatalf("round %d apply failed: %#v", rounds, applied)
+				}
+				if !applied.Aligned {
+					if applied.RefreshStatus != machinecontract.RefreshStatusDeferredUntilStable ||
+						!containsRefreshReason(applied.RefreshReasons, machinecontract.RefreshReasonSemanticThreshold) {
+						t.Fatalf("round %d intermediate Apply lost semantic_threshold: status=%q reasons=%v",
+							rounds, applied.RefreshStatus, applied.RefreshReasons)
+					}
+				} else {
+					finalApply = applied
+					break
+				}
+			}
+			if rounds < 2 {
+				t.Fatalf("expected multi-batch split, completed in %d round(s)", rounds)
+			}
+			if !finalApply.Aligned || finalApply.RefreshStatus != machinecontract.RefreshStatusReadyForOverview ||
+				!containsRefreshReason(finalApply.RefreshReasons, machinecontract.RefreshReasonSemanticThreshold) {
+				t.Fatalf("final aligned Apply lost semantic_threshold: aligned=%v status=%q reasons=%v",
+					finalApply.Aligned, finalApply.RefreshStatus, finalApply.RefreshReasons)
+			}
+		})
 	}
 }

@@ -382,7 +382,10 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 	}
 	response := maintainResponse(data, result, refreshSession)
 	if refreshSession != nil && !response.IsError {
-		refreshSession.noteSemanticThreshold(len(result.Candidates), loaded.cfg.CognitionRefreshThreshold)
+		refreshSession.noteSemanticThreshold(
+			semanticFactsFromVolumeGovernance(loaded, facts).Count,
+			loaded.cfg.CognitionRefreshThreshold,
+		)
 	}
 	ledgerResult := ledger.ResultOK
 	if result.Status == autoStatusStopped || response.IsError {
