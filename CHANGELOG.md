@@ -5,16 +5,27 @@ All notable public changes to AOCI-CODE will be documented in this file.
 ## Unreleased
 
 - Submitting an incomplete authoring batch against a valid, still-current
-  machine-issued receipt (Code, parallel sibling, Database, or cognition
-  optimization) now returns zero-write `repair_required` with localized
-  findings naming the missing candidate(s) (omitting `candidate_index` since
-  omitted targets have no submitted position, and summarizing count plus the
-  leading 10 targets when more than 10 are missing) instead of `stopped` with
-  an unlocalized fallback. Hosts preserve already-authored Entries, add every
+  machine-issued receipt now returns zero-write `repair_required` with
+  localized findings naming the missing candidate(s) (omitting
+  `candidate_index` since omitted targets have no submitted position, and
+  summarizing count plus the leading 10 targets when more than 10 are
+  missing), `retry_scope`, `preserve_other_candidates`, and a localized
+  completion action. Ordinary Code, parallel sibling, and Database incomplete
+  batches previously returned `stopped` with an unlocalized fallback;
+  cognition optimization incomplete batches previously returned
+  `repair_required` with only a generic `candidate_invalid` finding and an
+  empty `retry_scope`. On incomplete Code batches, locatable binding errors
+  on submitted candidates (`candidate_id` or `source_sha256` mismatches) are
+  reported in the same round alongside the missing targets. When only missing
+  targets are reported, Hosts preserve already-authored Entries, add every
   missing candidate from the same issued batch's candidate list, and resubmit
-  the complete batch. Submissions with over-submitted or unissued targets, a
-  wrong batch identity that cannot prove one current receipt, or drifted
-  source, Evidence, or Volume preimages still return `stopped`.
+  the complete batch. Over-submitted or unissued targets return `stopped` for
+  Code and Database batches, while cognition optimization batches carrying
+  unissued targets continue returning `repair_required` with
+  `cognition_optimization_batch_mismatch`. A wrong batch identity that cannot
+  prove one current receipt, or a drifted source file (including a symlink
+  replacing a managed regular file), Evidence, Composite, Scope, or Volume
+  preimage, returns `stopped` across all domains.
 
 ## v0.2.0-rc6
 
