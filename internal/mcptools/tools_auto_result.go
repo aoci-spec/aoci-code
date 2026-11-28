@@ -81,7 +81,20 @@ func (findings machineFindings) MarshalJSON() ([]byte, error) {
 		}
 	}
 	if detailed {
-		return json.Marshal([]cognition.RepairFinding(findings))
+		wire := make([]any, 0, len(findings))
+		for _, finding := range findings {
+			if finding.CandidateIndex > 0 {
+				wire = append(wire, finding)
+				continue
+			}
+			// An omitted-target finding has no 1-based position in the submitted
+			// array; omit candidate_index instead of emitting 0.
+			wire = append(wire, struct {
+				cognition.RepairFinding
+				CandidateIndex *int `json:"candidate_index,omitempty"`
+			}{RepairFinding: finding})
+		}
+		return json.Marshal(wire)
 	}
 	legacy := make([]string, 0, len(findings))
 	for _, finding := range findings {

@@ -20,6 +20,28 @@ All notable public changes to AOCI-CODE will be documented in this file.
   restored, deferring Bootstrap to `restore_formal_assets_from_one_commit`;
   when Bootstrap stops on any other error, the failure's details name the
   accepted source, snapshot digest, table count, and Evidence Baseline.
+- Submitting an incomplete authoring batch against a valid, still-current
+  machine-issued receipt now returns zero-write `repair_required` with
+  localized findings naming the missing candidate(s) (omitting
+  `candidate_index` since omitted targets have no submitted position, and
+  summarizing count plus the leading 10 targets when more than 10 are
+  missing), `retry_scope`, `preserve_other_candidates`, and a localized
+  completion action. Ordinary Code, parallel sibling, and Database incomplete
+  batches previously returned `stopped` with an unlocalized fallback;
+  cognition optimization incomplete batches previously returned
+  `repair_required` with only a generic `candidate_invalid` finding and an
+  empty `retry_scope`. On incomplete Code batches, locatable binding errors
+  on submitted candidates (`candidate_id` or `source_sha256` mismatches) are
+  reported in the same round alongside the missing targets. When only missing
+  targets are reported, Hosts preserve already-authored Entries, add every
+  missing candidate from the same issued batch's candidate list, and resubmit
+  the complete batch. Over-submitted or unissued targets return `stopped` for
+  Code and Database batches, while cognition optimization batches carrying
+  unissued targets continue returning `repair_required` with
+  `cognition_optimization_batch_mismatch`. A wrong batch identity that cannot
+  prove one current receipt, or a drifted source file (including a symlink
+  replacing a managed regular file), Evidence, Composite, Scope, or Volume
+  preimage, returns `stopped` across all domains.
 
 Known limitation: in a repository root that is not a Git checkout, the
 restore advice for an unreadable formal asset still names a `git -C` command

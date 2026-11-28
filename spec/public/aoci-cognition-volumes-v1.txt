@@ -650,6 +650,9 @@ Every production batch candidate carries this immutable original position into
 Impact; internal sorting may change processing order but must not recreate or
 renumber candidate_index. Duplicate identities retain the original position
 of each submitted occurrence rather than being collapsed or path-looked-up.
+A finding about a target omitted from the submitted array has no 1-based
+submitted position and omits candidate_index from its JSON object rather than
+emitting 0.
 
 All independently repairable candidate errors in the complete batch are
 returned by the first attempt, ordered by domain, path, field, rule_code, then
@@ -666,8 +669,21 @@ candidate position are unambiguous. It reports the exact 1-based candidate
 index, path, failed binding field, expected machine value, and submitted value.
 Likewise, a wrong top-level code_batch_id is repairable only when the complete
 submitted candidate bindings uniquely identify one current receipt; its action
-changes only code_batch_id and preserves all Entries. A missing, stale,
-ambiguous, incomplete, or otherwise unprovable receipt remains stopped. Actual
+changes only code_batch_id and preserves all Entries. When the submitted
+code_batch_id names a valid current receipt (including an issued parallel
+sibling) whose target set is incomplete and whose source bindings still hold,
+the refusal is a zero-write repair_required with
+rule_code=code_candidate_batch_incomplete and omitted candidate_index. When at
+most 10 targets are missing, one finding per missing target names its path and
+canonical identity in findings and retry_scope; when more than 10 targets are
+missing, a single summary finding reports the total missing count, the leading
+10 missing paths (and canonical identities in candidates), and the remaining
+count with an empty retry_scope. In both cases the top-level next_action
+instructs the Host to use the complete candidate list of the same issued batch
+to add every missing candidate while keeping already-authored entries unchanged
+and resubmit the same complete batch. A missing, stale, ambiguous, or otherwise
+unprovable receipt (or an incomplete submission paired with a wrong
+code_batch_id, an unissued target, or drifted source) remains stopped. Actual
 source, Scope, Composite, CAS, or Recovery drift is never reclassified as a
 copied-field repair.
 

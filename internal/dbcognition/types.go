@@ -97,3 +97,21 @@ type Submission struct {
 	ObjectRef   string
 	CandidateID string
 }
+
+// SubmissionError preserves structured Database batch binding evidence across
+// the dbcognition/mcptools boundary.
+type SubmissionError struct {
+	Code                 string
+	DatabaseVolumePath   string
+	DatabaseVolumeSHA256 string
+	ExpectedCount        int
+	ActualCount          int
+	MissingTargets       []ReceiptTarget
+}
+
+func (e *SubmissionError) Error() string {
+	if e == nil || e.Code == "" {
+		return "database_candidate_submission_mismatch"
+	}
+	return e.Code
+}

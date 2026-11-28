@@ -118,14 +118,39 @@ func ValidateSubmission(root string, sources []dbevidence.SourceConfig, batchID 
 		return Receipt{}, err
 	}
 	if len(submissions) != len(receipt.Targets) {
-		return Receipt{}, fmt.Errorf("database_candidate_batch_incomplete")
+		issued := make(map[string]ReceiptTarget, len(receipt.Targets))
+		for _, target := range receipt.Targets {
+			issued[target.ObjectRef] = target
+		}
+		seen := make(map[string]bool, len(submissions))
+		for _, item := range submissions {
+			if item.ObjectRef == "" || item.CandidateID == "" || seen[item.ObjectRef] {
+				return Receipt{}, fmt.Errorf("database_candidate_duplicate_or_invalid")
+			}
+			target, ok := issued[item.ObjectRef]
+			if !ok || item.CandidateID != target.CandidateID {
+				return Receipt{}, fmt.Errorf("database_candidate_batch_mismatch")
+			}
+			seen[item.ObjectRef] = true
+		}
+		if err := validateReceiptEvidence(root, sources, receipt); err != nil {
+			return Receipt{}, err
+		}
+		missing := make([]ReceiptTarget, 0, len(receipt.Targets)-len(seen))
+		for _, target := range receipt.Targets {
+			if !seen[target.ObjectRef] {
+				missing = append(missing, target)
+			}
+		}
+		return Receipt{}, &SubmissionError{
+			Code:                 "database_candidate_batch_incomplete",
+			DatabaseVolumePath:   receipt.DatabaseVolumePath,
+			DatabaseVolumeSHA256: receipt.DatabaseVolumeSHA256,
+			ExpectedCount:        len(receipt.Targets),
+			ActualCount:          len(submissions),
+			MissingTargets:       missing,
+		}
 	}
-	configured := map[string]dbevidence.SourceConfig{}
-	for _, source := range sources {
-		configured[source.SourceID] = source
-	}
-	acceptance := loadSnapshotAcceptance(root)
-	snapshots := map[string]loadedSnapshot{}
 	submitted := map[string]string{}
 	for _, item := range submissions {
 		if item.ObjectRef == "" || item.CandidateID == "" || submitted[item.ObjectRef] != "" {
@@ -137,9 +162,24 @@ func ValidateSubmission(root string, sources []dbevidence.SourceConfig, batchID 
 		if submitted[target.ObjectRef] != target.CandidateID {
 			return Receipt{}, fmt.Errorf("database_candidate_batch_mismatch")
 		}
+	}
+	if err := validateReceiptEvidence(root, sources, receipt); err != nil {
+		return Receipt{}, err
+	}
+	return receipt, nil
+}
+
+func validateReceiptEvidence(root string, sources []dbevidence.SourceConfig, receipt Receipt) error {
+	configured := map[string]dbevidence.SourceConfig{}
+	for _, source := range sources {
+		configured[source.SourceID] = source
+	}
+	acceptance := loadSnapshotAcceptance(root)
+	snapshots := map[string]loadedSnapshot{}
+	for _, target := range receipt.Targets {
 		source, ok := configured[target.SourceID]
 		if !ok || !source.Enabled {
-			return Receipt{}, fmt.Errorf("database_candidate_source_unavailable")
+			return fmt.Errorf("database_candidate_source_unavailable")
 		}
 		// One snapshot load per source, not per target: a batch of B targets
 		// over T tables reloaded and rehashed the snapshot B times (audit
@@ -151,14 +191,14 @@ func ValidateSubmission(root string, sources []dbevidence.SourceConfig, batchID 
 			snapshots[target.SourceID] = loaded
 		}
 		if !loaded.ok {
-			return Receipt{}, fmt.Errorf("database_candidate_evidence_invalid_or_unavailable")
+			return fmt.Errorf("database_candidate_evidence_invalid_or_unavailable")
 		}
 		manifest, snapshot := loaded.manifest, loaded.snapshot
 		if !dbevidence.SourceConfigMatchesManifest(source, manifest) {
-			return Receipt{}, fmt.Errorf("database_candidate_source_selection_changed")
+			return fmt.Errorf("database_candidate_source_selection_changed")
 		}
 		if _, code := acceptance.refusal(target.SourceID, snapshot.SourceSnapshotSHA256); code != "" {
-			return Receipt{}, fmt.Errorf("database_candidate_evidence_not_accepted")
+			return fmt.Errorf("database_candidate_evidence_not_accepted")
 		}
 		matched := false
 		for _, record := range snapshot.Tables {
@@ -166,19 +206,19 @@ func ValidateSubmission(root string, sources []dbevidence.SourceConfig, batchID 
 				continue
 			}
 			if snapshot.EvidenceVersion != target.EvidenceVersion || record.TableEvidenceSHA256 != target.TableEvidenceSHA256 || record.EvidenceRef != target.EvidenceRef {
-				return Receipt{}, fmt.Errorf("database_candidate_evidence_stale")
+				return fmt.Errorf("database_candidate_evidence_stale")
 			}
 			if _, err := dbevidence.LoadTableEvidence(root, record); err != nil {
-				return Receipt{}, fmt.Errorf("database_candidate_evidence_invalid")
+				return fmt.Errorf("database_candidate_evidence_invalid")
 			}
 			matched = true
 			break
 		}
 		if !matched {
-			return Receipt{}, fmt.Errorf("database_candidate_object_missing")
+			return fmt.Errorf("database_candidate_object_missing")
 		}
 	}
-	return receipt, nil
+	return nil
 }
 
 func SaveReceipt(root string, receipt Receipt) error {

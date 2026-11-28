@@ -1,6 +1,7 @@
 package dbcognition
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -220,8 +221,15 @@ func TestCandidatePlanIsCompleteDeterministicAndEvidenceBound(t *testing.T) {
 	if _, err := ValidateSubmission(root, sources, first.BatchID, submissions); err != nil {
 		t.Fatalf("order-independent complete submission failed: %v", err)
 	}
-	if _, err := ValidateSubmission(root, sources, first.BatchID, submissions[:1]); err == nil {
+	_, err = ValidateSubmission(root, sources, first.BatchID, submissions[:1])
+	if err == nil {
 		t.Fatal("partial batch was accepted")
+	}
+	var dbSubErr *SubmissionError
+	if !errors.As(err, &dbSubErr) || dbSubErr.Code != "database_candidate_batch_incomplete" ||
+		dbSubErr.ExpectedCount != 2 || dbSubErr.ActualCount != 1 ||
+		len(dbSubErr.MissingTargets) != 1 || dbSubErr.MissingTargets[0].ObjectRef != first.Candidates[0].ObjectRef {
+		t.Fatalf("partial database batch must return structured missing target evidence: err=%v structured=%+v", err, dbSubErr)
 	}
 
 	changed := fixtureTable(first.Candidates[0].ObjectRef)
@@ -229,6 +237,9 @@ func TestCandidatePlanIsCompleteDeterministicAndEvidenceBound(t *testing.T) {
 	other := fixtureTable(first.Candidates[1].ObjectRef)
 	third := fixtureTable("database://primary/public/users")
 	writeEvidence(t, root, []dbevidence.TableEvidence{changed, other, third})
+	if _, err := ValidateSubmission(root, sources, first.BatchID, submissions[:1]); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("changed target Evidence with partial submission must return stale, got %v", err)
+	}
 	if _, err := ValidateSubmission(root, sources, first.BatchID, submissions); err == nil || !strings.Contains(err.Error(), "stale") {
 		t.Fatalf("changed target Evidence did not invalidate the receipt: %v", err)
 	}

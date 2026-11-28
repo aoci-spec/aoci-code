@@ -18,6 +18,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 func TestDatabaseMaintainPresentEmptyMultiTableApplyAndRetry(t *testing.T) {
@@ -492,7 +493,7 @@ func TestDatabaseCandidateFailuresLeaveWholeBatchUnchanged(t *testing.T) {
 		mutate     func([]updateEntryItemIn) []updateEntryItemIn
 		wantStatus string
 	}{
-		{"missing_item", func(input []updateEntryItemIn) []updateEntryItemIn { return input[:1] }, autoStatusStopped},
+		{"missing_item", func(input []updateEntryItemIn) []updateEntryItemIn { return input[:1] }, autoStatusRepairRequired},
 		{"duplicate_item", func(input []updateEntryItemIn) []updateEntryItemIn { return []updateEntryItemIn{input[0], input[0]} }, autoStatusRepairRequired},
 		{"wrong_candidate", func(input []updateEntryItemIn) []updateEntryItemIn {
 			input[0].CandidateID = strings.Repeat("a", 64)
@@ -535,7 +536,8 @@ func TestDatabaseCandidateFailuresLeaveWholeBatchUnchanged(t *testing.T) {
 					t.Fatalf("repairable candidate rejection lacks retry evidence: %#v", result)
 				}
 				for _, finding := range result.Findings {
-					if finding.CandidateIndex <= 0 || finding.Path == "" || finding.CanonicalObjectIdentity == "" ||
+					needIndex := finding.RuleCode != "database_candidate_batch_incomplete"
+					if (needIndex && finding.CandidateIndex <= 0) || finding.Path == "" || finding.CanonicalObjectIdentity == "" ||
 						finding.Domain == "" || finding.Field == "" || finding.RuleCode == "" ||
 						finding.Expected == "" || finding.Actual == "" || finding.Cause == "" || finding.SafeRepairAction == "" {
 						t.Fatalf("repairable candidate Finding has an implicit field: %+v", finding)
@@ -732,4 +734,123 @@ func decodeDatabaseMaintain(t *testing.T, result *mcp.CallToolResult) databaseMa
 		t.Fatal(err)
 	}
 	return decoded
+}
+
+func TestDatabaseIncompleteBatchReturnsRepairRequiredNamingMissingTarget(t *testing.T) {
+	previousLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { _ = textassets.SetActiveLocale(previousLocale) })
+
+	for _, tc := range []struct {
+		locale               string
+		explicitCandidateID  bool
+		wantActionSubstr     string
+		wantNextActionSubstr string
+		forbidSubstr         string
+	}{
+		{
+			locale:               textassets.DefaultLocale,
+			explicitCandidateID:  true,
+			wantActionSubstr:     "Add the missing candidate(s) and resubmit the same complete batch",
+			wantNextActionSubstr: "complete candidate list of the same issued batch",
+			forbidSubstr:         "unlocalized",
+		},
+		{
+			locale:               textassets.LegacyLocale,
+			explicitCandidateID:  true,
+			wantActionSubstr:     "补齐缺失候选后重交同一完整批次",
+			wantNextActionSubstr: "用同一签发批次的完整候选清单补齐全部缺项",
+			forbidSubstr:         "非本Locale",
+		},
+		{
+			locale:               textassets.LegacyLocale,
+			explicitCandidateID:  false,
+			wantActionSubstr:     "补齐缺失候选后重交同一完整批次",
+			wantNextActionSubstr: "用同一签发批次的完整候选清单补齐全部缺项",
+			forbidSubstr:         "非本Locale",
+		},
+	} {
+		mode := "omitted_candidate_id"
+		if tc.explicitCandidateID {
+			mode = "explicit_candidate_id"
+		}
+		t.Run(tc.locale+"/"+mode, func(t *testing.T) {
+			root := databaseCognitionWriteFixture(t, []string{"accounts", "orders", "users"})
+			session := connectMCPClient(t, root)
+			if err := textassets.SetActiveLocale(tc.locale); err != nil {
+				t.Fatal(err)
+			}
+			maintain := decodeDatabaseMaintain(t, handleDatabaseMaintain(root, "test-version", cognition.ScopeDatabase))
+			if maintain.Plan == nil || maintain.Plan.TargetCount != 3 {
+				t.Fatalf("expected 3 database targets: %#v", maintain)
+			}
+			missing := maintain.Plan.Candidates[1]
+			entries := make([]map[string]any, 0, 2)
+			for i, candidate := range maintain.Plan.Candidates {
+				if i == 1 {
+					continue
+				}
+				item := map[string]any{
+					"object_ref": candidate.ObjectRef,
+					"new_entry":  modelAuthoredDatabaseTestEntry(candidate.ObjectRef),
+				}
+				if tc.explicitCandidateID {
+					item["candidate_id"] = candidate.CandidateID
+				}
+				entries = append(entries, item)
+			}
+			dbBefore := readCodeBatchFormalAsset(t, root, "aoci.database.txt")
+			baselineBefore := readCodeBatchFormalAsset(t, root, filepath.Join(".aoci", "baseline.json"))
+
+			rawRejected := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+				"batch_id": maintain.Plan.BatchID,
+				"entries":  entries,
+			})
+			if strings.Contains(rawRejected, `"candidate_index":0`) || strings.Contains(rawRejected, `"candidate_index": 0`) {
+				t.Fatalf("database missing-candidate finding must omit candidate_index:\n%s", rawRejected)
+			}
+			var rejected autoResult
+			if err := json.Unmarshal([]byte(rawRejected), &rejected); err != nil {
+				t.Fatal(err)
+			}
+			if rejected.Status != autoStatusRepairRequired || rejected.Applied != 0 || rejected.FormalWritesStarted ||
+				!rejected.PreserveOtherCandidates || len(rejected.Findings) != 1 {
+				t.Fatalf("incomplete database batch must return zero-write repair_required: %#v", rejected)
+			}
+			if len(rejected.RetryScope) != 1 || rejected.RetryScope[0] != missing.ObjectRef {
+				t.Fatalf("retry_scope = %v, want [%s]", rejected.RetryScope, missing.ObjectRef)
+			}
+			finding := rejected.Findings[0]
+			if finding.RuleCode != "database_candidate_batch_incomplete" || finding.Domain != cognition.ScopeDatabase ||
+				finding.Field != "entries" || finding.CanonicalObjectIdentity != missing.ObjectRef ||
+				finding.Expected != "batch_entries=3" || finding.Actual != "submitted_entries=2; missing_count=1" ||
+				!strings.Contains(finding.Cause, missing.ObjectRef) ||
+				strings.Contains(finding.Cause, tc.forbidSubstr) ||
+				!strings.Contains(finding.SafeRepairAction, tc.wantActionSubstr) ||
+				!strings.Contains(rejected.NextAction, tc.wantNextActionSubstr) {
+				t.Fatalf("database incomplete finding did not localize clearly: finding=%+v next=%q", finding, rejected.NextAction)
+			}
+			assertCodeBatchFormalAssetUnchanged(t, root, "aoci.database.txt", dbBefore)
+			assertCodeBatchFormalAssetUnchanged(t, root, filepath.Join(".aoci", "baseline.json"), baselineBefore)
+
+			// Adding the missing table back lets the original batch apply cleanly.
+			fullEntries := make([]map[string]any, 0, 3)
+			for _, candidate := range maintain.Plan.Candidates {
+				item := map[string]any{
+					"object_ref": candidate.ObjectRef,
+					"new_entry":  modelAuthoredDatabaseTestEntry(candidate.ObjectRef),
+				}
+				if tc.explicitCandidateID {
+					item["candidate_id"] = candidate.CandidateID
+				}
+				fullEntries = append(fullEntries, item)
+			}
+			applied := applyVolumeBatch(t, session, map[string]any{
+				"batch_id": maintain.Plan.BatchID,
+				"entries":  fullEntries,
+			})
+			if applied.Status != autoStatusApplied || !applied.Aligned || applied.Applied != 3 {
+				t.Fatalf("complete database batch did not apply after repair: %#v", applied)
+			}
+		})
+	}
 }
