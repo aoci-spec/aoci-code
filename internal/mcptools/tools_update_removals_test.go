@@ -66,7 +66,7 @@ func TestExplicitCodeBatchCannotOmitAllEntriesBesideRemoval(t *testing.T) {
 	removals := []map[string]any{{"path": maintain.OrphanRemovals[0]}}
 	result := applyVolumeBatch(t, session, map[string]any{"entries": []any{}, "removals": removals, "code_batch_id": maintain.CodePlan.BatchID})
 	if result.Status == autoStatusApplied || result.Applied != 0 || result.FormalWritesStarted || len(result.Findings) != 1 ||
-		!strings.Contains(result.Findings[0].Cause, "code_candidate_batch_incomplete") ||
+		(result.Findings[0].Code != "code_candidate_batch_incomplete" && !strings.Contains(result.Findings[0].Cause, "code_candidate_batch_incomplete")) ||
 		beforeBaseline != volumeFileText(t, root, ".aoci/baseline.json") || beforeCode != volumeFileText(t, root, "aoci.code.txt") {
 		t.Fatalf("omitting all issued Code entries must refuse the whole request: status=%s applied=%d findings=%+v", result.Status, result.Applied, result.Findings)
 	}
@@ -74,7 +74,7 @@ func TestExplicitCodeBatchCannotOmitAllEntriesBesideRemoval(t *testing.T) {
 	// also run receipt validation instead of falling through.
 	emptyOnly := applyVolumeBatch(t, session, map[string]any{"entries": []any{}, "code_batch_id": maintain.CodePlan.BatchID})
 	if emptyOnly.Status == autoStatusApplied || emptyOnly.Applied != 0 || emptyOnly.FormalWritesStarted || len(emptyOnly.Findings) != 1 ||
-		!strings.Contains(emptyOnly.Findings[0].Cause, "code_candidate_batch_incomplete") ||
+		(emptyOnly.Findings[0].Code != "code_candidate_batch_incomplete" && !strings.Contains(emptyOnly.Findings[0].Cause, "code_candidate_batch_incomplete")) ||
 		beforeBaseline != volumeFileText(t, root, ".aoci/baseline.json") || beforeCode != volumeFileText(t, root, "aoci.code.txt") {
 		t.Fatalf("explicit code_batch_id with empty entries must be refused: status=%s applied=%d findings=%+v", emptyOnly.Status, emptyOnly.Applied, emptyOnly.Findings)
 	}

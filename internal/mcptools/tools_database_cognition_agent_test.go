@@ -251,8 +251,15 @@ func TestMixedBatchCannotOmitAllEntriesOfAnExplicitDomain(t *testing.T) {
 				before[path] = volumeFileText(t, root, path)
 			}
 			result := applyVolumeBatch(t, connectMCPClient(t, root), arguments)
-			if result.Status == autoStatusApplied || result.Applied != 0 || result.FormalWritesStarted || len(result.Findings) != 1 ||
-				!strings.Contains(result.Findings[0].Cause, omitted+"_candidate_batch_incomplete") {
+			// The refusal is zero-write; since the incomplete-batch diagnostics
+			// it names each missing candidate as repair_required (ENG-RC7-001).
+			incomplete := len(result.Findings) > 0
+			for _, finding := range result.Findings {
+				if finding.Code != omitted+"_candidate_batch_incomplete" && !strings.Contains(finding.Cause, omitted+"_candidate_batch_incomplete") {
+					incomplete = false
+				}
+			}
+			if result.Status == autoStatusApplied || result.Applied != 0 || result.FormalWritesStarted || !incomplete {
 				t.Errorf("mixed request omitted %s yet applied: status=%s applied=%d", omitted, result.Status, result.Applied)
 			}
 			for path, contents := range before {
