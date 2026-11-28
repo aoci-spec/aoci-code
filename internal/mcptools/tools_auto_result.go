@@ -271,13 +271,14 @@ func mustJSONText(value string) string {
 }
 
 // autoApplyNextAction generates the model-visible explanation from the same structured terminal state.
-// A successful request whose entries were already in place (a duplicate submission or an unchanged resubmission) is not a formal write, and Applied=0 must be stated explicitly;
+// A successful request whose entries were already in place (a duplicate submission or an unchanged resubmission) is not a formal write unless another attached write (such as Observe acknowledgement) updated the Baseline, and Applied=0 must be stated explicitly when no formal write occurred;
 // the host must not infer this call's write count from Attempted or the first-application count.
 func autoApplyNextAction(
 	volumes bool,
 	aligned bool,
 	applied,
 	duplicateApplies int,
+	formalWritesStarted bool,
 ) string {
 	if !aligned {
 		return mcpContract(
@@ -285,7 +286,7 @@ func autoApplyNextAction(
 		)
 	}
 	if volumes {
-		if applied == 0 && duplicateApplies > 0 {
+		if applied == 0 && duplicateApplies > 0 && !formalWritesStarted {
 			return mcpContract(
 				textassets.ContractMaintainActionApplyDuplicateFinalProof,
 			)
@@ -294,7 +295,7 @@ func autoApplyNextAction(
 			textassets.ContractMaintainActionApplyFinalProof,
 		)
 	}
-	if applied == 0 && duplicateApplies > 0 {
+	if applied == 0 && duplicateApplies > 0 && !formalWritesStarted {
 		return mcpContract(
 			textassets.ContractMaintainActionApplyDuplicate,
 		)

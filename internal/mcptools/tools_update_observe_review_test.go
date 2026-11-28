@@ -16,6 +16,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/scopechange"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 // pendingObserveRepoWithWork is pendingObserveRepo plus one source the Index
@@ -658,4 +659,62 @@ func TestObserveReviewScopeFailureAfterIntentRoutesToScopeRecovery(t *testing.T)
 			t.Fatalf("ordinary batch next_commands must include scope resume --transaction %s: %v", scopeIDs[0], result.NextCommands)
 		}
 	})
+}
+
+func TestOrdinaryBatchReplayWritingObserveAckOmitsZeroFormalWritesWording(t *testing.T) {
+	root := pendingObserveRepoWithWork(t, config.AutomationModeAuto)
+	maintain := maintainResultOf(t, root)
+	if maintain.ObserveReview == nil || maintain.ObserveReview.Total != 1 {
+		t.Fatalf("expected 1 pending Observe review, got %#v", maintain.ObserveReview)
+	}
+	session := connectMCPClient(t, root)
+
+	// Simulate an ordinary batch interrupted between Entries commit and Observe
+	// acknowledgement: Entries and its Baseline record commit, while the Observe
+	// review remains pending.
+	firstArgs := codeBatchArguments(wireCodePlan(maintain))
+	first := applyVolumeBatch(t, session, firstArgs)
+	if first.Status != autoStatusApplied || first.Aligned || first.Applied != 1 || !first.FormalWritesStarted {
+		t.Fatalf("first Entries commit should succeed while Observe remains pending: %#v", first)
+	}
+	baselineBeforeAck := volumeFileText(t, root, ".aoci/baseline.json")
+
+	// Resubmitting the identical batch with observe_review replays Entries
+	// (applied=0, duplicate_applies=1) while acknowledging Observe into Baseline
+	// (formal_writes_started=true). The closing wording must NOT claim zero formal writes.
+	replayArgs := codeBatchArguments(wireCodePlan(maintain))
+	replayArgs["observe_review"] = map[string]any{
+		"review_digest": maintain.ObserveReview.ReviewDigest,
+		"reviewed_by":   "agy-agent",
+	}
+	second := applyVolumeBatch(t, session, replayArgs)
+	if second.Status != autoStatusApplied || !second.Aligned || second.Applied != 0 ||
+		second.Metrics.DuplicateApplies != 1 || !second.FormalWritesStarted ||
+		second.ObserveReview == nil || second.ObserveReview.Status != machinecontract.ObserveReviewStatusAcknowledged ||
+		second.TerminalProof == nil || !second.TerminalProof.Aligned {
+		t.Fatalf("replay finishing Observe acknowledgement must align with formal_writes_started=true: %#v review=%#v",
+			second, second.ObserveReview)
+	}
+	if volumeFileText(t, root, ".aoci/baseline.json") == baselineBeforeAck {
+		t.Fatal("Observe acknowledgement must update .aoci/baseline.json")
+	}
+	if strings.Contains(second.NextAction, "zero formal writes") || strings.Contains(second.NextAction, "正式写入为0") {
+		t.Fatalf("replay that wrote Baseline for Observe acknowledgement must not claim zero formal writes: %q", second.NextAction)
+	}
+	if want := mcpContract(textassets.ContractMaintainActionApplyFinalProof); second.NextAction != want {
+		t.Fatalf("expected final proof next_action %q, got %q", want, second.NextAction)
+	}
+
+	// A subsequent resubmission performs no formal writes (not_pending) and
+	// still uses the zero-write duplicate wording.
+	third := applyVolumeBatch(t, session, replayArgs)
+	if third.Status != autoStatusApplied || !third.Aligned || third.Applied != 0 ||
+		third.Metrics.DuplicateApplies != 1 || third.FormalWritesStarted ||
+		third.ObserveReview == nil || third.ObserveReview.Status != machinecontract.ObserveReviewStatusNotPending {
+		t.Fatalf("subsequent replay must report not_pending and formal_writes_started=false: %#v review=%#v",
+			third, third.ObserveReview)
+	}
+	if want := mcpContract(textassets.ContractMaintainActionApplyDuplicateFinalProof); third.NextAction != want {
+		t.Fatalf("true zero-write duplicate replay must keep duplicate wording %q, got %q", want, third.NextAction)
+	}
 }

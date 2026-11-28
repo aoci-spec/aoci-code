@@ -470,15 +470,24 @@ transaction records it after Entries Apply succeeds and reports observe_review
 A zero-write Entries refusal preserves the Baseline and pending review. A
 digest that is stale at preflight returns the zero-write finding
 observe_review_stale. If the evidence moves during Apply, the response reports
-the committed Entries, carries the observe_review_stale finding, and returns
-the current listing in observe_review_current without acknowledging the
-changed evidence. Because Entries Apply and Observe acknowledgement are two
-independent transactions, a crash between them leaves the committed Entries
-and Code/Database Baseline durable while the Observe review remains pending
-without silent loss, so the next Maintain or retry recovers cleanly; for a
-cognition optimization batch, the completed Entries receipt is archived into
-history before the Scope transaction runs so no active Entries receipt blocks
-Observe acknowledgement or recovery. Nothing pending is a no-op.
+the committed Entries, keeps the structured observe_review_stale finding
+outside alignment truncation with next_action review_current_observe_evidence,
+and returns the current listing in observe_review_current without acknowledging
+the changed evidence. If Observe acknowledgement fails and leaves an active
+Scope transaction receipt, the response preserves the Scope failure finding and
+routes to Scope recovery (close_pending_recovery with scope status, scope
+resume --transaction, and Agent Guide) before any batch retry. Because Entries
+Apply and Observe acknowledgement are two independent transactions, a crash
+between them leaves the committed Entries and Code/Database Baseline durable
+while the Observe review remains pending without silent loss: retrying the same
+batch recovers directly (for an ordinary batch, Maintain can also re-issue the
+pending review); for a cognition optimization batch, the completed Entries
+receipt is archived into history before the Scope transaction runs so no active
+Entries receipt blocks Observe acknowledgement or recovery, whereas
+acknowledging Observe separately and requesting a fresh cognition_optimization
+Maintain batch instead of retrying the original batch completes formally
+aligned without carrying the earlier batch's replaced count into the draft
+checkpoint. Nothing pending is a no-op.
 Approval, drift, CAS,
 Recovery, and other safety boundaries still apply, and the final Apply's
 terminal_proof closes the work. Acknowledgement alone neither creates Entries
