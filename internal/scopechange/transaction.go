@@ -410,7 +410,25 @@ func Resume(repositoryRoot, transactionID string) (*Result, error) {
 	return advance(root, intent)
 }
 
-func advance(root string, intent *RecoveryIntent) (*Result, error) {
+// PublishedError is an Apply or Resume failure that followed at least one
+// formal write of this transaction: Written names what it published, so a
+// caller reports the write as started instead of judging from bytes another
+// writer may have changed meanwhile (rv95).
+type PublishedError struct {
+	Written []string
+	cause   error
+}
+
+func (err *PublishedError) Error() string { return err.cause.Error() }
+func (err *PublishedError) Unwrap() error { return err.cause }
+
+func advance(root string, intent *RecoveryIntent) (result *Result, err error) {
+	written := []string{}
+	defer func() {
+		if err != nil && len(written) > 0 {
+			err = &PublishedError{Written: append([]string(nil), written...), cause: err}
+		}
+	}()
 	if err := settlePreviewTargets(root, &intent.Preview); err != nil {
 		return nil, err
 	}
@@ -421,7 +439,6 @@ func advance(root string, intent *RecoveryIntent) (*Result, error) {
 	if status.ThirdPartyConflict {
 		return nil, fmt.Errorf("managed_scope_recovery_conflict")
 	}
-	written := []string{}
 	for _, image := range formalImages(&intent.Preview) {
 		target := targetStatus(status, image.Path)
 		if target.State == cognitiontxn.StatePostimage {
@@ -460,7 +477,7 @@ func advance(root string, intent *RecoveryIntent) (*Result, error) {
 	// Once the new Scope is verified, Maintain can judge the remaining work
 	// afresh. Apply and Resume both hold the index lock here.
 	codebatch.ClearSoloBuild(root)
-	result := resultFor(intent, "applied", written)
+	result = resultFor(intent, "applied", written)
 	if err := saveResult(root, intent.TransactionID, result); err != nil {
 		return nil, err
 	}

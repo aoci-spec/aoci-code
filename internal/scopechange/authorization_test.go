@@ -2,6 +2,7 @@ package scopechange
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -352,5 +353,37 @@ func TestPolicyReceiptCannotBeForgedByPresentationText(t *testing.T) {
 	}
 	if _, err := DecodePolicyBoundApproval(data); err == nil {
 		t.Fatal("presentation text forged a machine authorization Receipt")
+	}
+}
+
+// A failure after this transaction published a formal asset names what it
+// wrote; one before any publication does not (rv95).
+func TestApplyFailureNamesOnlyItsOwnPublishedWrites(t *testing.T) {
+	for _, test := range []struct {
+		point     string
+		published bool
+	}{{"after_intent", false}, {"before_archive", true}} {
+		t.Run(test.point, func(t *testing.T) {
+			root, _, preview := buildAutoPreview(t)
+			originalFault := transactionFault
+			transactionFault = func(point string) error {
+				if point == test.point {
+					return fmt.Errorf("fixture interruption")
+				}
+				return nil
+			}
+			t.Cleanup(func() { transactionFault = originalFault })
+			_, err := Apply(root, preview, nil)
+			if err == nil {
+				t.Fatal("the fixture fault did not stop Apply")
+			}
+			var published *PublishedError
+			if got := errors.As(err, &published) && len(published.Written) > 0; got != test.published {
+				t.Fatalf("published=%t, want %t: %v", got, test.published, err)
+			}
+			if !strings.Contains(err.Error(), "fixture interruption") {
+				t.Fatalf("the wrapped error lost its cause: %v", err)
+			}
+		})
 	}
 }
