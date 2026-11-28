@@ -77,11 +77,15 @@ func planCognitionVolumeUpdates(
 	normalized []normalizedAtomicItem,
 	start time.Time,
 	dryRun bool,
+	explicit explicitVolumeBatchIDs,
 ) (*atomicBatchPlan, *Fail) {
-	if len(normalized) == 0 {
+	explicitCodeBatchID := strings.ToLower(strings.TrimSpace(explicit.Code))
+	explicitDatabaseBatchID := strings.ToLower(strings.TrimSpace(explicit.Database))
+	if len(normalized) == 0 && explicitCodeBatchID == "" && explicitDatabaseBatchID == "" {
 		return nil, &Fail{Code: errCrossVolumeWriteNotSupported, Msg: writeMessage("entry.volume.cross_write_not_supported")}
 	}
-	receiptMode, codeBatchID, databaseBatchID := false, "", ""
+	codeBatchID, databaseBatchID := explicitCodeBatchID, explicitDatabaseBatchID
+	receiptMode := codeBatchID != "" || databaseBatchID != ""
 	for _, item := range normalized {
 		if item.candidateID == "" && item.batchID == "" {
 			continue
@@ -113,9 +117,14 @@ func planCognitionVolumeUpdates(
 	sort.Slice(ordered, func(i, j int) bool {
 		return volumeItemIdentity(ordered[i]) < volumeItemIdentity(ordered[j])
 	})
-	batchKey, recovery, recoveryErr := resolveBatchRecovery(root, loaded.set, ordered)
-	if recoveryErr != nil && !os.IsNotExist(recoveryErr) {
-		return nil, &Fail{Code: errInternal, Msg: mcpMessage("entries.recovery_receipt.invalid", localeSafeWriteDetail(recoveryErr.Error()))}
+	var batchKey string
+	var recovery *atomicBatchRecovery
+	if len(ordered) > 0 {
+		var recoveryErr error
+		batchKey, recovery, recoveryErr = resolveBatchRecovery(root, loaded.set, ordered)
+		if recoveryErr != nil && !os.IsNotExist(recoveryErr) {
+			return nil, &Fail{Code: errInternal, Msg: mcpMessage("entries.recovery_receipt.invalid", localeSafeWriteDetail(recoveryErr.Error()))}
+		}
 	}
 	var databaseReceipt *dbcognition.Receipt
 	var codeReceipt *codebatch.Receipt
@@ -206,6 +215,9 @@ func planCognitionVolumeUpdates(
 		}
 	} else if len(normalized) > machinecontract.EntriesBatchMaxItems {
 		return nil, &Fail{Code: errBadArgs, Msg: "cognition_candidate_batch_too_large"}
+	}
+	if len(normalized) == 0 {
+		return nil, &Fail{Code: errBadArgs, Msg: writeMessage("entry.batch.empty")}
 	}
 	// A removal is admitted only for a Code orphan the shared governance facts
 	// report now: the same proof aoci_remove_entry demands, inside the batch.

@@ -274,8 +274,7 @@ func observeReviewForBatch(facts *volumegovernance.Facts) *observeReviewListing 
 	return listing
 }
 
-// batchObserveReview is what an update batch reports about the Observe
-// review it confirmed on the way in.
+// batchObserveReview is what an update batch reports about its Observe review.
 type batchObserveReview struct {
 	Status            string   `json:"status"`
 	ReviewDigest      string   `json:"review_digest"`
@@ -285,73 +284,87 @@ type batchObserveReview struct {
 	TransactionID     string   `json:"transaction_id,omitempty"`
 }
 
-// confirmObserveReviewForBatch runs, before any Entry of the batch is
-// planned, the review the batch carries: the digest is checked against the
-// current listing and the acknowledge transaction runs under the same
-// posture rules as the intent. It answers the outcome to report beside the
-// batch, or the result that ends the call: a stale digest is a zero-write
-// repair finding with the current listing, and a posture that needs a person
-// stops with the approval routes. Nothing pending is a no-op, not a fault.
-func confirmObserveReviewForBatch(root, mcpServiceVersion string, request *observeReviewRequest) (*batchObserveReview, *mcp.CallToolResult) {
+// inspectObserveReviewForBatch checks the submitted evidence and posture.
+// After Entries commit it rebuilds the Scope preview against that postimage
+// and confirms only the same reviewed evidence.
+func inspectObserveReviewForBatch(root, mcpServiceVersion string, request *observeReviewRequest, confirm bool) (*batchObserveReview, *autoResult, *Fail) {
 	if fail := validateObserveReviewRequest(maintainIn{ObserveReview: request}); fail != nil {
-		return nil, failResult(fail)
+		return nil, nil, fail
 	}
 	loaded, fail := loadCognitionCtx(root)
 	if fail != nil {
-		return nil, failResult(fail)
+		return nil, nil, fail
 	}
 	if loaded.set.LayoutMode != cognition.LayoutVolumesV1 {
-		return nil, failResult(legacyReadOnlyFail())
+		return nil, nil, legacyReadOnlyFail()
 	}
 	facts, err := volumegovernance.Assess(root, loaded.cfg, loaded.set)
 	if err != nil {
-		return nil, failResult(&Fail{Code: errInternal, Msg: "volumes_governance_facts_invalid"})
+		return nil, nil, &Fail{Code: errInternal, Msg: "volumes_governance_facts_invalid"}
 	}
 	if facts.ManagedScope.ScopeChangeRequired {
-		return nil, failResult(&Fail{Code: errBadArgs, Msg: "observe_review_requires_active_policy",
-			Hint: mcpMessage("mcp.observe_review.hint.activate_first")})
+		return nil, nil, &Fail{Code: errBadArgs, Msg: "observe_review_requires_active_policy",
+			Hint: mcpMessage("mcp.observe_review.hint.activate_first")}
 	}
 	if facts.ObservedReviewDigest == "" {
-		return &batchObserveReview{Status: machinecontract.ObserveReviewStatusNotPending, ReviewDigest: request.ReviewDigest, ReviewedBy: request.ReviewedBy}, nil
+		return &batchObserveReview{Status: machinecontract.ObserveReviewStatusNotPending, ReviewDigest: request.ReviewDigest, ReviewedBy: request.ReviewedBy}, nil, nil
 	}
-	stale := func(current *volumegovernance.Facts) *mcp.CallToolResult {
+	stale := func(current *volumegovernance.Facts) *autoResult {
 		finding := LocalizeRepairFindings([]cognition.RepairFinding{{Field: "observe_review.review_digest",
 			RuleCode: "observe_review_stale", Code: "observe_review_stale", Expected: current.ObservedReviewDigest,
 			Actual: request.ReviewDigest, Cause: mcpMessage("mcp.observe_review.stale")}})
-		return textResult(renderAutoResult(autoResult{Version: 1, Status: autoStatusRepairRequired, Attempted: 0, Applied: 0,
+		return &autoResult{Version: 1, Status: autoStatusRepairRequired, Attempted: 0, Applied: 0,
 			Receipt: currentWriteCognitionReceipt(root, mcpServiceVersion), Findings: machineFindings(finding),
 			RetryScope: []string{"observe_review"}, NextAction: machinecontract.ObserveReviewActionReviewCurrent,
-			ObserveReviewCurrent: observeReviewForBatch(current)}))
+			ObserveReviewCurrent: observeReviewForBatch(current)}
 	}
 	if facts.ObservedReviewDigest != request.ReviewDigest {
-		return nil, stale(facts)
+		return nil, stale(facts), nil
 	}
 	if len(facts.ObservedEvidence) > observeReviewListLimit {
-		return nil, failResult(&Fail{Code: errBadArgs, Msg: "observe_review_list_exceeds_mcp_listing",
-			Hint: mcpMessage("mcp.observe_review.hint.use_terminal", len(facts.ObservedEvidence), observeReviewListLimit)})
+		return nil, nil, &Fail{Code: errBadArgs, Msg: "observe_review_list_exceeds_mcp_listing",
+			Hint: mcpMessage("mcp.observe_review.hint.use_terminal", len(facts.ObservedEvidence), observeReviewListLimit)}
 	}
-	outcome := &observeReviewResult{Version: 1, ReviewedBy: request.ReviewedBy}
-	if fail := acknowledgeObservedEvidence(root, loaded, facts, request, outcome); fail != nil {
-		return nil, failResult(fail)
+	mode := loaded.cfg.EffectiveAutomationMode()
+	if mode == machinecontract.ApplyAuthorizationOff {
+		return nil, nil, &Fail{Code: errBadArgs, Msg: "managed_scope_apply_authorization_blocked: automation_off"}
 	}
-	switch outcome.Status {
-	case machinecontract.ObserveReviewStatusAcknowledged:
-		return &batchObserveReview{Status: outcome.Status, ReviewDigest: outcome.ReviewDigest, ReviewedBy: request.ReviewedBy,
-			Acknowledged: outcome.Acknowledged, AcknowledgedPaths: outcome.AcknowledgedPaths, TransactionID: outcome.TransactionID}, nil
-	case machinecontract.ObserveReviewStatusStale:
+	// An Entries intent can only be replayed by its fully validated batch.
+	// Defer the Scope preview until that intent has closed on replay.
+	if !confirm && facts.RecoveryPending && mode == machinecontract.ApplyAuthorizationAuto {
+		return nil, nil, nil
+	}
+	preview, err := scopechange.Build(root, time.Now().UTC().Truncate(time.Second).Format(time.RFC3339),
+		observeReviewCandidates(facts.ObservedEvidence, request.ReviewedBy))
+	if err != nil {
+		return nil, nil, &Fail{Code: errBadArgs, Msg: localeSafeMCPDetail(err.Error())}
+	}
+	if !previewAcknowledgesReviewedBytes(preview, facts.ObservedEvidence) {
 		current, assessErr := volumegovernance.Assess(root, loaded.cfg, loaded.set)
 		if assessErr != nil {
 			current = facts
 		}
-		return nil, stale(current)
-	default:
-		// A person has to approve the acknowledgement: nothing was written, and
-		// the batch waits for the same routes the intent offers.
-		return nil, textResult(renderAutoResult(autoResult{Version: 1, Status: autoStatusStopped,
-			Receipt:    currentWriteCognitionReceipt(root, mcpServiceVersion),
-			Findings:   genericMachineFindings([]string{"observe_review_" + outcome.Status}),
-			NextAction: outcome.NextAction, NextCommands: outcome.NextCommands, HostDialogRequest: outcome.HostDialogRequest}))
+		return nil, stale(current), nil
 	}
+	if preview.Plan.InteractionRequired {
+		// The standalone review can prepare an approval after the caller acts.
+		// An Entries refusal does not leave an approval draft behind.
+		return nil, &autoResult{Version: 1, Status: autoStatusStopped,
+			Receipt:    currentWriteCognitionReceipt(root, mcpServiceVersion),
+			Findings:   genericMachineFindings([]string{"observe_review_" + machinecontract.ObserveReviewStatusHumanApprovalRequired}),
+			NextAction: machinecontract.ActionReviewObservedEvidence, ObserveReviewCurrent: observeReviewFor(facts),
+			NextCommands: composeNextCommands(nextCommandPrefixFor(root), machinecontract.RemediationCommandScopeStatus, machinecontract.RemediationCommandScopeAcknowledge)}, nil
+	}
+	if !confirm {
+		return nil, nil, nil
+	}
+	applied, err := scopechange.Apply(root, preview, nil)
+	if err != nil {
+		return nil, nil, &Fail{Code: errBadArgs, Msg: localeSafeMCPDetail(err.Error())}
+	}
+	return &batchObserveReview{Status: machinecontract.ObserveReviewStatusAcknowledged, ReviewDigest: request.ReviewDigest,
+		ReviewedBy: request.ReviewedBy, Acknowledged: len(facts.ObservedEvidence), AcknowledgedPaths: preview.CandidateSet.ObserveReview.Paths,
+		TransactionID: applied.TransactionID}, nil, nil
 }
 
 func previewAcknowledgesReviewedBytes(preview *scopechange.Preview, evidence []volumegovernance.ObservedEvidence) bool {

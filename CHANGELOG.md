@@ -80,6 +80,27 @@ All notable public changes to AOCI-CODE will be documented in this file.
   them (or rolls back safely before Baseline advancement). Complete any active
   recovery with the current version before downgrading to `v0.2.0-rc6` or
   earlier, because older binaries reject the guarded version-4 receipt shape.
+- An attached Observe review is recorded after Entries Apply succeeds (and for
+  cognition optimization batches, after archiving the completed Entries
+  recovery receipt so the Scope transaction is never blocked). Rejected
+  submissions preserve the Baseline and the pending review; mid-Apply Observe
+  drift keeps the structured `observe_review_stale` finding outside alignment
+  truncation alongside `observe_review_current` with
+  `review_current_observe_evidence`; and a Scope failure that leaves an active
+  Scope receipt preserves the failure reason and routes to Scope recovery
+  (`close_pending_recovery` with `scope status`, `scope resume --transaction`,
+  and Agent Guide). Retrying the same batch after an interruption between
+  Entries Apply and Observe acknowledgement recovers cleanly, and an ordinary
+  replay whose Observe acknowledgement updates the Baseline no longer claims
+  zero formal writes. Known limitation: if a cognition optimization batch is
+  interrupted after archiving its Entries receipt and before Observe
+  acknowledgement, and the caller acknowledges Observe separately and calls
+  `aoci_maintain(intent="cognition_optimization")` instead of retrying the
+  original batch directly, the newly issued batch completes formally aligned
+  but loses the earlier batch's `replaced` count in the draft checkpoint.
+- Each explicit Code or Database batch ID requires all its issued Entries.
+  Omitting a domain refuses the whole request, including any removals or
+  updates in the other domain. Standalone removals remain available by path.
 
 Known limitations:
 
