@@ -582,7 +582,7 @@ func cognitionOptimizationSubmissionIdentity(
 	receipt codebatch.Receipt,
 	input []updateEntryItemIn,
 ) (string, int, int, error) {
-	if len(input) != len(receipt.Targets) || len(input) == 0 {
+	if len(input) == 0 {
 		return "", 0, 0, fmt.Errorf("cognition_optimization_batch_incomplete")
 	}
 	byPath := make(map[string]updateEntryItemIn, len(input))
@@ -596,6 +596,32 @@ func cognitionOptimizationSubmissionIdentity(
 		}
 		item.Path = rel
 		byPath[rel] = item
+	}
+	if len(input) != len(receipt.Targets) {
+		issued := make(map[string]codebatch.Target, len(receipt.Targets))
+		for _, target := range receipt.Targets {
+			issued[target.Path] = target
+		}
+		for rel, item := range byPath {
+			target, ok := issued[rel]
+			if !ok || strings.ToLower(strings.TrimSpace(item.BatchID)) != receipt.BatchID ||
+				strings.ToLower(strings.TrimSpace(item.SourceSHA256)) != target.SourceSHA256 ||
+				strings.ToLower(strings.TrimSpace(item.CandidateID)) != target.CandidateID {
+				return "", 0, 0, fmt.Errorf("cognition_optimization_batch_mismatch")
+			}
+		}
+		missing := make([]codebatch.Target, 0, len(receipt.Targets)-len(byPath))
+		for _, target := range receipt.Targets {
+			if _, ok := byPath[target.Path]; !ok {
+				missing = append(missing, target)
+			}
+		}
+		return "", 0, 0, &codebatch.SubmissionError{
+			Code:           "cognition_optimization_batch_incomplete",
+			ExpectedCount:  len(receipt.Targets),
+			ActualCount:    len(input),
+			MissingTargets: missing,
+		}
 	}
 
 	hash := sha256.New()
@@ -694,10 +720,38 @@ func prepareCognitionOptimizationUpdate(root string, input []updateEntryItemIn) 
 		checkpoint.OptimizationID, receipt, input,
 	)
 	if identityErr != nil {
+		var submissionErr *codebatch.SubmissionError
+		if errors.As(identityErr, &submissionErr) && submissionErr.Code == "cognition_optimization_batch_incomplete" {
+			if !optimizationReceiptCurrent(root, receipt) {
+				return nil, fmt.Errorf("cognition_optimization_batch_stale")
+			}
+		}
 		return nil, identityErr
 	}
 	return &cognitionOptimizationUpdateContext{Checkpoint: stored, BatchID: checkpoint.CurrentBatchID,
 		Reviewed: len(input), NoChange: noChange, Replaced: replaced, SubmissionSHA256: submissionSHA256}, nil
+}
+
+func optimizationReceiptCurrent(root string, receipt codebatch.Receipt) bool {
+	loaded, fail := loadCognitionCtx(root)
+	if fail != nil || loaded == nil || loaded.set == nil {
+		return false
+	}
+	codeAsset := loaded.set.Volumes[cognition.ScopeCode]
+	if codeAsset == nil || codeAsset.Descriptor.Path != receipt.CodeVolumePath || codeAsset.SHA256 != receipt.CodeVolumeSHA256 {
+		return false
+	}
+	for _, target := range receipt.Targets {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(target.Path)))
+		if err != nil {
+			return false
+		}
+		digest := sha256.Sum256(data)
+		if hex.EncodeToString(digest[:]) != target.SourceSHA256 {
+			return false
+		}
+	}
+	return true
 }
 
 func advanceCognitionOptimizationUpdate(root string, current *cognitionOptimizationUpdateContext) (*cognitionOptimizationStatus, error) {

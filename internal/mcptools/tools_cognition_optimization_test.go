@@ -25,6 +25,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/managedscope"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 const optimizationCheckpointRelativePath = ".aoci/drafts/code-cognition/optimization-active.json"
@@ -1218,4 +1219,125 @@ func TestReplacingAPassWaitsForAPendingWrite(t *testing.T) {
 	if _, err := codebatch.LoadReceipt(root, first.CodePlan.BatchID); err != nil {
 		t.Fatalf("the open pass's batch receipt was retired: %v", err)
 	}
+}
+
+func TestCognitionOptimizationIncompleteBatchReturnsRepairRequiredNamingMissingPath(t *testing.T) {
+	previousLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { _ = textassets.SetActiveLocale(previousLocale) })
+
+	for _, tc := range []struct {
+		locale               string
+		wantActionSubstr     string
+		wantNextActionSubstr string
+		forbidSubstr         string
+	}{
+		{
+			locale:               textassets.DefaultLocale,
+			wantActionSubstr:     "Add the missing candidate(s) and resubmit the same complete batch",
+			wantNextActionSubstr: "complete candidate list of the same issued batch",
+			forbidSubstr:         "unlocalized",
+		},
+		{
+			locale:               textassets.LegacyLocale,
+			wantActionSubstr:     "补齐缺失候选后重交同一完整批次",
+			wantNextActionSubstr: "用同一签发批次的完整候选清单补齐全部缺项",
+			forbidSubstr:         "非本Locale",
+		},
+	} {
+		t.Run(tc.locale+"/missing_candidate_and_resubmit", func(t *testing.T) {
+			root := buildCognitionOptimizationRepo(t, 3)
+			session := connectMCPClient(t, root)
+			if err := textassets.SetActiveLocale(tc.locale); err != nil {
+				t.Fatal(err)
+			}
+			maintain := callCognitionOptimizationMaintain(t, session, cognitionOptimizationObjectRefs(3))
+			if maintain.CodePlan == nil || len(maintain.Candidates) != 3 {
+				t.Fatalf("expected 3 optimization candidates: %#v", maintain)
+			}
+			missing := maintain.Candidates[1]
+			partialEntries := make([]map[string]any, 0, 2)
+			fullEntries := make([]map[string]any, 0, 3)
+			for i, candidate := range maintain.Candidates {
+				entry := map[string]any{
+					"path":          candidate.Path,
+					"source_sha256": candidate.SourceSHA256,
+					"candidate_id":  candidate.CandidateID,
+					"new_entry":     candidate.ExistingEntry,
+				}
+				fullEntries = append(fullEntries, entry)
+				if i != 1 {
+					partialEntries = append(partialEntries, entry)
+				}
+			}
+			codeBefore := readCodeBatchFormalAsset(t, root, "aoci.code.txt")
+			baselineBefore := readCodeBatchFormalAsset(t, root, filepath.Join(".aoci", "baseline.json"))
+
+			rawRejected := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+				"code_batch_id": maintain.CodePlan.BatchID,
+				"entries":       partialEntries,
+			})
+			if strings.Contains(rawRejected, `"candidate_index":0`) || strings.Contains(rawRejected, `"candidate_index": 0`) {
+				t.Fatalf("optimization missing-candidate finding must omit candidate_index:\n%s", rawRejected)
+			}
+			var rejected autoResult
+			if err := json.Unmarshal([]byte(rawRejected), &rejected); err != nil {
+				t.Fatal(err)
+			}
+			if rejected.Status != autoStatusRepairRequired || rejected.Applied != 0 || rejected.FormalWritesStarted ||
+				!rejected.PreserveOtherCandidates || len(rejected.Findings) != 1 {
+				t.Fatalf("incomplete optimization batch must return zero-write repair_required: %#v", rejected)
+			}
+			if len(rejected.RetryScope) != 1 || rejected.RetryScope[0] != missing.ObjectRef {
+				t.Fatalf("retry_scope = %v, want [%s]", rejected.RetryScope, missing.ObjectRef)
+			}
+			finding := rejected.Findings[0]
+			if finding.RuleCode != "cognition_optimization_batch_incomplete" || finding.Field != "entries" ||
+				finding.Path != missing.Path || finding.CanonicalObjectIdentity != missing.ObjectRef ||
+				finding.Expected != "batch_entries=3" || finding.Actual != "submitted_entries=2; missing_count=1" ||
+				!strings.Contains(finding.Cause, missing.Path) ||
+				strings.Contains(finding.Cause, tc.forbidSubstr) ||
+				!strings.Contains(finding.SafeRepairAction, tc.wantActionSubstr) ||
+				!strings.Contains(rejected.NextAction, tc.wantNextActionSubstr) {
+				t.Fatalf("optimization incomplete finding did not localize clearly: finding=%+v next=%q", finding, rejected.NextAction)
+			}
+			assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
+			assertCodeBatchFormalAssetUnchanged(t, root, filepath.Join(".aoci", "baseline.json"), baselineBefore)
+
+			// Adding the missing candidate back lets the original optimization batch apply cleanly.
+			applied := applyVolumeBatch(t, session, map[string]any{
+				"code_batch_id": maintain.CodePlan.BatchID,
+				"entries":       fullEntries,
+			})
+			if applied.Status != autoStatusApplied || !applied.Aligned {
+				t.Fatalf("complete optimization batch did not apply after repair: %#v", applied)
+			}
+		})
+	}
+
+	t.Run("drifted_source_keeps_incomplete_optimization_stopped", func(t *testing.T) {
+		root := buildCognitionOptimizationRepo(t, 3)
+		session := connectMCPClient(t, root)
+		maintain := callCognitionOptimizationMaintain(t, session, cognitionOptimizationObjectRefs(3))
+		driftedPath := filepath.Join(root, filepath.FromSlash(maintain.Candidates[1].Path))
+		data, err := os.ReadFile(driftedPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(driftedPath, append(data, []byte("// drift\n")...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		partialEntries := []map[string]any{
+			{"path": maintain.Candidates[0].Path, "source_sha256": maintain.Candidates[0].SourceSHA256,
+				"candidate_id": maintain.Candidates[0].CandidateID, "new_entry": maintain.Candidates[0].ExistingEntry},
+			{"path": maintain.Candidates[2].Path, "source_sha256": maintain.Candidates[2].SourceSHA256,
+				"candidate_id": maintain.Candidates[2].CandidateID, "new_entry": maintain.Candidates[2].ExistingEntry},
+		}
+		rejected := applyVolumeBatch(t, session, map[string]any{
+			"code_batch_id": maintain.CodePlan.BatchID,
+			"entries":       partialEntries,
+		})
+		if rejected.Status != autoStatusStopped || rejected.Applied != 0 || rejected.FormalWritesStarted {
+			t.Fatalf("drifted optimization batch must stay stopped, got %#v", rejected)
+		}
+	})
 }

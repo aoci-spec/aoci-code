@@ -185,6 +185,17 @@ func planCognitionVolumeUpdates(
 			if err != nil {
 				if recovery == nil || (recovery.Version != 3 && recovery.Version != 4) || recovery.DatabaseBatchID != databaseBatchID ||
 					!databaseRecoveryPostimage(root, recovery) || !databaseRecoveryEvidenceCurrent(root, loaded.cfg.DatabaseSources, recovery) {
+					var dbSubmissionErr *dbcognition.SubmissionError
+					if errors.As(err, &dbSubmissionErr) {
+						databaseAsset := loaded.set.Volumes[cognition.ScopeDatabase]
+						if databaseAsset == nil || databaseAsset.Descriptor.Path != dbSubmissionErr.DatabaseVolumePath ||
+							databaseAsset.SHA256 != dbSubmissionErr.DatabaseVolumeSHA256 {
+							return nil, &Fail{Code: errWriteConflict, Msg: localeSafeWriteDetail("database_candidate_volume_stale"), Hint: writeMessage("entry.batch.hint.replan")}
+						}
+						findings := databaseSubmissionRepairFindings(dbSubmissionErr)
+						return nil, &Fail{Code: errCandidateInvalid, Msg: dbSubmissionErr.Error(),
+							Findings: findings, Repairable: len(findings) > 0}
+					}
 					return nil, &Fail{Code: errWriteConflict, Msg: localeSafeWriteDetail(err.Error()), Hint: writeMessage("entry.batch.hint.replan")}
 				}
 			} else {
@@ -737,7 +748,13 @@ func codeSubmissionRepairFindings(root string, mismatch *codebatch.SubmissionErr
 				Code:     mismatch.Code, ObjectRef: target.ObjectRef})
 		}
 	}
-	if mismatch.Code == "code_candidate_batch_incomplete" && mismatch.ExpectedCount > 0 {
+	if (mismatch.Code == "code_candidate_batch_incomplete" || mismatch.Code == "cognition_optimization_batch_incomplete") && mismatch.ExpectedCount > 0 {
+		causeKey := "entry.repair.cause.code_batch_incomplete"
+		causeManyKey := "entry.repair.cause.code_batch_incomplete_many"
+		if mismatch.Code == "cognition_optimization_batch_incomplete" {
+			causeKey = "entry.repair.cause.optimization_batch_incomplete"
+			causeManyKey = "entry.repair.cause.optimization_batch_incomplete_many"
+		}
 		const maxIncompleteMissingListed = 10
 		missingCount := len(mismatch.MissingTargets)
 		switch {
@@ -752,7 +769,7 @@ func codeSubmissionRepairFindings(root string, mismatch *codebatch.SubmissionErr
 					RuleCode:                mismatch.Code,
 					Expected:                fmt.Sprintf("batch_entries=%d", mismatch.ExpectedCount),
 					Actual:                  fmt.Sprintf("submitted_entries=%d; missing_count=%d", mismatch.ActualCount, missingCount),
-					Cause:                   writeMessage("entry.repair.cause.code_batch_incomplete", mismatch.ExpectedCount, mismatch.ActualCount, missingCount, target.Path),
+					Cause:                   writeMessage(causeKey, mismatch.ExpectedCount, mismatch.ActualCount, missingCount, target.Path),
 					Code:                    mismatch.Code,
 					ObjectRef:               target.ObjectRef,
 				})
@@ -772,13 +789,60 @@ func codeSubmissionRepairFindings(root string, mismatch *codebatch.SubmissionErr
 				RuleCode:       mismatch.Code,
 				Expected:       fmt.Sprintf("batch_entries=%d", mismatch.ExpectedCount),
 				Actual:         fmt.Sprintf("submitted_entries=%d; missing_count=%d", mismatch.ActualCount, missingCount),
-				Cause: writeMessage("entry.repair.cause.code_batch_incomplete_many",
+				Cause: writeMessage(causeManyKey,
 					mismatch.ExpectedCount, mismatch.ActualCount, missingCount,
 					maxIncompleteMissingListed, strings.Join(listedPaths, ", "), extra),
 				Code:       mismatch.Code,
 				Candidates: listedRefs,
 			})
 		}
+	}
+	return result
+}
+
+func databaseSubmissionRepairFindings(mismatch *dbcognition.SubmissionError) []cognition.RepairFinding {
+	if mismatch == nil || mismatch.Code != "database_candidate_batch_incomplete" || mismatch.ExpectedCount <= 0 {
+		return nil
+	}
+	const maxIncompleteMissingListed = 10
+	missingCount := len(mismatch.MissingTargets)
+	result := make([]cognition.RepairFinding, 0, min(missingCount, maxIncompleteMissingListed)+1)
+	switch {
+	case missingCount > 0 && missingCount <= maxIncompleteMissingListed:
+		for _, target := range mismatch.MissingTargets {
+			result = append(result, cognition.RepairFinding{
+				CandidateIndex:          0,
+				Path:                    target.ObjectRef,
+				CanonicalObjectIdentity: target.ObjectRef,
+				Domain:                  cognition.ScopeDatabase,
+				Field:                   "entries",
+				RuleCode:                mismatch.Code,
+				Expected:                fmt.Sprintf("batch_entries=%d", mismatch.ExpectedCount),
+				Actual:                  fmt.Sprintf("submitted_entries=%d; missing_count=%d", mismatch.ActualCount, missingCount),
+				Cause:                   writeMessage("entry.repair.cause.database_batch_incomplete", mismatch.ExpectedCount, mismatch.ActualCount, missingCount, target.ObjectRef),
+				Code:                    mismatch.Code,
+				ObjectRef:               target.ObjectRef,
+			})
+		}
+	case missingCount > maxIncompleteMissingListed:
+		listedRefs := make([]string, 0, maxIncompleteMissingListed)
+		for _, target := range mismatch.MissingTargets[:maxIncompleteMissingListed] {
+			listedRefs = append(listedRefs, target.ObjectRef)
+		}
+		extra := missingCount - maxIncompleteMissingListed
+		result = append(result, cognition.RepairFinding{
+			CandidateIndex: 0,
+			Domain:         cognition.ScopeDatabase,
+			Field:          "entries",
+			RuleCode:       mismatch.Code,
+			Expected:       fmt.Sprintf("batch_entries=%d", mismatch.ExpectedCount),
+			Actual:         fmt.Sprintf("submitted_entries=%d; missing_count=%d", mismatch.ActualCount, missingCount),
+			Cause: writeMessage("entry.repair.cause.database_batch_incomplete_many",
+				mismatch.ExpectedCount, mismatch.ActualCount, missingCount,
+				maxIncompleteMissingListed, strings.Join(listedRefs, ", "), extra),
+			Code:       mismatch.Code,
+			Candidates: listedRefs,
+		})
 	}
 	return result
 }
