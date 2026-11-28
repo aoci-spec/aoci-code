@@ -5,7 +5,9 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/internal/scopechange"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 )
 
@@ -145,4 +147,24 @@ func legacyMigrationNextCommands(root string) []string {
 		machinecontract.RemediationCommandCognitionOnboardStart,
 		machinecontract.RemediationCommandAgentGuide,
 	)
+}
+
+// pendingScopeRecoveryCommands returns active Scope transaction IDs and the
+// matching CLI recovery commands (status, resume per transaction, and Guide)
+// whenever a failed Observe acknowledgement leaves an active Scope receipt.
+func pendingScopeRecoveryCommands(root string) ([]string, []string) {
+	ids, err := cognitiontxn.PendingForOperation(root, scopechange.Operation)
+	if err != nil || len(ids) == 0 {
+		return nil, nil
+	}
+	suffixes := make([]string, 0, len(ids)+2)
+	suffixes = append(suffixes, machinecontract.RemediationCommandScopeStatus)
+	for _, id := range ids {
+		if id == "" || strings.ContainsAny(id, " \t\r\n'\"\\") {
+			continue
+		}
+		suffixes = append(suffixes, "scope resume --transaction "+id+" --json")
+	}
+	suffixes = append(suffixes, machinecontract.RemediationCommandAgentGuide)
+	return ids, composeNextCommands(nextCommandPrefixFor(root), suffixes...)
 }

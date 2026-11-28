@@ -25,6 +25,18 @@ import (
 
 var transactionFault = func(string) error { return nil }
 
+// SetTransactionFaultForTest installs a fault hook for cross-package recovery
+// tests and returns a function that restores the previous hook.
+func SetTransactionFaultForTest(hook func(string) error) func() {
+	previous := transactionFault
+	if hook == nil {
+		transactionFault = func(string) error { return nil }
+	} else {
+		transactionFault = hook
+	}
+	return func() { transactionFault = previous }
+}
+
 func NewApproval(preview *Preview, actor, approvedAt string) (*Approval, error) {
 	return newApproval(preview, actor, approvedAt, machinecontract.ApprovalMechanismInteractiveDigestConfirmation)
 }

@@ -11,8 +11,10 @@ import (
 	"testing"
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/internal/scopechange"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 )
 
@@ -521,6 +523,139 @@ func TestObserveReviewStaleSurvivesAlignmentTruncation(t *testing.T) {
 			result.Findings[0].Expected != result.ObserveReviewCurrent.ReviewDigest ||
 			result.Findings[0].Actual != initialDigest {
 			t.Fatalf("structured observe_review_stale must stay pinned outside alignment truncation: %+v", result.Findings)
+		}
+	})
+}
+
+func TestObserveReviewScopeFailureAfterIntentRoutesToScopeRecovery(t *testing.T) {
+	t.Run("optimization_batch_scope_fault_after_intent", func(t *testing.T) {
+		root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+		cfg, err := config.LoadBase(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.SetAutomationMode(config.AutomationModeAuto); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		session := connectMCPClient(t, root)
+		optMaintain := callCognitionOptimizationMaintain(t, session, cognitionOptimizationObjectRefs(3))
+		writeVolumeTestFile(t, root, "optimized/optimization_test.go", "package optimized\n// pending observe for scope fault\n")
+		ordinary := maintainResultOf(t, root)
+		if ordinary.ObserveReview == nil || ordinary.ObserveReview.Total != 1 {
+			t.Fatalf("expected 1 pending Observe review, got %#v", ordinary.ObserveReview)
+		}
+		args := optimizationUpdateArguments(optMaintain, func(position int, candidate optimizationCandidatePayload) string {
+			if position == 0 {
+				return refinedOptimizationEntry(t, candidate.ExistingEntry)
+			}
+			return candidate.ExistingEntry
+		})
+		args["observe_review"] = map[string]any{
+			"review_digest": ordinary.ObserveReview.ReviewDigest,
+			"reviewed_by":   "agy-agent",
+		}
+
+		// rv92-R3 injection point: fail immediately after Scope Intent persistence
+		// and before publishing .aoci/baseline.json.
+		restoreFault := scopechange.SetTransactionFaultForTest(func(point string) error {
+			if point == "after_intent" {
+				return errors.New("injected_scope_failure_after_intent")
+			}
+			return nil
+		})
+		t.Cleanup(restoreFault)
+
+		stopped := applyVolumeBatch(t, session, args)
+		restoreFault()
+
+		if stopped.Status != autoStatusStopped || stopped.Aligned || !stopped.FormalWritesStarted ||
+			stopped.ObserveReview != nil || stopped.Optimization == nil ||
+			stopped.Optimization.State != "checkpoint_recovery_required" {
+			t.Fatalf("scope fault after intent must stop with checkpoint_recovery_required: %#v", stopped)
+		}
+		if !slices.ContainsFunc([]cognition.RepairFinding(stopped.Findings), func(finding cognition.RepairFinding) bool {
+			return strings.Contains(finding.Cause, "injected_scope_failure_after_intent")
+		}) {
+			t.Fatalf("Apply response must preserve the Scope failure reason in findings: %+v", stopped.Findings)
+		}
+		scopeIDs, err := cognitiontxn.PendingForOperation(root, scopechange.Operation)
+		if err != nil || len(scopeIDs) != 1 {
+			t.Fatalf("expected exactly one pending Scope transaction receipt, got ids=%v err=%v", scopeIDs, err)
+		}
+		txID := scopeIDs[0]
+		if stopped.NextAction != machinecontract.MaintainActionClosePendingRecovery {
+			t.Fatalf("next_action must be %q (not retry_same_cognition_optimization_batch), got %q",
+				machinecontract.MaintainActionClosePendingRecovery, stopped.NextAction)
+		}
+		joinedCommands := strings.Join(stopped.NextCommands, "\n")
+		for _, want := range []string{
+			machinecontract.RemediationCommandScopeStatus,
+			"scope resume --transaction " + txID + " --json",
+			machinecontract.RemediationCommandAgentGuide,
+		} {
+			if !strings.Contains(joinedCommands, want) {
+				t.Fatalf("next_commands must point to Scope recovery (%q): %v", want, stopped.NextCommands)
+			}
+		}
+
+		codeAfterFirst := volumeFileText(t, root, "aoci.code.txt")
+		resumed, err := scopechange.Resume(root, txID)
+		if err != nil || resumed == nil || resumed.Status != "applied" {
+			t.Fatalf("scopechange.Resume(%s) failed: result=%#v err=%v", txID, resumed, err)
+		}
+		recovered := applyVolumeBatch(t, session, args)
+		if recovered.Status != autoStatusApplied || !recovered.Aligned || recovered.Applied != 0 ||
+			recovered.ObserveReview == nil || recovered.ObserveReview.Status != machinecontract.ObserveReviewStatusNotPending ||
+			recovered.Optimization == nil || recovered.Optimization.State != "complete" || recovered.Optimization.Replaced != 1 {
+			t.Fatalf("retrying original optimization batch after Scope resume must complete with replaced=1: %#v review=%#v opt=%#v",
+				recovered, recovered.ObserveReview, recovered.Optimization)
+		}
+		if volumeFileText(t, root, "aoci.code.txt") != codeAfterFirst {
+			t.Fatal("retrying after Scope resume wrote aoci.code.txt a second time")
+		}
+		assertNoActiveOptimizationRecovery(t, root)
+		assertOrdinaryVolumeGovernanceAligned(t, root)
+	})
+
+	t.Run("ordinary_batch_scope_fault_after_intent", func(t *testing.T) {
+		root := pendingObserveRepoWithWork(t, config.AutomationModeAuto)
+		maintain := maintainResultOf(t, root)
+		arguments := codeBatchArguments(wireCodePlan(maintain))
+		arguments["observe_review"] = map[string]any{
+			"review_digest": maintain.ObserveReview.ReviewDigest,
+			"reviewed_by":   "agy-agent",
+		}
+		restoreFault := scopechange.SetTransactionFaultForTest(func(point string) error {
+			if point == "after_intent" {
+				return errors.New("injected_ordinary_scope_failure_after_intent")
+			}
+			return nil
+		})
+		t.Cleanup(restoreFault)
+
+		result := applyVolumeBatch(t, connectMCPClient(t, root), arguments)
+		restoreFault()
+
+		if result.Status != autoStatusApplied || result.Aligned || result.Applied != 1 || !result.FormalWritesStarted {
+			t.Fatalf("ordinary batch with Scope fault after Entries commit must report committed entry and unaligned state: %#v", result)
+		}
+		if !slices.ContainsFunc([]cognition.RepairFinding(result.Findings), func(finding cognition.RepairFinding) bool {
+			return strings.Contains(finding.Cause, "injected_ordinary_scope_failure_after_intent")
+		}) {
+			t.Fatalf("ordinary batch must preserve Scope failure reason in findings: %+v", result.Findings)
+		}
+		scopeIDs, err := cognitiontxn.PendingForOperation(root, scopechange.Operation)
+		if err != nil || len(scopeIDs) != 1 {
+			t.Fatalf("expected 1 pending Scope receipt, got %v err=%v", scopeIDs, err)
+		}
+		if result.NextAction != machinecontract.MaintainActionClosePendingRecovery {
+			t.Fatalf("ordinary batch next_action must be %q, got %q", machinecontract.MaintainActionClosePendingRecovery, result.NextAction)
+		}
+		if !strings.Contains(strings.Join(result.NextCommands, "\n"), "scope resume --transaction "+scopeIDs[0]+" --json") {
+			t.Fatalf("ordinary batch next_commands must include scope resume --transaction %s: %v", scopeIDs[0], result.NextCommands)
 		}
 	})
 }

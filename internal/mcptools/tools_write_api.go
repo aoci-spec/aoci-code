@@ -962,6 +962,12 @@ func handleMCPUpdateBatchReviewed(
 				nextAction = reviewBlocked.NextAction
 			}
 			nextCommands = reviewBlocked.NextCommands
+		} else if reviewFail != nil {
+			findings = append(findings, genericMachineFinding(reviewFail.Code, "["+reviewFail.Code+"] "+reviewFail.Msg))
+			if scopeIDs, scopeCommands := pendingScopeRecoveryCommands(root); len(scopeIDs) > 0 {
+				nextAction = machinecontract.MaintainActionClosePendingRecovery
+				nextCommands = scopeCommands
+			}
 		}
 		findings = append(findings, genericMachineFinding("cognition_optimization_checkpoint_advance_failed", optimizationErr.Error()))
 		return textResult(renderAutoResult(autoResult{
@@ -1055,10 +1061,15 @@ func handleMCPUpdateBatchReviewed(
 		result.NextAction, result.NextCommands = reviewBlocked.NextAction, reviewBlocked.NextCommands
 		result.Findings = append(append(machineFindings(nil), reviewBlocked.Findings...), result.Findings...)
 	} else if reviewFail != nil {
-		// Entries are already durable. Report the outstanding review action
-		// without turning a successful Entries Apply into a zero-write refusal.
-		result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
-		alignment.findings = append(alignment.findings, "["+reviewFail.Code+"] "+reviewFail.Msg)
+		// Entries are already durable. Report the outstanding review failure
+		// and point to Scope recovery whenever a Scope receipt remains pending.
+		result.Findings = append(machineFindings{genericMachineFinding(reviewFail.Code, "["+reviewFail.Code+"] "+reviewFail.Msg)}, result.Findings...)
+		if scopeIDs, scopeCommands := pendingScopeRecoveryCommands(root); len(scopeIDs) > 0 {
+			result.NextAction = machinecontract.MaintainActionClosePendingRecovery
+			result.NextCommands = scopeCommands
+		} else {
+			result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
+		}
 	}
 	applyAutoRefreshOutcome(&result, refreshSession)
 	if optimizationContext == nil && alignment.transportBudget > 0 {
