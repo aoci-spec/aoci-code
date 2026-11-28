@@ -332,3 +332,120 @@ func TestDatabaseMaintainEvidenceBytesRemainsSecondUpperBound(t *testing.T) {
 		t.Fatalf("within-budget response must not set transport_budget_exceeded")
 	}
 }
+
+func TestDatabaseMaintainExplicitScope82SmallTablesFitsBudgetAndAligned(t *testing.T) {
+	const tableCount = 82
+	tables := make([]dbevidence.TableEvidence, 0, tableCount)
+	for i := 0; i < tableCount; i++ {
+		tables = append(tables, largeDatabaseEvidenceTable(fmt.Sprintf("tbl_%02d", i), 2))
+	}
+	budget := machinecontract.MaintainTransportBudgetBytesDefault
+	root := databaseBudgetFixture(t, tables, budget, 0)
+
+	// 1. Authoring round 1: 82 small tables must bound database_cognition.items
+	//    so multiple tables fit within 24 KiB without falsely marking single-table overflow.
+	firstRes := handleDatabaseMaintain(root, "test-version", cognition.ScopeDatabase)
+	firstRaw := resText(t, firstRes)
+	if len(firstRaw) > budget {
+		t.Fatalf("round 1 explicit scope=database response %d bytes exceeds budget %d", len(firstRaw), budget)
+	}
+	first := decodeDatabaseMaintain(t, firstRes)
+	if first.Plan == nil || first.Plan.TargetCount < 2 {
+		t.Fatalf("expected multiple small tables per batch under %d B budget, got plan=%#v", budget, first.Plan)
+	}
+	if first.TransportBudgetExceeded || strings.Contains(firstRaw, `"transport_budget_exceeded"`) {
+		t.Fatalf("within-budget 82-table batch must omit transport_budget_exceeded")
+	}
+	if first.Assessment.Summary.Missing != tableCount {
+		t.Fatalf("summary.missing=%d, want %d", first.Assessment.Summary.Missing, tableCount)
+	}
+	var firstWire map[string]any
+	if err := json.Unmarshal([]byte(firstRaw), &firstWire); err != nil {
+		t.Fatal(err)
+	}
+	trunc, _ := firstWire["list_truncation"].(map[string]any)
+	totals, _ := trunc["totals"].(map[string]any)
+	if totals == nil || int(totals["database_cognition.items"].(float64)) != tableCount {
+		t.Fatalf("round 1 missing list_truncation total for database_cognition.items: %v", firstWire["list_truncation"])
+	}
+
+	// 2. Roll through every batch to aligned, verifying every round stays <= budget.
+	authored := map[string]bool{}
+	plan := first.Plan
+	for rounds := 1; plan != nil; rounds++ {
+		if rounds > tableCount {
+			t.Fatalf("did not converge within %d rounds", tableCount)
+		}
+		input := make([]updateEntryItemIn, 0, len(plan.Candidates))
+		for _, candidate := range plan.Candidates {
+			if authored[candidate.ObjectRef] {
+				t.Fatalf("duplicate table delivered: %s", candidate.ObjectRef)
+			}
+			authored[candidate.ObjectRef] = true
+			input = append(input, updateEntryItemIn{
+				ObjectRef:   candidate.ObjectRef,
+				CandidateID: candidate.CandidateID,
+				BatchID:     plan.BatchID,
+				NewEntry:    authoredEntryForTable(candidate.ObjectRef),
+			})
+		}
+		applied := decodeAutoResult(t, handleMCPUpdateBatch(root, "test-version", input))
+		if applied.Status != autoStatusApplied {
+			t.Fatalf("round %d apply failed: %#v", rounds, applied)
+		}
+		nextRes := handleDatabaseMaintain(root, "test-version", cognition.ScopeDatabase)
+		nextRaw := resText(t, nextRes)
+		if len(nextRaw) > budget {
+			t.Fatalf("round %d+1 explicit scope=database response %d bytes exceeds budget %d", rounds, len(nextRaw), budget)
+		}
+		next := decodeDatabaseMaintain(t, nextRes)
+		if next.Aligned {
+			// 3. Aligned no-candidate response must fold current items and fit <= budget.
+			if next.Assessment.Summary.Current != tableCount {
+				t.Fatalf("aligned summary.current=%d, want %d", next.Assessment.Summary.Current, tableCount)
+			}
+			if len(next.Assessment.Items) != 0 {
+				t.Fatalf("aligned response should fold current items, got %d items", len(next.Assessment.Items))
+			}
+			if next.TransportBudgetExceeded || strings.Contains(nextRaw, `"transport_budget_exceeded"`) {
+				t.Fatalf("within-budget aligned response must omit transport_budget_exceeded")
+			}
+			var alignedWire map[string]any
+			if err := json.Unmarshal([]byte(nextRaw), &alignedWire); err != nil {
+				t.Fatal(err)
+			}
+			at, _ := alignedWire["list_truncation"].(map[string]any)
+			atot, _ := at["totals"].(map[string]any)
+			if atot == nil || int(atot["database_cognition.items"].(float64)) != tableCount {
+				t.Fatalf("aligned response missing list_truncation total: %v", alignedWire["list_truncation"])
+			}
+			plan = nil
+			break
+		}
+		plan = next.Plan
+	}
+	if len(authored) != tableCount {
+		t.Fatalf("authored %d tables, want %d", len(authored), tableCount)
+	}
+
+	// 4. Blocked no-candidate response (82 orphans after emptying snapshot) must also stay <= budget.
+	writeDatabaseEvidenceFixture(t, root, []dbevidence.TableEvidence{})
+	blockedRes := handleDatabaseMaintain(root, "test-version", cognition.ScopeDatabase)
+	blockedRaw := resText(t, blockedRes)
+	if len(blockedRaw) > budget {
+		t.Fatalf("blocked 82-orphan explicit scope=database response %d bytes exceeds budget %d", len(blockedRaw), budget)
+	}
+	blocked := decodeDatabaseMaintain(t, blockedRes)
+	if blocked.Status != autoStatusStopped || blocked.Plan != nil || blocked.Assessment.Summary.Orphan != tableCount {
+		t.Fatalf("unexpected blocked orphan result: status=%s plan=%v orphans=%d", blocked.Status, blocked.Plan, blocked.Assessment.Summary.Orphan)
+	}
+	var blockedWire map[string]any
+	if err := json.Unmarshal([]byte(blockedRaw), &blockedWire); err != nil {
+		t.Fatal(err)
+	}
+	bt, _ := blockedWire["list_truncation"].(map[string]any)
+	btot, _ := bt["totals"].(map[string]any)
+	if btot == nil || int(btot["database_cognition.items"].(float64)) != tableCount || int(btot["findings"].(float64)) != tableCount {
+		t.Fatalf("blocked response missing list_truncation totals: %v", blockedWire["list_truncation"])
+	}
+}
