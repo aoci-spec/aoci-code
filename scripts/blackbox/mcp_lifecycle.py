@@ -1229,9 +1229,11 @@ def suite_database(rep, work, image, run_id, keep_box=False):
         blob = json.dumps(v) if v else out
         n_tables = blob.count("database://")
         rep.rec(g, "cognition-status-tables", "PASS" if n_tables >= 5 else "FAIL", f"tables~{n_tables}")
-        # 模板授权 5 张表 FRAS（默认 24 KiB 传输预算下按批推进，每轮回包不超过预算）
+        # 模板授权 5 张表 FRAS（默认 24 KiB 传输预算下按批推进，每轮回包不超过预算且拒绝重复投递）
         s = Session(fx)
         authored_refs = []
+        seen_refs = set()
+        dup_refs = []
         max_maintain_bytes = 0
         rounds = 0
         st = ""
@@ -1246,18 +1248,27 @@ def suite_database(rep, work, image, run_id, keep_box=False):
             bid = dbc[0].get("batch_id") or m.get("database_plan", {}).get("batch_id")
             entries = []
             for c in dbc:
-                authored_refs.append(c["object_ref"])
-                table = str(c.get("object_ref", "")).rsplit("/", 1)[-1] or "table"
-                entries.append({"object_ref": c["object_ref"], "candidate_id": c["candidate_id"],
+                ref = c["object_ref"]
+                authored_refs.append(ref)
+                if ref in seen_refs:
+                    dup_refs.append(ref)
+                seen_refs.add(ref)
+                table = str(ref).rsplit("/", 1)[-1] or "table"
+                entries.append({"object_ref": ref, "candidate_id": c["candidate_id"],
                                 "new_entry": table_entry(table)})
+            if dup_refs:
+                break
             tw, _ = text_of(s.call("aoci_update_entry", {"batch_id": bid, "entries": entries}, timeout=300))
             st = jload(tw).get("status")
             if st != "applied":
                 break
         s.close()
+        ok_db_cands = (not dup_refs and len(authored_refs) == 5 and len(seen_refs) == 5
+                       and max_maintain_bytes <= 24576)
         rep.rec(g, "db-candidates",
-                "PASS" if len(set(authored_refs)) == 5 and max_maintain_bytes <= 24576 else "FAIL",
-                f"got={len(set(authored_refs))} rounds={rounds} peak={max_maintain_bytes}")
+                "PASS" if ok_db_cands else "FAIL",
+                f"total={len(authored_refs)} unique={len(seen_refs)} rounds={rounds} peak={max_maintain_bytes}"
+                + (f" dups={dup_refs}" if dup_refs else ""))
         al, _ = aligned(fx)
         rep.rec(g, "template-table-fras", "PASS" if st == "applied" and al else "FAIL", f"status={st}")
         # current 表条目不进 Maintain 传输: 每个 current Item 携带完整条目文本与
@@ -1314,6 +1325,8 @@ def suite_database(rep, work, image, run_id, keep_box=False):
         rep.rec(g, "accept-new-snapshot", "PASS" if rc == 0 else "FAIL", (out + errs)[:120] if rc else "")
         s = Session(fx)
         reauthored_refs = []
+        reauthor_seen = set()
+        reauthor_dups = []
         reauthor_peak = 0
         reauthor_rounds = 0
         st = ""
@@ -1327,19 +1340,27 @@ def suite_database(rep, work, image, run_id, keep_box=False):
             bid = dbc[0].get("batch_id")
             entries = []
             for c in dbc:
-                reauthored_refs.append(c["object_ref"])
-                table = str(c.get("object_ref", "")).rsplit("/", 1)[-1]
-                entries.append({"object_ref": c["object_ref"], "candidate_id": c["candidate_id"],
+                ref = c["object_ref"]
+                reauthored_refs.append(ref)
+                if ref in reauthor_seen:
+                    reauthor_dups.append(ref)
+                reauthor_seen.add(ref)
+                table = str(ref).rsplit("/", 1)[-1]
+                entries.append({"object_ref": ref, "candidate_id": c["candidate_id"],
                                 "new_entry": table_entry(table)})
+            if reauthor_dups:
+                break
             tw, _ = text_of(s.call("aoci_update_entry", {"batch_id": bid, "entries": entries}, timeout=300))
             st = jload(tw).get("status")
             if st != "applied":
                 break
         s.close()
-        want = len(set(reauthored_refs)) == 3 and reauthor_peak <= 24576
+        want = (not reauthor_dups and len(reauthored_refs) == 3 and len(reauthor_seen) == 3
+                and reauthor_peak <= 24576)
         al, _ = aligned(fx)
         rep.rec(g, "post-alter-reauthor", "PASS" if want and st == "applied" and al else "FAIL",
-                f"cands={len(set(reauthored_refs))} rounds={reauthor_rounds} peak={reauthor_peak} status={st} aligned={al}")
+                f"total={len(reauthored_refs)} unique={len(reauthor_seen)} rounds={reauthor_rounds} peak={reauthor_peak} status={st} aligned={al}"
+                + (f" dups={reauthor_dups}" if reauthor_dups else ""))
         if keep_box:
             return fx, box
         return None, None
