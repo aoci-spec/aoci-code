@@ -1533,12 +1533,50 @@ func recoveryGuardMismatch(root string, recovery *atomicBatchRecovery) string {
 	return ""
 }
 
+// expectedBaselineVolumeFingerprint returns the planned postimage or Guard
+// SHA-256 that a Volume file in volumePaths must match before its fingerprint
+// is recorded into .aoci/baseline.json.
+func expectedBaselineVolumeFingerprint(volumePlan *cognitionVolumeBatchPlan, rel string) (string, string, bool) {
+	if volumePlan == nil {
+		return "", "", false
+	}
+	for _, target := range volumePlan.targets {
+		if target.Path == rel && target.PostSHA != "" {
+			return target.PostSHA, target.VolumeID, true
+		}
+	}
+	for _, guard := range volumePlan.unchangedGuards {
+		if guard.Path == rel && guard.SHA256 != "" {
+			return guard.SHA256, guard.VolumeID, true
+		}
+	}
+	if volumePlan.recovery != nil {
+		for _, asset := range volumePlan.recovery.Assets {
+			if asset.Path == rel && asset.PostSHA256 != "" {
+				return asset.PostSHA256, asset.VolumeID, true
+			}
+		}
+		for _, guard := range volumePlan.recovery.Guards {
+			if guard.Path == rel && guard.SHA256 != "" {
+				return guard.SHA256, guard.VolumeID, true
+			}
+		}
+	}
+	return "", "", false
+}
+
 // advanceCognitionVolumeBaseline records the sources and Volumes a batch
 // wrote. Under Managed Scope every fingerprint keeps its index role: HashFile
 // knows nothing about roles, and until v0.1.0-rc15 this path wrote roleless
 // fingerprints over the ones scan had stamped, so a Baseline that scan and a
 // batch had both touched described the same file two ways.
 func advanceCognitionVolumeBaseline(root string, state *baseline.Baseline, plan *atomicBatchPlan) (bool, bool, string) {
+	if guardID := recoveryGuardMismatch(root, plan.volumePlan.recovery); guardID != "" {
+		return false, false, writeMessage("entry.volume.guard_changed_after_write", guardID)
+	}
+	if guardID, _ := externalGuardMismatch(root, plan.changeEnvelope); guardID != "" {
+		return false, false, writeMessage("entry.volume.guard_changed_after_write", guardID)
+	}
 	for rel, fingerprint := range plan.volumePlan.sourceFingerprints {
 		current, err := baseline.HashFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil || current.SHA256 != fingerprint.SHA256 {
@@ -1547,9 +1585,21 @@ func advanceCognitionVolumeBaseline(root string, state *baseline.Baseline, plan 
 		baseline.UpdateOne(state, rel, asManagedIndexFingerprint(state, fingerprint))
 	}
 	for _, rel := range plan.volumePlan.volumePaths {
-		fingerprint, err := baseline.HashFile(filepath.Join(root, filepath.FromSlash(rel)))
+		expectedSHA, volumeID, ok := expectedBaselineVolumeFingerprint(plan.volumePlan, rel)
+		if !ok {
+			return false, false, writeMessage("entry.batch.postimage_unconfirmed")
+		}
+		targetPath := filepath.Join(root, filepath.FromSlash(rel))
+		info, statErr := os.Lstat(targetPath)
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return false, false, writeMessage("entry.volume.guard_changed_after_write", volumeID)
+		}
+		fingerprint, err := baseline.HashFile(targetPath)
 		if err != nil {
 			return false, false, writeMessage("entry.batch.postimage_unconfirmed")
+		}
+		if fingerprint.SHA256 != expectedSHA {
+			return false, false, writeMessage("entry.volume.guard_changed_after_write", volumeID)
 		}
 		baseline.UpdateOne(state, rel, asManagedIndexFingerprint(state, fingerprint))
 	}
@@ -1558,23 +1608,26 @@ func advanceCognitionVolumeBaseline(root string, state *baseline.Baseline, plan 
 			return false, false, "database_cognition_binding_invalid"
 		}
 	}
+	beforeState, beforeSHA, beforeErr := volumeRecoveryBaselinePreimage(root)
 	if err := saveAtomicBaseline(root, state); err != nil {
 		return false, false, writeMessage("entry.batch.baseline_save_failed", localeSafeWriteDetail(err.Error()))
 	}
+	afterState, afterSHA, afterErr := volumeRecoveryBaselinePreimage(root)
+	baselinePublished := beforeErr != nil || afterErr != nil || beforeState != afterState || beforeSHA != afterSHA
 	if fail := validateVolumePlanPrewrite(root, plan.volumePlan); fail != nil {
-		return false, true, writeMessage("entry.volume.recovery_required")
+		return false, baselinePublished, writeMessage("entry.volume.recovery_required")
 	}
 	for _, target := range plan.volumePlan.targets {
 		current, err := baseline.HashFile(filepath.Join(root, filepath.FromSlash(target.Path)))
 		if err != nil || current.SHA256 != target.PostSHA {
-			return false, true, writeMessage("entry.volume.recovery_required")
+			return false, baselinePublished, writeMessage("entry.volume.recovery_required")
 		}
 	}
 	// Both forward Apply and Recovery reach this point under the index lock.
 	// The verified Code work has ended even if other governance debt remains
 	// or the caller is the human CLI and never asks for an MCP terminal proof.
 	codebatch.RetireSoloBuildTargets(root, plan.rels)
-	return true, true, writeMessage("entry.volume.baseline_advanced", len(plan.rels), strings.Join(plan.changeEnvelope.WriteSet, ","))
+	return true, baselinePublished, writeMessage("entry.volume.baseline_advanced", len(plan.rels), strings.Join(plan.changeEnvelope.WriteSet, ","))
 }
 
 func reconcileCognitionVolumeBatch(root, source string, plan *atomicBatchPlan, retainRecovery bool) (string, bool, *Fail) {
@@ -1614,19 +1667,27 @@ func reconcileCognitionVolumeBatch(root, source string, plan *atomicBatchPlan, r
 		if readErr != nil {
 			return "", false, &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan")}
 		}
-		if proven, replayErr := codebatch.ReplayProves(root, root, parallel, codebatch.BytesSHA256(current)); replayErr != nil || !proven {
+		currentSHA := codebatch.BytesSHA256(current)
+		if proven, replayErr := codebatch.ReplayProves(root, root, parallel, currentSHA); replayErr != nil || !proven {
 			return "", false, &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan")}
+		}
+		for index := range plan.volumePlan.unchangedGuards {
+			if plan.volumePlan.unchangedGuards[index].VolumeID == cognition.ScopeCode &&
+				plan.volumePlan.unchangedGuards[index].Path == parallel.CodeVolumePath {
+				plan.volumePlan.unchangedGuards[index].SHA256 = currentSHA
+			}
 		}
 	}
 	priorPostimage := plan.volumePlan.recovery != nil && len(plan.volumePlan.targets) > 0
-	complete, baselineWritten, note := advanceCognitionVolumeBaseline(root, state, plan)
+	complete, baselinePublished, note := advanceCognitionVolumeBaseline(root, state, plan)
 	if !complete {
-		plan.volumePlan.formalWritesStarted = priorPostimage || baselineWritten
+		plan.volumePlan.formalWritesStarted = priorPostimage || baselinePublished
 		return note, false, nil
 	}
+	plan.volumePlan.formalWritesStarted = baselinePublished
 	if plan.volumePlan.recovery != nil {
 		if _, err := saveVolumeGovernanceReceipt(root, plan, plan.volumePlan.recovery); err != nil {
-			return "", false, &Fail{Code: errInternal, Msg: mcpMessage("entries.recovery_receipt.governance_persist_failed", localeSafeWriteDetail(err.Error())), FormalWritesStarted: priorPostimage || baselineWritten}
+			return "", false, &Fail{Code: errInternal, Msg: mcpMessage("entries.recovery_receipt.governance_persist_failed", localeSafeWriteDetail(err.Error())), FormalWritesStarted: priorPostimage || baselinePublished}
 		}
 	}
 	// A sibling whose Entries were already in place applied all the same: a
@@ -1635,22 +1696,22 @@ func reconcileCognitionVolumeBatch(root, source string, plan *atomicBatchPlan, r
 	if code := targetByVolume(plan.volumePlan.targets, cognition.ScopeCode); (code == nil || code.PreSHA == code.PostSHA) &&
 		plan.volumePlan.recovery == nil && !parallelSiblingRecorded(root, plan) {
 		if note := recordZeroWriteSiblingApplied(root, plan); note != "" {
-			plan.volumePlan.formalWritesStarted = priorPostimage || baselineWritten
+			plan.volumePlan.formalWritesStarted = priorPostimage || baselinePublished
 			return note, false, nil
 		}
 	}
-	// The Entries were already in place, so this call wrote no formal bytes;
-	// batch_id still joins it to the Maintain that issued the batch (#150).
+	// The Entries were already in place; formal_writes_started reflects whether
+	// this call actually published new Baseline bytes (#150).
 	ledgerEvent := ledger.Event{Op: "update_entries_batch_recover", PathsCount: len(plan.rels), DurationMs: time.Since(plan.start).Milliseconds(), Source: source,
 		Result: ledger.ResultOK, RecoveredCount: len(plan.rels), DuplicateApplies: 1, RecoveryTransactionID: plan.batchKey,
-		FormalWritesStarted: ledgerFlag(false), BatchID: plannedBatchID(plan)}
+		FormalWritesStarted: ledgerFlag(baselinePublished), BatchID: plannedBatchID(plan)}
 	if err := ensureVolumeLedger(root, plan.rc.cfg.LedgerEnabled, ledgerEvent); err != nil {
-		plan.volumePlan.formalWritesStarted = priorPostimage || baselineWritten
+		plan.volumePlan.formalWritesStarted = priorPostimage || baselinePublished
 		return "entries_ledger_persist_failed", false, nil
 	}
 	if plan.volumePlan.recovery != nil && !retainRecovery {
 		if _, _, err := archiveAtomicBatchRecoveryByKey(root, plan.batchKey); err != nil {
-			plan.volumePlan.formalWritesStarted = priorPostimage || baselineWritten
+			plan.volumePlan.formalWritesStarted = priorPostimage || baselinePublished
 			return writeMessage("entry.batch.recovery_cleanup_failed", localeSafeWriteDetail(err.Error())), false, nil
 		}
 	}

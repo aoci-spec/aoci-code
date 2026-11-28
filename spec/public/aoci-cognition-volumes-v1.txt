@@ -753,15 +753,21 @@ Evidence binding), the unchanged Volume is recorded in Guards rather than
 Assets; the receipt is validated with the same reader before any formal write so
 it is always readable and replayable, and pre-fix version-4 receipts that named
 both batch identities alongside the written sibling Volume remain readable on
-upgrade for forward resume or pre-Baseline rollback. Retrying the identical
-evidence-bound candidate rolls forward remaining bytes, advances the unchanged
-Baseline map, records the existing Ledger/governance evidence, archives
-recovery, and is idempotent.
+upgrade for forward resume or pre-Baseline rollback. Before saving the updated
+Baseline, every Volume fingerprint recorded into Baseline is checked against
+its planned postimage or receipt Guard; any third-party mismatch fails closed,
+keeping the active receipt and original Baseline intact for recovery. Retrying
+the identical evidence-bound candidate rolls forward remaining bytes, advances
+the unchanged Baseline map, records the existing Ledger/governance evidence,
+archives recovery, and is idempotent; when a recovery replay or
+fingerprint-only Apply actually publishes new Baseline bytes, it reports
+formal_writes_started=true rather than zero-write duplicate wording, while a
+subsequent truly zero-change resubmission keeps formal_writes_started=false.
 
 When policy selects rollback before Baseline advancement, and source/Evidence,
 Root, Meta, non-write guards, Baseline, and every participant are still proven
 preimage or transaction postimage, AOCI restores changed Volumes in reverse
-order with the existing AtomicWriteCAS and archives the receipt. Unknown or
+order with the existing AtomicWriteCAS and clears the active receipt. Unknown or
 third-party bytes hard-block; rollback never guesses. Receipt or Ledger failure
 after Baseline advancement resumes the same transaction instead of rolling
 back an unproven Baseline.

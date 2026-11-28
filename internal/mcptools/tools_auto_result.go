@@ -261,6 +261,7 @@ func autoApplyNextAction(
 	aligned bool,
 	applied,
 	duplicateApplies int,
+	formalWritesStarted bool,
 ) string {
 	if !aligned {
 		return mcpContract(
@@ -268,7 +269,7 @@ func autoApplyNextAction(
 		)
 	}
 	if volumes {
-		if applied == 0 && duplicateApplies > 0 {
+		if applied == 0 && duplicateApplies > 0 && !formalWritesStarted {
 			return mcpContract(
 				textassets.ContractMaintainActionApplyDuplicateFinalProof,
 			)
@@ -277,7 +278,7 @@ func autoApplyNextAction(
 			textassets.ContractMaintainActionApplyFinalProof,
 		)
 	}
-	if applied == 0 && duplicateApplies > 0 {
+	if applied == 0 && duplicateApplies > 0 && !formalWritesStarted {
 		return mcpContract(
 			textassets.ContractMaintainActionApplyDuplicate,
 		)
