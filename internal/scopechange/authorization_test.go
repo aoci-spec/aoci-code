@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -362,7 +363,8 @@ func TestApplyFailureNamesOnlyItsOwnPublishedWrites(t *testing.T) {
 	for _, test := range []struct {
 		point     string
 		published bool
-	}{{"after_intent", false}, {"before_archive", true}} {
+		baseline  bool
+	}{{"after_intent", false, false}, {"before_publish__aoci_baseline_json", false, false}, {"before_archive", true, true}} {
 		t.Run(test.point, func(t *testing.T) {
 			root, _, preview := buildAutoPreview(t)
 			originalFault := transactionFault
@@ -378,8 +380,16 @@ func TestApplyFailureNamesOnlyItsOwnPublishedWrites(t *testing.T) {
 				t.Fatal("the fixture fault did not stop Apply")
 			}
 			var published *PublishedError
-			if got := errors.As(err, &published) && len(published.Written) > 0; got != test.published {
-				t.Fatalf("published=%t, want %t: %v", got, test.published, err)
+			isPublished := errors.As(err, &published)
+			if test.published && (!isPublished || len(published.Written) == 0) {
+				t.Fatalf("a failure after publication must name its writes: %v", err)
+			}
+			wroteBaseline := isPublished && slices.Contains(published.Written, ".aoci/baseline.json")
+			if wroteBaseline != test.baseline {
+				t.Fatalf("Baseline in the published record=%t, want %t: %v", wroteBaseline, test.baseline, err)
+			}
+			if test.point == "after_intent" && isPublished {
+				t.Fatalf("nothing is published before the intent's first write: %v", published.Written)
 			}
 			if !strings.Contains(err.Error(), "fixture interruption") {
 				t.Fatalf("the wrapped error lost its cause: %v", err)

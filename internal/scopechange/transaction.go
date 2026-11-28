@@ -460,6 +460,12 @@ func advance(root string, intent *RecoveryIntent) (result *Result, err error) {
 			return nil, err
 		}
 		if err := afs.AtomicWriteCAS(filepath.Join(root, filepath.FromSlash(image.Path)), data, image.PreimageSHA256); err != nil {
+			// The exchange can land before its clean-up fails (rv96): a target
+			// already at this transaction's postimage was published by it.
+			if current, hashErr := baseline.HashFile(filepath.Join(root, filepath.FromSlash(image.Path))); hashErr == nil &&
+				current.SHA256 == image.PostimageSHA256 && image.PostimageSHA256 != image.PreimageSHA256 {
+				written = append(written, image.Path)
+			}
 			return nil, fmt.Errorf("managed_scope_publish_failed[%s]: %w", image.Path, err)
 		}
 		written = append(written, image.Path)
