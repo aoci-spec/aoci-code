@@ -129,8 +129,10 @@ Evidence. A single table whose own canonical Table Evidence exceeds
 `database_cognition_batch_evidence_bytes` is still allowed through alone as the
 page's first target without truncation, and when that single-table Maintain
 response also exceeds `maintain_transport_budget_bytes` it ships complete with
-`transport_budget_exceeded: true` (omitted when within budget); Evidence is
-never truncated and no token predictor is used.
+`transport_budget_exceeded: true` (omitted when within budget). A response
+with no candidates whose fixed fields still exceed the budget after the
+advisory lists are cut to their totals ships the same way, with the same
+marker. Evidence is never truncated and no token predictor is used.
 
 Every target must appear exactly once. Candidate order is irrelevant, but a
 missing, duplicate, additional, invalid, or stale item rejects the whole page.

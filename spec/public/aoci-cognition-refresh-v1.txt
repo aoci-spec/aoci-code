@@ -166,8 +166,9 @@ Overview.
 When aoci_maintain observes the machine threshold using the same deduplicated
 semantic-change count as check_only before Apply advances the Baseline
 (independent of transport-budget page size), it preserves semantic_threshold in
-the current MCP session. Maintain and aoci_update_entry results expose the
-existing refresh_status and refresh_reasons fields additively using the same
+the current MCP session; Maintain records the reason there and does not itself
+return refresh fields. aoci_update_entry results expose the existing
+refresh_status and refresh_reasons fields additively using the same
 pending refresh status decision and live facts as check_only: while governance
 is not yet aligned with remaining semantic work (excluding orphans, such as
 intermediate batches of a multi-batch authoring wave or first build), Apply
