@@ -147,6 +147,8 @@ func safeRepairAction(finding cognition.RepairFinding) string {
 		return writeMessage("entry.repair.action.code_source_sha256")
 	case "code_candidate_batch_id_mismatch":
 		return writeMessage("entry.repair.action.code_batch_id")
+	case "code_candidate_batch_incomplete":
+		return writeMessage("entry.repair.action.code_batch_incomplete")
 	case "database_candidate_id_mismatch":
 		return writeMessage("entry.repair.action.database_candidate_id")
 	case "database_candidate_batch_id_mismatch":

@@ -169,7 +169,24 @@ func ValidateSubmission(root, batchID, compositeIdentity, scopePolicyIdentity, c
 // a single batch and a sibling: every issued target once, each binding exact.
 func matchSubmission(root string, receipt Receipt, submissions []Submission) error {
 	if len(submissions) != len(receipt.Targets) {
-		return fmt.Errorf("code_candidate_batch_incomplete")
+		seen := make(map[string]bool, len(submissions))
+		for _, item := range submissions {
+			if item.ObjectRef != "" {
+				seen[item.ObjectRef] = true
+			}
+		}
+		missing := make([]Target, 0)
+		for _, target := range receipt.Targets {
+			if !seen[target.ObjectRef] {
+				missing = append(missing, target)
+			}
+		}
+		return &SubmissionError{
+			Code:           "code_candidate_batch_incomplete",
+			ExpectedCount:  len(receipt.Targets),
+			ActualCount:    len(submissions),
+			MissingTargets: missing,
+		}
 	}
 	submitted := map[string]Submission{}
 	for index, item := range submissions {

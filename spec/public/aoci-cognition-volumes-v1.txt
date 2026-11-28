@@ -655,10 +655,16 @@ candidate position are unambiguous. It reports the exact 1-based candidate
 index, path, failed binding field, expected machine value, and submitted value.
 Likewise, a wrong top-level code_batch_id is repairable only when the complete
 submitted candidate bindings uniquely identify one current receipt; its action
-changes only code_batch_id and preserves all Entries. A missing, stale,
-ambiguous, incomplete, or otherwise unprovable receipt remains stopped. Actual
-source, Scope, Composite, CAS, or Recovery drift is never reclassified as a
-copied-field repair.
+changes only code_batch_id and preserves all Entries. When the submitted
+code_batch_id names a valid current receipt (including an issued parallel
+sibling) whose target set is incomplete, the refusal is a zero-write
+repair_required with rule_code=code_candidate_batch_incomplete, naming the
+missing candidate path(s) (or total missing count and leading paths when many
+are absent) so the caller adds the missing candidate(s) and resubmits the same
+complete batch while preserving already-authored entries. A missing, stale,
+ambiguous, or otherwise unprovable receipt (or an incomplete submission paired
+with a wrong code_batch_id) remains stopped. Actual source, Scope, Composite,
+CAS, or Recovery drift is never reclassified as a copied-field repair.
 
 When current Meta is valid but a candidate tag uses invalid syntax or an
 undeclared A/B/C/D/E value, the result is candidate-level repair_required. The

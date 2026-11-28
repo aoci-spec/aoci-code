@@ -737,6 +737,60 @@ func codeSubmissionRepairFindings(root string, mismatch *codebatch.SubmissionErr
 				Code:     mismatch.Code, ObjectRef: target.ObjectRef})
 		}
 	}
+	if mismatch.Code == "code_candidate_batch_incomplete" && mismatch.ExpectedCount > 0 {
+		const maxIncompleteMissingListed = 10
+		missingCount := len(mismatch.MissingTargets)
+		switch {
+		case missingCount > 0 && missingCount <= maxIncompleteMissingListed:
+			for _, target := range mismatch.MissingTargets {
+				result = append(result, cognition.RepairFinding{
+					CandidateIndex:          0,
+					Path:                    target.Path,
+					CanonicalObjectIdentity: target.ObjectRef,
+					Domain:                  cognition.ScopeCode,
+					Field:                   "entries",
+					RuleCode:                mismatch.Code,
+					Expected:                fmt.Sprintf("batch_entries=%d", mismatch.ExpectedCount),
+					Actual:                  fmt.Sprintf("submitted_entries=%d; missing_count=%d", mismatch.ActualCount, missingCount),
+					Cause:                   writeMessage("entry.repair.cause.code_batch_incomplete", mismatch.ExpectedCount, mismatch.ActualCount, missingCount, target.Path),
+					Code:                    mismatch.Code,
+					ObjectRef:               target.ObjectRef,
+				})
+			}
+		case missingCount > maxIncompleteMissingListed:
+			listedPaths := make([]string, 0, maxIncompleteMissingListed)
+			listedRefs := make([]string, 0, maxIncompleteMissingListed)
+			for _, target := range mismatch.MissingTargets[:maxIncompleteMissingListed] {
+				listedPaths = append(listedPaths, target.Path)
+				listedRefs = append(listedRefs, target.ObjectRef)
+			}
+			extra := missingCount - maxIncompleteMissingListed
+			result = append(result, cognition.RepairFinding{
+				CandidateIndex: 0,
+				Domain:         cognition.ScopeCode,
+				Field:          "entries",
+				RuleCode:       mismatch.Code,
+				Expected:       fmt.Sprintf("batch_entries=%d", mismatch.ExpectedCount),
+				Actual:         fmt.Sprintf("submitted_entries=%d; missing_count=%d", mismatch.ActualCount, missingCount),
+				Cause: writeMessage("entry.repair.cause.code_batch_incomplete_many",
+					mismatch.ExpectedCount, mismatch.ActualCount, missingCount,
+					maxIncompleteMissingListed, strings.Join(listedPaths, ", "), extra),
+				Code:       mismatch.Code,
+				Candidates: listedRefs,
+			})
+		default:
+			result = append(result, cognition.RepairFinding{
+				CandidateIndex: 0,
+				Domain:         cognition.ScopeCode,
+				Field:          "entries",
+				RuleCode:       mismatch.Code,
+				Expected:       fmt.Sprintf("batch_entries=%d", mismatch.ExpectedCount),
+				Actual:         fmt.Sprintf("submitted_entries=%d", mismatch.ActualCount),
+				Cause:          writeMessage("entry.repair.cause.code_batch_count_mismatch", mismatch.ExpectedCount, mismatch.ActualCount),
+				Code:           mismatch.Code,
+			})
+		}
+	}
 	return result
 }
 

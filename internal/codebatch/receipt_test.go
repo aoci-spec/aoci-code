@@ -1,6 +1,7 @@
 package codebatch
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -57,9 +58,16 @@ func TestCodeCandidateReceiptRejectsPartialAndStaleSubmission(t *testing.T) {
 		submissions = append(submissions, Submission{ObjectRef: candidate.ObjectRef,
 			CandidateID: candidate.CandidateID, SourceSHA256: candidate.SourceSHA256})
 	}
-	if _, err := ValidateSubmission(root, plan.BatchID, plan.CompositeIdentity, plan.ScopePolicyIdentity,
-		plan.CodeVolumePath, plan.CodeVolumeSHA256, submissions[:199], false); err == nil {
+	_, err = ValidateSubmission(root, plan.BatchID, plan.CompositeIdentity, plan.ScopePolicyIdentity,
+		plan.CodeVolumePath, plan.CodeVolumeSHA256, submissions[:199], false)
+	if err == nil {
 		t.Fatal("partial current batch was accepted")
+	}
+	var submissionErr *SubmissionError
+	if !errors.As(err, &submissionErr) || submissionErr.Code != "code_candidate_batch_incomplete" ||
+		submissionErr.ExpectedCount != 200 || submissionErr.ActualCount != 199 ||
+		len(submissionErr.MissingTargets) != 1 || submissionErr.MissingTargets[0].Path != plan.Candidates[199].Path {
+		t.Fatalf("partial submission must return structured missing target evidence: err=%v structured=%+v", err, submissionErr)
 	}
 	if _, err := ValidateSubmission(root, plan.BatchID, strings.Repeat("d", 64), plan.ScopePolicyIdentity,
 		plan.CodeVolumePath, plan.CodeVolumeSHA256, submissions, false); err == nil {

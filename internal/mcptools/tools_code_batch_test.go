@@ -18,6 +18,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/managedscope"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 func TestVolumeCodeCandidateBindingTypoReturnsExactZeroWriteRepairAndSameBatchSucceeds(t *testing.T) {
@@ -300,6 +301,172 @@ func TestVolumeCodeAuthoringEnvelopeIdentityExplainsDomainBatchAndStaysZeroWrite
 	if applied.Status != autoStatusApplied || !applied.Aligned || applied.Applied != 1 {
 		t.Fatalf("same machine batch did not apply after correcting only code_batch_id: %#v", applied)
 	}
+}
+
+func TestVolumeCodeIncompleteBatchReturnsRepairRequiredNamingMissingPaths(t *testing.T) {
+	previousLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { _ = textassets.SetActiveLocale(previousLocale) })
+
+	for _, tc := range []struct {
+		locale           string
+		wantActionSubstr string
+		wantManySubstr   string
+		forbidSubstr     string
+	}{
+		{
+			locale:           textassets.DefaultLocale,
+			wantActionSubstr: "Add the missing candidate(s) and resubmit the same complete batch",
+			wantManySubstr:   "+2 more",
+			forbidSubstr:     "unlocalized",
+		},
+		{
+			locale:           textassets.LegacyLocale,
+			wantActionSubstr: "补齐缺失候选后重交同一完整批次",
+			wantManySubstr:   "另有2个未列出",
+			forbidSubstr:     "非本Locale",
+		},
+	} {
+		t.Run(tc.locale+"/single_missing_candidate", func(t *testing.T) {
+			root := buildLargeCodeCandidateRepo(t, 5)
+			pinSingleBatch(t, root)
+			session := connectMCPClient(t, root)
+			if err := textassets.SetActiveLocale(tc.locale); err != nil {
+				t.Fatal(err)
+			}
+			maintain := maintainVolumeBatch(t, session)
+			plan := wireCodePlan(maintain)
+			if len(plan.Candidates) != 5 {
+				t.Fatalf("expected 5 issued candidates, got %d", len(plan.Candidates))
+			}
+
+			// Drop candidate index 2 (3rd item) and omit per-item bindings as models do.
+			missing := plan.Candidates[2]
+			fullArgs := codeBatchArguments(plan)
+			fullEntries := fullArgs["entries"].([]map[string]any)
+			partialEntries := make([]map[string]any, 0, len(fullEntries)-1)
+			for i, entry := range fullEntries {
+				if i == 2 {
+					continue
+				}
+				partialEntries = append(partialEntries, map[string]any{
+					"path":      entry["path"],
+					"new_entry": entry["new_entry"],
+				})
+			}
+			partialArgs := map[string]any{
+				"code_batch_id": plan.BatchID,
+				"entries":       partialEntries,
+			}
+			codeBefore := readCodeBatchFormalAsset(t, root, "aoci.code.txt")
+			baselineBefore := readCodeBatchFormalAsset(t, root, filepath.Join(".aoci", "baseline.json"))
+
+			rejected := applyVolumeBatch(t, session, partialArgs)
+			if rejected.Status != autoStatusRepairRequired || rejected.Applied != 0 || rejected.FormalWritesStarted ||
+				!rejected.PreserveOtherCandidates || len(rejected.Findings) != 1 {
+				t.Fatalf("incomplete batch must return zero-write repair_required with 1 finding: %#v", rejected)
+			}
+			if len(rejected.RetryScope) != 1 || rejected.RetryScope[0] != missing.ObjectRef {
+				t.Fatalf("retry_scope = %v, want [%s]", rejected.RetryScope, missing.ObjectRef)
+			}
+			finding := rejected.Findings[0]
+			if finding.RuleCode != "code_candidate_batch_incomplete" || finding.Field != "entries" ||
+				finding.Path != missing.Path || finding.CanonicalObjectIdentity != missing.ObjectRef ||
+				finding.Expected != "batch_entries=5" || finding.Actual != "submitted_entries=4; missing_count=1" ||
+				!strings.Contains(finding.Cause, missing.Path) ||
+				!strings.Contains(finding.Cause, "5") || !strings.Contains(finding.Cause, "4") ||
+				strings.Contains(finding.Cause, tc.forbidSubstr) ||
+				!strings.Contains(finding.SafeRepairAction, tc.wantActionSubstr) {
+				t.Fatalf("incomplete batch finding did not localize missing target clearly: %+v", finding)
+			}
+			assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
+			assertCodeBatchFormalAssetUnchanged(t, root, filepath.Join(".aoci", "baseline.json"), baselineBefore)
+
+			// Adding the missing candidate back into the same batch applies cleanly.
+			applied := applyVolumeBatch(t, session, fullArgs)
+			if applied.Status != autoStatusApplied || !applied.Aligned || applied.Applied != 5 {
+				t.Fatalf("resubmitting complete batch after adding missing candidate failed: %#v", applied)
+			}
+		})
+
+		t.Run(tc.locale+"/many_missing_candidates_summarized", func(t *testing.T) {
+			root := buildLargeCodeCandidateRepo(t, 15)
+			pinSingleBatch(t, root)
+			session := connectMCPClient(t, root)
+			if err := textassets.SetActiveLocale(tc.locale); err != nil {
+				t.Fatal(err)
+			}
+			maintain := maintainVolumeBatch(t, session)
+			plan := wireCodePlan(maintain)
+			if len(plan.Candidates) != 15 {
+				t.Fatalf("expected 15 issued candidates, got %d", len(plan.Candidates))
+			}
+
+			fullArgs := codeBatchArguments(plan)
+			fullEntries := fullArgs["entries"].([]map[string]any)
+			partialArgs := map[string]any{
+				"code_batch_id": plan.BatchID,
+				"entries":       fullEntries[:3], // 12 missing (>10 cap)
+			}
+			codeBefore := readCodeBatchFormalAsset(t, root, "aoci.code.txt")
+
+			rejected := applyVolumeBatch(t, session, partialArgs)
+			if rejected.Status != autoStatusRepairRequired || rejected.Applied != 0 || rejected.FormalWritesStarted ||
+				!rejected.PreserveOtherCandidates || len(rejected.Findings) != 1 {
+				t.Fatalf("many-missing incomplete batch must return 1 summary repair_required finding: %#v", rejected)
+			}
+			finding := rejected.Findings[0]
+			if finding.RuleCode != "code_candidate_batch_incomplete" || finding.Field != "entries" ||
+				finding.Expected != "batch_entries=15" || finding.Actual != "submitted_entries=3; missing_count=12" ||
+				len(finding.Candidates) != 10 ||
+				!strings.Contains(finding.Cause, plan.Candidates[3].Path) ||
+				!strings.Contains(finding.Cause, tc.wantManySubstr) ||
+				strings.Contains(finding.Cause, tc.forbidSubstr) ||
+				!strings.Contains(finding.SafeRepairAction, tc.wantActionSubstr) {
+				t.Fatalf("many-missing summary finding incomplete: %+v", finding)
+			}
+			assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
+		})
+	}
+
+	t.Run("parallel_sibling_missing_candidate", func(t *testing.T) {
+		root := buildLargeCodeCandidateRepo(t, 6)
+		cfg, err := config.LoadBase(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.CodeCognitionBatchEntries = 3
+		cfg.CodeCognitionParallelBatches = 2
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := textassets.SetActiveLocale(textassets.LegacyLocale); err != nil {
+			t.Fatal(err)
+		}
+		session := connectMCPClient(t, root)
+		maintain := maintainVolumeBatch(t, session)
+		plan := wireCodePlan(maintain)
+		if plan == nil || plan.LogicalPlan == "" || len(plan.Candidates) != 3 {
+			t.Fatalf("expected 3-candidate parallel sibling batch: %#v", plan)
+		}
+		missing := plan.Candidates[1]
+		fullArgs := codeBatchArguments(plan)
+		fullEntries := fullArgs["entries"].([]map[string]any)
+		partialArgs := map[string]any{
+			"code_batch_id": plan.BatchID,
+			"entries":       []map[string]any{fullEntries[0], fullEntries[2]},
+		}
+		rejected := applyVolumeBatch(t, session, partialArgs)
+		if rejected.Status != autoStatusRepairRequired || rejected.Applied != 0 || rejected.FormalWritesStarted ||
+			len(rejected.Findings) != 1 || len(rejected.RetryScope) != 1 || rejected.RetryScope[0] != missing.ObjectRef ||
+			rejected.Findings[0].RuleCode != "code_candidate_batch_incomplete" ||
+			!strings.Contains(rejected.Findings[0].Cause, missing.Path) {
+			t.Fatalf("parallel sibling incomplete batch must return repair_required naming missing path: %#v", rejected)
+		}
+		applied := applyVolumeBatch(t, session, fullArgs)
+		if applied.Status != autoStatusApplied || applied.Applied != 3 {
+			t.Fatalf("parallel sibling complete batch did not apply after repair: %#v", applied)
+		}
+	})
 }
 
 func oneHexTypo(value string) string {
