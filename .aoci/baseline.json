@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-11-28T21:49:48Z",
+  "updated_at": "2026-11-28T22:01:07Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "b913dd95025f0a43247bd051e023f64ccf68373f3084aedbd497b278531bf3bd",
-      "size": 243902,
-      "normalized_sha256": "b913dd95025f0a43247bd051e023f64ccf68373f3084aedbd497b278531bf3bd"
+      "sha256": "726640c1879a01897375e90f3e5f316214ce77ae1cc53071fc14f595c933904c",
+      "size": 243936,
+      "normalized_sha256": "726640c1879a01897375e90f3e5f316214ce77ae1cc53071fc14f595c933904c"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1193,10 +1193,10 @@
     },
     "internal/cli/database_test.go": {
       "role": "observe",
-      "sha256": "c697b4533910e5ece761ed4a887994c47fecf4abe99db811e531de46f1312cf5",
-      "size": 45240,
-      "normalized_sha256": "c697b4533910e5ece761ed4a887994c47fecf4abe99db811e531de46f1312cf5",
-      "format_sha256": "c697b4533910e5ece761ed4a887994c47fecf4abe99db811e531de46f1312cf5",
+      "sha256": "c7db1a2279516818e981e3a727d8d7c69f5347b4a644ce2b20b00921d332ed4f",
+      "size": 45500,
+      "normalized_sha256": "c7db1a2279516818e981e3a727d8d7c69f5347b4a644ce2b20b00921d332ed4f",
+      "format_sha256": "c7db1a2279516818e981e3a727d8d7c69f5347b4a644ce2b20b00921d332ed4f",
       "format_kind": "gofmt"
     },
     "internal/cli/dictionary_hint_locale_test.go": {
@@ -6328,10 +6328,10 @@
     },
     "internal/mcptools/tools_observe_review.go": {
       "role": "index",
-      "sha256": "9f960d01e6440c66d28f8f436ac846f1ad27eb8cfb91dcbc491660601750e18a",
-      "size": 19933,
-      "normalized_sha256": "9f960d01e6440c66d28f8f436ac846f1ad27eb8cfb91dcbc491660601750e18a",
-      "format_sha256": "9f960d01e6440c66d28f8f436ac846f1ad27eb8cfb91dcbc491660601750e18a",
+      "sha256": "5e97f78bcaa75e798048b75cf54d9494e41cc095688c2a9228c5153486f082bb",
+      "size": 20374,
+      "normalized_sha256": "5e97f78bcaa75e798048b75cf54d9494e41cc095688c2a9228c5153486f082bb",
+      "format_sha256": "5e97f78bcaa75e798048b75cf54d9494e41cc095688c2a9228c5153486f082bb",
       "format_kind": "gofmt"
     },
     "internal/mcptools/tools_observe_review_test.go": {
@@ -6504,10 +6504,10 @@
     },
     "internal/mcptools/tools_update_observe_review_test.go": {
       "role": "observe",
-      "sha256": "fd4c0de2f58f2fd852a9116ba6ca6ff864f1c96b9469a049e40d31817df8a832",
-      "size": 37471,
-      "normalized_sha256": "fd4c0de2f58f2fd852a9116ba6ca6ff864f1c96b9469a049e40d31817df8a832",
-      "format_sha256": "fd4c0de2f58f2fd852a9116ba6ca6ff864f1c96b9469a049e40d31817df8a832",
+      "sha256": "6c639b13aa1ce101dc530ab276e8dd7826456b3198315a04a78da9294c955dae",
+      "size": 39271,
+      "normalized_sha256": "6c639b13aa1ce101dc530ab276e8dd7826456b3198315a04a78da9294c955dae",
+      "format_sha256": "6c639b13aa1ce101dc530ab276e8dd7826456b3198315a04a78da9294c955dae",
       "format_kind": "gofmt"
     },
     "internal/mcptools/tools_update_removals_test.go": {
@@ -6528,10 +6528,10 @@
     },
     "internal/mcptools/tools_write_api.go": {
       "role": "index",
-      "sha256": "caacf1504e492870af522b00a5f1f33be303fcd72a339699d0feede6979ee11d",
-      "size": 53145,
-      "normalized_sha256": "caacf1504e492870af522b00a5f1f33be303fcd72a339699d0feede6979ee11d",
-      "format_sha256": "caacf1504e492870af522b00a5f1f33be303fcd72a339699d0feede6979ee11d",
+      "sha256": "7ad5ebf1de2651ab4912ad2c953d6a4b19b5ac8a1220a08791733aebe5ae2c57",
+      "size": 53206,
+      "normalized_sha256": "7ad5ebf1de2651ab4912ad2c953d6a4b19b5ac8a1220a08791733aebe5ae2c57",
+      "format_sha256": "7ad5ebf1de2651ab4912ad2c953d6a4b19b5ac8a1220a08791733aebe5ae2c57",
       "format_kind": "gofmt"
     },
     "internal/mcptools/tools_write_baseline_role_test.go": {
@@ -8042,9 +8042,9 @@
     },
     "spec/public/aoci-cognition-refresh-v1.txt": {
       "role": "index",
-      "sha256": "6a4f2acd0084a653d38f8427f157e7b6337744b3901625f0e84a8f2c9d9094b7",
-      "size": 20613,
-      "normalized_sha256": "6a4f2acd0084a653d38f8427f157e7b6337744b3901625f0e84a8f2c9d9094b7"
+      "sha256": "2c79855ec0302bf46e6760c7140c286409e0f62c6486bc38afbbdf13146b6994",
+      "size": 20829,
+      "normalized_sha256": "2c79855ec0302bf46e6760c7140c286409e0f62c6486bc38afbbdf13146b6994"
     },
     "spec/public/aoci-cognition-state-v2.txt": {
       "role": "index",
