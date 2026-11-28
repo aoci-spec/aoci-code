@@ -118,11 +118,18 @@ live only in `internal/machinecontract`; optional team keys
 `database_cognition_batch_objects`, `database_cognition_batch_evidence_bytes`,
 and `maintain_transport_budget_bytes` may tune large projects, while local
 configuration cannot override them. `database_cognition_batch_evidence_bytes`
-(default 64 KiB) remains an upper bound on raw Table Evidence, while
-`maintain_transport_budget_bytes` (default 24 KiB; 40 KiB under Claude Code
-`init`) keeps the complete Maintain response inside the Host tool-result
-window. One oversized table is returned alone with `transport_budget_exceeded:
-true` when that single table still exceeds the transport budget; Evidence is
+(default 64 KiB) remains the upper bound on cumulative raw Table Evidence for
+multi-table pages, while `maintain_transport_budget_bytes` (default 24 KiB;
+40 KiB under Claude Code `init`) keeps the complete Maintain response —
+including aligned or blocked responses with zero candidates — inside the Host
+tool-result window by folding `cognition_current` items out of
+`database_cognition.items` and capping advisory lists with `list_truncation`
+totals while preserving complete `summary` counts and complete current-page
+Evidence. A single table whose own canonical Table Evidence exceeds
+`database_cognition_batch_evidence_bytes` is still allowed through alone as the
+page's first target without truncation, and when that single-table Maintain
+response also exceeds `maintain_transport_budget_bytes` it ships complete with
+`transport_budget_exceeded: true` (omitted when within budget); Evidence is
 never truncated and no token predictor is used.
 
 Every target must appear exactly once. Candidate order is irrelevant, but a

@@ -5,18 +5,27 @@ All notable public changes to AOCI-CODE will be documented in this file.
 ## Unreleased
 
 - Database Maintain (both no-argument / `scope="all"` Volumes Maintain and
-  explicit `scope="database"`) now caps its serialized response (including its
-  trailing newline) to the team transport budget
-  `maintain_transport_budget_bytes`, while keeping
-  `database_cognition_batch_evidence_bytes` as the Evidence-byte upper bound.
-  At least one complete table is always delivered; when a single table still
-  exceeds the transport budget, it ships complete with
+  explicit `scope="database"`, including aligned or blocked responses with zero
+  candidates) now folds `cognition_current` items out of
+  `database_cognition.items`, caps advisory lists with `list_truncation` totals
+  while preserving `summary` counts and complete current-page Evidence, and
+  caps its complete serialized response (including its trailing newline) to the
+  team transport budget `maintain_transport_budget_bytes` while keeping
+  `database_cognition_batch_evidence_bytes` as the multi-table Evidence-byte
+  upper bound. A single table whose Evidence exceeds
+  `database_cognition_batch_evidence_bytes` is still delivered alone without
+  truncation, and any single-table (or sample-free) response that still exceeds
+  `maintain_transport_budget_bytes` ships complete with
   `transport_budget_exceeded: true` (omitted when within budget).
-- Intermediate unaligned `aoci_update_entry` Apply responses during multi-batch
-  authoring or a first build now report `refresh_status:
-  refresh_deferred_until_stable` through the same pending refresh status
-  decision used by `aoci_overview(check_only=true)`; only the aligned Apply
-  reports `refresh_ready_for_overview`.
+- Maintain now records `semantic_threshold` from the same deduplicated
+  semantic-change count as `aoci_overview(check_only=true)` before Baseline
+  advances so transport-budget batch splitting never loses a reached threshold.
+  `aoci_update_entry` Apply passes its live post-Apply governance alignment and
+  remaining semantic-change count (excluding orphans) to the same pending
+  refresh status decision as `check_only`: unaligned Apply with remaining
+  semantic work reports `refresh_deferred_until_stable`, unaligned Apply with
+  zero remaining semantic work (such as orphan-only debt) reports
+  `refresh_required`, and aligned Apply reports `refresh_ready_for_overview`.
 
 ## v0.2.0-rc6
 
