@@ -871,6 +871,37 @@ func TestBootstrapRefusesUnbaselinedFormalCodeForBothEntrypoints(t *testing.T) {
 	}
 }
 
+// An accept that wrote its Evidence stays a success when the Code Baseline
+// does not parse (a merge left conflict markers): Bootstrap is deferred to the
+// restore governance names, never reported as a failed accept (rv87 N1).
+func TestAutoAcceptDefersToRestoreWhenCodeBaselineIsUnreadable(t *testing.T) {
+	root := scopeActivationFixture(t)
+	configureDatabaseCLISource(t, root)
+	manifest, snapshot, files := databaseCLIFixtureSnapshot(t)
+	if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, root, ".aoci/baseline.json", "<<<<<<< ours\n")
+	out, _, status := runCLI(t, root, "--json", "database", "baseline", "accept", "--source", "primary", "--snapshot-sha", snapshot.SourceSnapshotSHA256)
+	if status != 0 {
+		t.Fatalf("accept failed although its Evidence was written: %d %s", status, out)
+	}
+	var report struct {
+		AcceptedTables int                           `json:"accepted_tables"`
+		Deferred       *databasebootstrap.Diagnostic `json:"database_bootstrap_deferred"`
+	}
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.AcceptedTables == 0 || report.Deferred == nil ||
+		report.Deferred.SafeNextAction != "restore_formal_assets_from_one_commit" {
+		t.Errorf("accept did not defer to the formal restore: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); !os.IsNotExist(err) {
+		t.Errorf("Bootstrap wrote a Database Volume over an unreadable Baseline: %v", err)
+	}
+}
+
 func TestDatabaseCognitionHumanStatusShowsSourceBlocker(t *testing.T) {
 	root := databaseCLIRepo(t)
 	configureDatabaseCLISource(t, root)

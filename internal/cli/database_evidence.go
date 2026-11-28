@@ -120,6 +120,15 @@ func autoBootstrapDatabaseCognition(root string) (*databasebootstrap.Result, *de
 		diagnostic := databasebootstrap.Diagnose(err)
 		facts, assessErr := volumegovernance.Assess(root, cfg, set)
 		if assessErr != nil {
+			// The Evidence is already accepted. A Code Baseline governance
+			// cannot read (a merge's conflict markers, say) defers Bootstrap
+			// as a not-yet-aligned Code does: the accept stands, and the next
+			// step is the restore governance itself names.
+			var restore *volumegovernance.BaselineRestoreError
+			if errors.As(assessErr, &restore) {
+				diagnostic.SafeNextAction = machinecontract.MaintainActionRestoreFormalAssets
+				return nil, &deferredDatabaseBootstrap{Diagnostic: diagnostic}, nil
+			}
 			return nil, nil, assessErr
 		}
 		diagnostic.SafeNextAction = facts.NextRequiredAction
