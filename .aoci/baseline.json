@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-11-28T22:15:17Z",
+  "updated_at": "2026-11-28T23:04:23Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -41,9 +41,9 @@
     },
     ".github/workflows/release.yml": {
       "role": "index",
-      "sha256": "95e8ddc9dee0b435c9a2d3802b71f02d1cd70124b75ecd3a48a8d980ba6f1c15",
+      "sha256": "da501000bd500929ea9318a437440a88fb6aa6a6330fcb8e18766c36e9234831",
       "size": 29556,
-      "normalized_sha256": "95e8ddc9dee0b435c9a2d3802b71f02d1cd70124b75ecd3a48a8d980ba6f1c15"
+      "normalized_sha256": "da501000bd500929ea9318a437440a88fb6aa6a6330fcb8e18766c36e9234831"
     },
     ".gitignore": {
       "role": "index",
@@ -65,9 +65,9 @@
     },
     "CHANGELOG.md": {
       "role": "index",
-      "sha256": "0e38c6f3080031d0a55626abb8e922edf9f750e610181051bab7e0c3e908ae60",
-      "size": 257432,
-      "normalized_sha256": "0e38c6f3080031d0a55626abb8e922edf9f750e610181051bab7e0c3e908ae60"
+      "sha256": "bce47de30a7c332349676f2cbe2233844539046b6656b661529aa54251aac873",
+      "size": 258828,
+      "normalized_sha256": "bce47de30a7c332349676f2cbe2233844539046b6656b661529aa54251aac873"
     },
     "CODE_OF_CONDUCT.md": {
       "role": "index",
@@ -95,9 +95,9 @@
     },
     "NOTICE": {
       "role": "index",
-      "sha256": "68e5b7d511613594ce1d55dc02077bb6a14ab66897de6374444f1a0e006683ea",
-      "size": 2672,
-      "normalized_sha256": "68e5b7d511613594ce1d55dc02077bb6a14ab66897de6374444f1a0e006683ea"
+      "sha256": "f889a6d4f286644cd5467ef18d03716ea2a9f9e3de3a95f76b87636520c605d3",
+      "size": 2730,
+      "normalized_sha256": "f889a6d4f286644cd5467ef18d03716ea2a9f9e3de3a95f76b87636520c605d3"
     },
     "PATENTS": {
       "role": "index",
@@ -107,15 +107,15 @@
     },
     "README.md": {
       "role": "index",
-      "sha256": "e45996a46e5fd486836917bf214672cae8aa0c062f65cc5c19dd12716d1df1b6",
+      "sha256": "425f11cc8a69a1c07a435850ff38a2ee03b154d08e258536be1a32f0bf7bf34d",
       "size": 80522,
-      "normalized_sha256": "e45996a46e5fd486836917bf214672cae8aa0c062f65cc5c19dd12716d1df1b6"
+      "normalized_sha256": "425f11cc8a69a1c07a435850ff38a2ee03b154d08e258536be1a32f0bf7bf34d"
     },
     "README.zh-CN.md": {
       "role": "index",
-      "sha256": "68c527c9837833c0e2e5e0b6ef5d3aeb2d64cada223be41a3b649e29ac3fd968",
+      "sha256": "c0d26a7400d5540301e5fff5a9a9f13e855581e034fb83d4cfecc425c79c8ad3",
       "size": 72289,
-      "normalized_sha256": "68c527c9837833c0e2e5e0b6ef5d3aeb2d64cada223be41a3b649e29ac3fd968"
+      "normalized_sha256": "c0d26a7400d5540301e5fff5a9a9f13e855581e034fb83d4cfecc425c79c8ad3"
     },
     "SECURITY.md": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "d959df2a9136b10023148206bd900273004abba570bf4d934918a9f80bc50fcd",
+      "sha256": "bb30b4f9a6905e7e0a4a3a697524c1ce30cd7d8b64ddaae2b0dd6df16a804cc4",
       "size": 243947,
-      "normalized_sha256": "d959df2a9136b10023148206bd900273004abba570bf4d934918a9f80bc50fcd"
+      "normalized_sha256": "bb30b4f9a6905e7e0a4a3a697524c1ce30cd7d8b64ddaae2b0dd6df16a804cc4"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -227,9 +227,9 @@
     },
     "docs/install.md": {
       "role": "index",
-      "sha256": "2ec4e86405b58a1520c1929f46685ca5d4330eaf0e2ee12159637197e5bb0671",
+      "sha256": "49fe8c2b4526744d1fd431b59defba09b036bffe280561b488848330b8325217",
       "size": 10107,
-      "normalized_sha256": "2ec4e86405b58a1520c1929f46685ca5d4330eaf0e2ee12159637197e5bb0671"
+      "normalized_sha256": "49fe8c2b4526744d1fd431b59defba09b036bffe280561b488848330b8325217"
     },
     "docs/localization.md": {
       "role": "index",
@@ -269,9 +269,9 @@
     },
     "docs/supply-chain.md": {
       "role": "index",
-      "sha256": "ca35130e40385de773b520780636ebcd562481eb88889e13392ad3c29c37abaa",
+      "sha256": "a0b0da208e22b3aea39e730b38691fcb94afc5962a7f2ce892b037d5e94840a1",
       "size": 12270,
-      "normalized_sha256": "ca35130e40385de773b520780636ebcd562481eb88889e13392ad3c29c37abaa"
+      "normalized_sha256": "a0b0da208e22b3aea39e730b38691fcb94afc5962a7f2ce892b037d5e94840a1"
     },
     "docs/troubleshooting.md": {
       "role": "index",
@@ -7790,9 +7790,9 @@
     },
     "scripts/blackbox/ladder.json": {
       "role": "index",
-      "sha256": "864c2811229bcd838e9439d52f552b1924a4c682d6dd78fd9153e3600f032c76",
-      "size": 15077,
-      "normalized_sha256": "864c2811229bcd838e9439d52f552b1924a4c682d6dd78fd9153e3600f032c76"
+      "sha256": "e3a09026497c53f5d2fe6de82a545eae2f665929c157adf3f7cb74ba429be849",
+      "size": 14979,
+      "normalized_sha256": "e3a09026497c53f5d2fe6de82a545eae2f665929c157adf3f7cb74ba429be849"
     },
     "scripts/blackbox/ladder.py": {
       "role": "index",
@@ -8022,10 +8022,10 @@
     },
     "scripts/release/manifest/signed_release_test.go": {
       "role": "observe",
-      "sha256": "9dad97cd014a8a832c475ba98f9b50a5a40a158ddddea0f7735f9252d22b4ea8",
+      "sha256": "e365962f76299fef49f782b9945e8d888bbeb910b1c8ef43b4b3f08f5b4d7925",
       "size": 21876,
-      "normalized_sha256": "9dad97cd014a8a832c475ba98f9b50a5a40a158ddddea0f7735f9252d22b4ea8",
-      "format_sha256": "9dad97cd014a8a832c475ba98f9b50a5a40a158ddddea0f7735f9252d22b4ea8",
+      "normalized_sha256": "e365962f76299fef49f782b9945e8d888bbeb910b1c8ef43b4b3f08f5b4d7925",
+      "format_sha256": "e365962f76299fef49f782b9945e8d888bbeb910b1c8ef43b4b3f08f5b4d7925",
       "format_kind": "gofmt"
     },
     "spec/public/README.md": {
@@ -8054,9 +8054,9 @@
     },
     "spec/public/aoci-cognition-volumes-v1.txt": {
       "role": "index",
-      "sha256": "16ab8bd551bd314e8c9d12f7e06d01ed47c55070f84cfdbbb3c102abdde759e8",
-      "size": 68395,
-      "normalized_sha256": "16ab8bd551bd314e8c9d12f7e06d01ed47c55070f84cfdbbb3c102abdde759e8"
+      "sha256": "82b3eaa11c7a2ad00d9c69a1cf8926156e1026aff1a53d49ed3a0e1e31c5467a",
+      "size": 68493,
+      "normalized_sha256": "82b3eaa11c7a2ad00d9c69a1cf8926156e1026aff1a53d49ed3a0e1e31c5467a"
     },
     "spec/public/aoci-config-runtime-v1.txt": {
       "role": "index",

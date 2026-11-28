@@ -2,7 +2,20 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
-## Unreleased
+## v0.2.0-rc7
+
+The seventh 0.2.0 candidate fixes what a third real-host first build exposed:
+a Claude Code session acting as a new user rebuilt RuoYi-Vue-Plus with its
+MySQL schema on rc6 and, having accepted the database Evidence before writing
+any Code Entry, found Maintain and Bootstrap pointing at each other. Code work
+now comes first and Bootstrap follows once Code is aligned. Reviews of these
+fixes also closed write-path gaps that predate rc6: a refused batch no longer
+acknowledges its Observe review or lets one domain of an explicit batch land
+without the other, and a mixed batch that leaves one Volume byte-identical
+keeps a readable, replayable recovery receipt. Incomplete batches name their
+missing candidates, Database Maintain applies the transport budget and flags
+replies that still exceed it, and a multi-batch build no longer asks for a
+refresh after every Apply.
 
 - Accepting Database Evidence before Code is aligned preserves the accepted
   Evidence and lets Maintain issue Code work. Auto-mode acceptance reports
@@ -76,10 +89,13 @@ All notable public changes to AOCI-CODE will be documented in this file.
   lands (including crash-recovery replays and fingerprint-only Applies, while
   true zero-change resubmissions keep `formal_writes_started: false`). Active
   version-4 receipts left behind by `v0.2.0-rc6` or earlier in this state
-  remain readable on upgrade so identical resubmission resumes and archives
-  them (or rolls back safely before Baseline advancement). Complete any active
-  recovery with the current version before downgrading to `v0.2.0-rc6` or
-  earlier, because older binaries reject the guarded version-4 receipt shape.
+  remain readable on upgrade: resubmit the same complete batch through
+  `aoci_update_entry` to resume and archive the recovery receipt. Complete
+  any active recovery with the current version before downgrading to
+  `v0.2.0-rc6` or earlier, because older binaries reject the guarded
+  version-4 receipt shape; after downgrading, continue from a batch the older
+  version's Maintain issues, since an archived rc7 batch cannot be replayed
+  there.
 - An attached Observe review is recorded after Entries Apply succeeds (and for
   cognition optimization batches, after archiving the completed Entries
   recovery receipt so the Scope transaction is never blocked). Rejected
@@ -101,12 +117,19 @@ All notable public changes to AOCI-CODE will be documented in this file.
 - Each explicit Code or Database batch ID requires all its issued Entries.
   Omitting a domain refuses the whole request, including any removals or
   updates in the other domain. Standalone removals remain available by path.
+- When confirming an attached Observe review fails after its Scope
+  transaction published the Baseline (an archive or CAS clean-up failure),
+  Apply reports `formal_writes_started: true` from that transaction's own
+  record and routes to Scope recovery; a concurrent session's write is never
+  counted as this request's.
 
-Known limitations:
+### Known limitations
 
-- In a repository root that is not a Git checkout, the
-restore advice for an unreadable formal asset still names a `git -C` command
-that cannot run there; restore the files from your own copy instead.
+The following cases are deferred until after 0.2.0:
+
+- In a repository root that is not a Git checkout, the restore advice for an
+  unreadable formal asset still names a `git -C` command that cannot run
+  there; restore the files from your own copy instead.
 - After an authenticated session, the default (non-v2) `check_only` can report
   `refresh_ready_for_overview` while governance is not yet aligned; the
   `cognition-state/v2` checkpoint and Apply agree. An early Overview is

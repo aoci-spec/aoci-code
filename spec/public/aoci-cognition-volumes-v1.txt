@@ -804,7 +804,8 @@ Evidence binding), the unchanged Volume is recorded in Guards rather than
 Assets; the receipt is validated with the same reader before any formal write so
 it is always readable and replayable, and pre-fix version-4 receipts that named
 both batch identities alongside the written sibling Volume remain readable on
-upgrade for forward resume or pre-Baseline rollback. Before saving the updated
+upgrade for forward resume by resubmitting the identical batch through
+aoci_update_entry (the internal pre-Baseline rollback is not a public command). Before saving the updated
 Baseline, every Volume fingerprint recorded into Baseline is checked against
 its planned postimage or receipt Guard; any third-party mismatch fails closed,
 keeping the active receipt and original Baseline intact for recovery. Retrying
