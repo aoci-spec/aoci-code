@@ -296,6 +296,19 @@ func readEvidenceFile(repoRoot, evidenceRef string) ([]byte, error) {
 }
 
 func LoadBaseline(repoRoot string) (Baseline, bool, error) {
+	// Bootstrap reads this file only as a regular file; assessment must judge
+	// the same bytes, or it reports a symlinked Baseline current and routes to
+	// a Bootstrap that then refuses it (rv99).
+	info, err := os.Lstat(BaselinePath(repoRoot))
+	if errors.Is(err, os.ErrNotExist) {
+		return Baseline{Version: BaselineVersion, Sources: []BaselineSource{}}, false, nil
+	}
+	if err != nil {
+		return Baseline{}, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return Baseline{}, true, fmt.Errorf("database evidence baseline is not a regular file")
+	}
 	data, err := os.ReadFile(BaselinePath(repoRoot))
 	if errors.Is(err, os.ErrNotExist) {
 		return Baseline{Version: BaselineVersion, Sources: []BaselineSource{}}, false, nil
