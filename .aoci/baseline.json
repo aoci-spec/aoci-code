@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-11-29T20:54:38Z",
+  "updated_at": "2026-11-29T21:25:34Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "e98f0dac85a71de2be2669a76df8ee1f291b6fdc33d3eeec8a77bf628eda92e2",
-      "size": 243960,
-      "normalized_sha256": "e98f0dac85a71de2be2669a76df8ee1f291b6fdc33d3eeec8a77bf628eda92e2"
+      "sha256": "60b50ed45412512c1610c455673ca047f0bc11cb80968716380006a00524fcce",
+      "size": 243973,
+      "normalized_sha256": "60b50ed45412512c1610c455673ca047f0bc11cb80968716380006a00524fcce"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1153,10 +1153,10 @@
     },
     "internal/cli/database_evidence.go": {
       "role": "index",
-      "sha256": "bc0205a5a62b0e0ee7601231e05b168fd19d8d5bdaa2c60557485c6e8d299b2d",
-      "size": 10326,
-      "normalized_sha256": "bc0205a5a62b0e0ee7601231e05b168fd19d8d5bdaa2c60557485c6e8d299b2d",
-      "format_sha256": "bc0205a5a62b0e0ee7601231e05b168fd19d8d5bdaa2c60557485c6e8d299b2d",
+      "sha256": "275f0f9c273466ead7ecf6ece67382e58ff21a7389ec479289baee5c0cf9982e",
+      "size": 10535,
+      "normalized_sha256": "275f0f9c273466ead7ecf6ece67382e58ff21a7389ec479289baee5c0cf9982e",
+      "format_sha256": "275f0f9c273466ead7ecf6ece67382e58ff21a7389ec479289baee5c0cf9982e",
       "format_kind": "gofmt"
     },
     "internal/cli/database_mongodb_test.go": {
@@ -1193,10 +1193,10 @@
     },
     "internal/cli/database_test.go": {
       "role": "observe",
-      "sha256": "c7db1a2279516818e981e3a727d8d7c69f5347b4a644ce2b20b00921d332ed4f",
-      "size": 45500,
-      "normalized_sha256": "c7db1a2279516818e981e3a727d8d7c69f5347b4a644ce2b20b00921d332ed4f",
-      "format_sha256": "c7db1a2279516818e981e3a727d8d7c69f5347b4a644ce2b20b00921d332ed4f",
+      "sha256": "c46943f5565d136ef1f98a4b9d18d7e771c183b959432627c6fbed6996b77eab",
+      "size": 46784,
+      "normalized_sha256": "c46943f5565d136ef1f98a4b9d18d7e771c183b959432627c6fbed6996b77eab",
+      "format_sha256": "c46943f5565d136ef1f98a4b9d18d7e771c183b959432627c6fbed6996b77eab",
       "format_kind": "gofmt"
     },
     "internal/cli/dictionary_hint_locale_test.go": {
@@ -3832,10 +3832,10 @@
     },
     "internal/dbevidence/store.go": {
       "role": "index",
-      "sha256": "3f9a51091d46ac345dbcd4d563d63f3b571ff9fd739167ca2d52b7bf9a80b944",
-      "size": 21429,
-      "normalized_sha256": "3f9a51091d46ac345dbcd4d563d63f3b571ff9fd739167ca2d52b7bf9a80b944",
-      "format_sha256": "3f9a51091d46ac345dbcd4d563d63f3b571ff9fd739167ca2d52b7bf9a80b944",
+      "sha256": "25bfbc20a6215529d9fc49869288c4631424fb3ae50eab701a791aca616d3eed",
+      "size": 21786,
+      "normalized_sha256": "25bfbc20a6215529d9fc49869288c4631424fb3ae50eab701a791aca616d3eed",
+      "format_sha256": "25bfbc20a6215529d9fc49869288c4631424fb3ae50eab701a791aca616d3eed",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/store_test.go": {
@@ -8530,9 +8530,9 @@
     },
     "textassets/en-US/contracts/ui/messages.json": {
       "role": "observe",
-      "sha256": "920644492be58f9880c7b25414933a6653f714d7c8841a4071ede8d07c415a50",
-      "size": 158778,
-      "normalized_sha256": "920644492be58f9880c7b25414933a6653f714d7c8841a4071ede8d07c415a50"
+      "sha256": "c06f14ef3a1febd37725ab7d88456d985581f5a7e5aae413c3c8ccf3fd7d61f8",
+      "size": 159015,
+      "normalized_sha256": "c06f14ef3a1febd37725ab7d88456d985581f5a7e5aae413c3c8ccf3fd7d61f8"
     },
     "textassets/en-US/prompts/database-entry-authoring-rules.txt": {
       "role": "observe",
@@ -9138,9 +9138,9 @@
     },
     "textassets/zh-CN/contracts/ui/messages.json": {
       "role": "observe",
-      "sha256": "18b4d13d001459f6a19e4583b77ed710f0c25fcc1d938fc5cf0c991c447bc527",
-      "size": 147705,
-      "normalized_sha256": "18b4d13d001459f6a19e4583b77ed710f0c25fcc1d938fc5cf0c991c447bc527"
+      "sha256": "53fa0a7f6c2c50813bbbba32406994ded31ef850285da91e7c4c5565ad07773c",
+      "size": 147945,
+      "normalized_sha256": "53fa0a7f6c2c50813bbbba32406994ded31ef850285da91e7c4c5565ad07773c"
     },
     "textassets/zh-CN/prompts/database-entry-authoring-rules.txt": {
       "role": "observe",
