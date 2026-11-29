@@ -1,6 +1,7 @@
 package dbevidence
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,8 +25,8 @@ func TestSnapshotStoreAndExplicitBaselineAcceptance(t *testing.T) {
 	if _, baselineExists, err := LoadBaseline(root); err != nil || baselineExists {
 		t.Fatalf("snapshot silently created Baseline: exists=%t err=%v", baselineExists, err)
 	}
-	if err := AcceptSnapshot(root, loaded, "wrong"); err == nil {
-		t.Fatal("Baseline accepted without the exact snapshot binding")
+	if err := AcceptSnapshot(root, loaded, "wrong"); err == nil || !errors.Is(err, ErrSnapshotBindingMismatch) {
+		t.Fatalf("Baseline acceptance without exact snapshot binding must wrap ErrSnapshotBindingMismatch, got: %v", err)
 	}
 	if _, err := os.Stat(BaselinePath(root)); !os.IsNotExist(err) {
 		t.Fatalf("failed acceptance created a formal Baseline: %v", err)
@@ -217,8 +218,8 @@ func TestBaselineAcceptanceRejectsSnapshotThatIsNoLongerCurrent(t *testing.T) {
 	if err := WriteSnapshot(root, manifest, newSnapshot, newFiles); err != nil {
 		t.Fatal(err)
 	}
-	if err := AcceptSnapshot(root, oldSnapshot, oldSnapshot.SourceSnapshotSHA256); err == nil {
-		t.Fatal("a stale saved snapshot was accepted")
+	if err := AcceptSnapshot(root, oldSnapshot, oldSnapshot.SourceSnapshotSHA256); err == nil || !errors.Is(err, ErrSnapshotBindingMismatch) {
+		t.Fatalf("stale saved snapshot acceptance must wrap ErrSnapshotBindingMismatch, got: %v", err)
 	}
 	if _, exists, err := LoadBaseline(root); err != nil || exists {
 		t.Fatalf("stale acceptance wrote a Baseline: exists=%t err=%v", exists, err)

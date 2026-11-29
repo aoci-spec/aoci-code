@@ -15,6 +15,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/databasebootstrap"
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/testkit"
 )
 
@@ -346,6 +347,115 @@ func TestSQLiteCLIInspectSnapshotBaselineAndDrift(t *testing.T) {
 		}
 		run(ExitOK, "baseline", "accept", "--source", "local", "--snapshot-sha", fresh.SourceSnapshotSHA256)
 	}
+}
+
+func TestDatabaseBaselineAcceptMapsLockAndWriteFailuresDistinctFromBindingMismatch(t *testing.T) {
+	setup := func(t *testing.T) (string, string) {
+		t.Helper()
+		root := databaseCLIRepo(t)
+		db, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Exec(`CREATE TABLE users (id INTEGER PRIMARY KEY)`)
+		closeErr := db.Close()
+		if err != nil || closeErr != nil {
+			t.Fatalf("create sqlite db: exec=%v close=%v", err, closeErr)
+		}
+		var out, stderr bytes.Buffer
+		if code := executeCLI([]string{"--repo", root, "--json", "database", "source", "add", "--source-id", "local", "--engine", "sqlite", "--path", "app.db"}, &out, &stderr); code != ExitOK {
+			t.Fatalf("source add failed: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+		out.Reset()
+		stderr.Reset()
+		if code := executeCLI([]string{"--repo", root, "--json", "database", "snapshot", "--source", "local"}, &out, &stderr); code != ExitOK {
+			t.Fatalf("snapshot failed: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+		var snap databaseSnapshotResult
+		if err := json.Unmarshal(out.Bytes(), &snap); err != nil {
+			t.Fatalf("decode snapshot: %v\n%s", err, out.String())
+		}
+		return root, snap.SourceSnapshotSHA256
+	}
+
+	t.Run("genuine_sha_mismatch_stays_binding_mismatch", func(t *testing.T) {
+		root, _ := setup(t)
+		var out, stderr bytes.Buffer
+		code := executeCLI([]string{"--repo", root, "--json", "database", "baseline", "accept", "--source", "local", "--snapshot-sha", strings.Repeat("0", 64)}, &out, &stderr)
+		combined := out.String() + stderr.String()
+		if code != ExitInvalid || !strings.Contains(combined, "database_snapshot_binding_mismatch") ||
+			strings.Contains(combined, "database_evidence_write_failed") {
+			t.Fatalf("genuine SHA mismatch: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+	})
+
+	t.Run("held_index_lock_reports_write_failed", func(t *testing.T) {
+		root, snapSHA := setup(t)
+		lock, err := afs.AcquireIndexLock(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		released := false
+		t.Cleanup(func() {
+			if !released {
+				_ = lock.Release()
+			}
+		})
+
+		var out, stderr bytes.Buffer
+		code := executeCLI([]string{"--repo", root, "--json", "database", "baseline", "accept", "--source", "local", "--snapshot-sha", snapSHA}, &out, &stderr)
+		combined := out.String() + stderr.String()
+		if code != ExitInternal || !strings.Contains(combined, "database_evidence_write_failed") ||
+			strings.Contains(combined, "database_snapshot_binding_mismatch") {
+			t.Fatalf("lock conflict accept: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+		if _, statErr := os.Stat(dbevidence.BaselinePath(root)); !os.IsNotExist(statErr) {
+			t.Fatalf("lock-failed accept must not create Baseline: statErr=%v", statErr)
+		}
+
+		if err := lock.Release(); err != nil {
+			t.Fatal(err)
+		}
+		released = true
+
+		out.Reset()
+		stderr.Reset()
+		if code := executeCLI([]string{"--repo", root, "--json", "database", "baseline", "accept", "--source", "local", "--snapshot-sha", snapSHA}, &out, &stderr); code != ExitOK {
+			t.Fatalf("accept after releasing lock failed: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+	})
+
+	t.Run("readonly_aoci_dir_reports_write_failed", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX directory chmod 0555 does not block writes on Windows")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory mode 0555")
+		}
+		root, snapSHA := setup(t)
+		aociDir := filepath.Join(root, ".aoci")
+		if err := os.Chmod(aociDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(aociDir, 0o755) })
+
+		var out, stderr bytes.Buffer
+		code := executeCLI([]string{"--repo", root, "--json", "database", "baseline", "accept", "--source", "local", "--snapshot-sha", snapSHA}, &out, &stderr)
+		combined := out.String() + stderr.String()
+		if code != ExitInternal || !strings.Contains(combined, "database_evidence_write_failed") ||
+			strings.Contains(combined, "database_snapshot_binding_mismatch") {
+			t.Fatalf("read-only .aoci dir accept: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+
+		if err := os.Chmod(aociDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		stderr.Reset()
+		if code := executeCLI([]string{"--repo", root, "--json", "database", "baseline", "accept", "--source", "local", "--snapshot-sha", snapSHA}, &out, &stderr); code != ExitOK {
+			t.Fatalf("accept after restoring directory permissions failed: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+	})
 }
 
 func TestDatabaseCLIRejectsSnapshotAfterSourceReplacement(t *testing.T) {
