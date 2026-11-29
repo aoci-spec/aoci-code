@@ -704,7 +704,7 @@ MCP 模式下，stdout 仅用于 JSON-RPC，日志和诊断写入 stderr。运�
 4. 不得以局部搜索、旧记忆、源码补读或直接文件读取冒充完整交付；
 5. Pending Recovery 或不一致快照会失败关闭，不会混合内容。
 
-`overview_delivery.chunk_tokens` 是唯一的交付大小设置，默认值为 `7000`，有效范围为 `4000` 到 `24000`；值仍是默认时，`init --agent claude` 会写入 `12000`。`check_only=true` 是不含 Chunk 链的紧凑检查点。
+`overview_delivery.chunk_tokens` 是唯一的交付大小设置，默认值为 `7000`，有效范围为 `4000` 到 `24000`；`init --agent claude` 新建配置时会写入 `12000`。`check_only=true` 是不含 Chunk 链的紧凑检查点。
 
 AOCI 在 `aoci_overview` 上声明了单工具的结果大小上限。有些宿主会把过大的工具结果落盘、只把预览放进模型上下文 —— 那对认知交付等于静默失败 —— 这个声明让它们只为这一个工具抬高阈值。在 Claude Code 上，`24000` 因此可以放心使用，480 个对象的索引由 5 块变成 3 块。这是静态声明，不做任何宿主探测；不认识它的宿主会按 MCP 规范忽略。
 
