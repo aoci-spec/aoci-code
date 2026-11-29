@@ -2,6 +2,28 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+From the rc7 real-host rebuild (RuoYi-Vue-Plus with MySQL, Evidence accepted
+before Code), which completed without the rc6 deadlock:
+
+- With Evidence accepted and the Database Volume not yet bootstrapped,
+  `database_evidence` now reports `state=cognition_current` and
+  `baseline_current=true` instead of `evidence_required` beside
+  `accepted_sources=1`. The governance verdict and next action are unchanged.
+- A symlinked or otherwise non-regular `.aoci/database-baseline.json` is
+  invalid for assessment as it already was for Bootstrap, so governance no
+  longer routes to a Bootstrap that then refuses it.
+- `aoci database baseline accept` reports an unreadable Evidence Baseline as
+  `database_evidence_baseline_invalid` with the restore-or-remove step, and a
+  lock or write failure as `database_evidence_write_failed`; only a real
+  `--snapshot-sha` mismatch is `database_snapshot_binding_mismatch`.
+- The Guide no longer says acceptance always bootstraps the Database Volume
+  under auto: it does once Code is aligned, otherwise Bootstrap waits and
+  Maintain names the command after Code. README and the delivery doc state that
+  `init --agent claude` writes `chunk_tokens` 12000 when it creates the
+  configuration.
+
 ## v0.2.0-rc7
 
 The seventh 0.2.0 candidate fixes what a third real-host first build exposed:
