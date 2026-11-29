@@ -9,7 +9,8 @@ no body.
 
 `overview_delivery.chunk_tokens` is the only delivery-size setting. It defaults
 to 7,000 tokens and accepts 4,000 through 24,000. Missing configuration also
-uses 7,000. An invalid value fails
+uses 7,000; `init --agent claude` writes 12,000 when the value is still the
+default. An invalid value fails
 instead of being adjusted. This setting affects transport only; it does not
 change formal cognition or any governance identity.
 

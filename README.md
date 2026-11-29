@@ -729,7 +729,7 @@ When an Overview exceeds the project's chunk budget:
 4. local search, old memory, supplemental source reading, or direct file reads must not be presented as complete delivery;
 5. pending recovery or an inconsistent snapshot fails closed without mixing content.
 
-`overview_delivery.chunk_tokens` is the only delivery-size setting. Its default is `7000`, with a valid range from `4000` to `24000`. `check_only=true` is a compact checkpoint without a chunk chain.
+`overview_delivery.chunk_tokens` is the only delivery-size setting. Its default is `7000`, with a valid range from `4000` to `24000`; `init --agent claude` writes `12000` when the value is still the default. `check_only=true` is a compact checkpoint without a chunk chain.
 
 AOCI declares a per-tool result-size allowance on `aoci_overview`. A host that would otherwise persist a large tool result to disk, putting only a preview in the model's context (for index delivery, a silent failure), raises that threshold for this tool alone. On Claude Code this makes the full `24000` usable, delivering a 480-object index in three chunks instead of five. Nothing is probed: the declaration is static, and a host that does not recognize it ignores it, as the MCP specification requires.
 
