@@ -120,7 +120,8 @@ func TestDeclaredSourceWithoutVolumeRequiresEvidenceThenBootstrap(t *testing.T) 
 	}
 	facts = assess()
 	if facts.GovernanceAligned || facts.Result != ResultEvidenceRequired ||
-		facts.NextRequiredAction != machinecontract.DatabaseCognitionActionBootstrapVolume || facts.DatabaseEvidence.Accepted != 1 {
+		facts.NextRequiredAction != machinecontract.DatabaseCognitionActionBootstrapVolume || facts.DatabaseEvidence.Accepted != 1 ||
+		facts.DatabaseEvidence.State != machinecontract.DatabaseCognitionCurrent || !facts.DatabaseEvidence.BaselineCurrent {
 		t.Fatalf("accepted Evidence without a Volume did not route to bootstrap: result=%s next=%s evidence=%+v findings=%+v",
 			facts.Result, facts.NextRequiredAction, facts.DatabaseEvidence, facts.Findings)
 	}
