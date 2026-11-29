@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -318,6 +319,32 @@ func TestSQLiteCLIInspectSnapshotBaselineAndDrift(t *testing.T) {
 	var drift dbevidence.DriftReport
 	if err := json.Unmarshal([]byte(run(ExitDrift, "verify", "--source", "local")), &drift); err != nil || drift.Summary.Changed != 1 || drift.BusinessDataRead {
 		t.Fatalf("drift: %+v %v", drift, err)
+	}
+
+	// A symlinked Evidence Baseline is refused for what it is, not as a
+	// snapshot mismatch, and re-accepting cannot repair it (rv100).
+	if runtime.GOOS != "windows" {
+		var fresh databaseSnapshotResult
+		if err := json.Unmarshal([]byte(run(ExitOK, "snapshot", "--source", "local")), &fresh); err != nil {
+			t.Fatal(err)
+		}
+		baselinePath := dbevidence.BaselinePath(root)
+		if err := os.Rename(baselinePath, baselinePath+".real"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Base(baselinePath)+".real", baselinePath); err != nil {
+			t.Fatal(err)
+		}
+		var out, stderr bytes.Buffer
+		code := executeCLI([]string{"--repo", root, "--json", "database", "baseline", "accept", "--source", "local", "--snapshot-sha", fresh.SourceSnapshotSHA256}, &out, &stderr)
+		if code != ExitInvalid || !strings.Contains(out.String()+stderr.String(), "database_evidence_baseline_invalid") ||
+			strings.Contains(out.String()+stderr.String(), "database_snapshot_binding_mismatch") {
+			t.Fatalf("symlinked Baseline accept: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+		if err := os.Remove(baselinePath); err != nil {
+			t.Fatal(err)
+		}
+		run(ExitOK, "baseline", "accept", "--source", "local", "--snapshot-sha", fresh.SourceSnapshotSHA256)
 	}
 }
 

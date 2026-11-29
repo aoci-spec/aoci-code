@@ -359,6 +359,7 @@
   "database.error.configuration_write_failed": "数据库source %s无法通过团队配置写入管线保存。",
   "database.error.credential_env_missing": "当前进程无法读取数据库source %s所配置的凭据环境变量。必须由用户或管理员在Agent对话和命令参数之外配置，并让Host的继承环境可读取该变量；仅当当前Host无法刷新此环境时才重新启动Host。不要把凭据值粘贴到聊天、Shell参数、临时脚本、项目文件或MCP配置中。",
   "database.error.evidence_invalid": "数据库source %s已保存的Canonical Evidence缺失、损坏或不是规范编码。",
+  "database.error.baseline_invalid": "已接受的Evidence Baseline .aoci/database-baseline.json不是规范的普通文件，任何数据库source都无法接受。请从Git恢复它，或删除后对每个数据库source重新accept。",
   "database.error.evidence_write_failed": "数据库source %s的Canonical Evidence无法原子写入。",
   "database.error.internal": "数据库证据操作发生内部失败；凭证和端点细节已隐藏。",
   "database.error.object_not_found": "已保存Snapshot不包含数据库对象%s。",

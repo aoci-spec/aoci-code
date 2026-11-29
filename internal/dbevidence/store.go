@@ -336,6 +336,11 @@ func LoadBaseline(repoRoot string) (Baseline, bool, error) {
 	return baseline, true, nil
 }
 
+// ErrBaselineUnreadable marks an accept refused because the existing Evidence
+// Baseline cannot be read as a regular canonical file: re-accepting cannot
+// repair it, so callers must not report it as a snapshot mismatch (rv100).
+var ErrBaselineUnreadable = errors.New("database evidence baseline unreadable")
+
 func AcceptSnapshot(repoRoot string, snapshot Snapshot, expectedSnapshotSHA256 string) (returnErr error) {
 	if expectedSnapshotSHA256 == "" || expectedSnapshotSHA256 != snapshot.SourceSnapshotSHA256 {
 		return fmt.Errorf("snapshot binding mismatch: explicit --snapshot-sha must match current snapshot")
@@ -356,7 +361,7 @@ func AcceptSnapshot(repoRoot string, snapshot Snapshot, expectedSnapshotSHA256 s
 	}
 	baseline, _, err := LoadBaseline(repoRoot)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrBaselineUnreadable, err)
 	}
 	tables := make([]BaselineTable, len(snapshot.Tables))
 	for index, table := range snapshot.Tables {

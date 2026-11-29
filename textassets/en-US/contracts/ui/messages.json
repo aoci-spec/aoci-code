@@ -359,6 +359,7 @@
   "database.error.configuration_write_failed": "Database source %s could not be saved through the team configuration write path.",
   "database.error.credential_env_missing": "The configured credential environment variable for database source %s is not available to this process. A user or administrator must provision it outside the Agent conversation and command arguments and make it available in the Host's inherited environment; relaunch the Host only if the current Host cannot refresh that environment. Never paste the credential value into chat, shell arguments, temporary scripts, project files, or MCP configuration.",
   "database.error.evidence_invalid": "Saved canonical evidence for database source %s is missing, damaged, or not canonical.",
+  "database.error.baseline_invalid": "The accepted Evidence Baseline .aoci/database-baseline.json is not a regular canonical file, so no source can be accepted. Restore it from Git, or remove it and accept every database source again.",
   "database.error.evidence_write_failed": "Canonical evidence for database source %s could not be written atomically.",
   "database.error.internal": "The database evidence operation failed internally; credentials and endpoint details were suppressed.",
   "database.error.object_not_found": "The saved snapshot does not contain database object %s.",

@@ -47,6 +47,9 @@ func newDatabaseBaselineAcceptCmd() *cobra.Command {
 				return databaseSnapshotSelectionMismatch(sourceID)
 			}
 			if err := dbevidence.AcceptSnapshot(root, snapshot, snapshotSHA); err != nil {
+				if errors.Is(err, dbevidence.ErrBaselineUnreadable) {
+					return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_baseline_invalid", Msg: cliMessage("database.error.baseline_invalid")}
+				}
 				return &ExitError{Code: ExitInvalid, MachineCode: "database_snapshot_binding_mismatch", Msg: cliMessage("database.error.snapshot_binding", sourceID)}
 			}
 			bootstrapResult, deferred, err := autoBootstrapDatabaseCognition(root)
