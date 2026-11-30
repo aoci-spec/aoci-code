@@ -2,10 +2,17 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
-## Unreleased
+## v0.2.0-rc8
 
-From the rc7 real-host rebuild (RuoYi-Vue-Plus with MySQL, Evidence accepted
-before Code), which completed without the rc6 deadlock:
+The eighth 0.2.0 candidate follows a fourth real-host first build: a Claude
+Code session rebuilt RuoYi-Vue-Plus with its MySQL schema on rc7, accepting the
+database Evidence before any Code Entry, and finished without the rc6 deadlock.
+What it still found confusing is fixed here. Once Code is aligned, auto-mode
+Maintain bootstraps the Database Volume itself and hands out the first Database
+batch in the same call, so there is no manual command between the last Code
+batch and the first table. Evidence that is accepted but waiting on Bootstrap
+reads as current, and `database baseline accept` names the real cause of a
+failure instead of reporting every one as a snapshot mismatch.
 
 - With Evidence accepted and the Database Volume not yet bootstrapped,
   `database_evidence` now reports `state=cognition_current` and
@@ -37,6 +44,11 @@ before Code), which completed without the rc6 deadlock:
   issues the Database batch directly; non-auto modes name the manual command).
   README and the delivery doc state that `init --agent claude` writes
   `chunk_tokens` 12000 when it creates the configuration.
+
+Upgrading from rc7 needs no step: no format, receipt, or Baseline shape
+changed. After downgrading to rc7, auto-mode Maintain again stops at
+`bootstrap_database_cognition`; run the `database cognition bootstrap` command
+it names. The rc7 known limitations below still apply.
 
 ## v0.2.0-rc7
 
