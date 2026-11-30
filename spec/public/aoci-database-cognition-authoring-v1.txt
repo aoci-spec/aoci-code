@@ -49,20 +49,27 @@ present and valid. A marker-only Database Volume is present-empty and may
 receive new table Entries. D1 may add or update multiple table Entries in one
 existing Database Volume.
 
-When the Volume is absent, Maintain remains read-only. Without accepted Evidence
-it returns snapshot_or_repair_evidence. With accepted Evidence and outstanding
+When the Volume is absent, without accepted Evidence Maintain remains read-only
+and returns snapshot_or_repair_evidence. With accepted Evidence and outstanding
 Code authoring, it issues the Code work first. Once Code governance is ready,
 the shared next action is bootstrap_database_cognition. Bootstrap requires
 the Code Volume to match its Baseline and required Observe review to be complete.
-In auto mode, baseline accept can create the Volume when governance prerequisites
+In auto mode, baseline accept creates the Volume when governance prerequisites
 are met. Otherwise successful acceptance reports database_bootstrap_deferred
 with the shared safe_next_action, such as scan_to_establish_baseline, Code
 authoring, or formal asset restoration. When more sources owe Evidence, it also
 reports the source IDs in evidence_sources so the Host can snapshot and accept
-their Evidence. The Host runs Bootstrap when the shared verdict requests it.
-Bootstrap creates
+their Evidence. Once Code is aligned in auto mode, a Maintain call whose
+requested scope includes database runs that same Database Cognition Bootstrap
+automatically, reloads the new Volume, attaches the resulting database_bootstrap
+record, and returns the first Database authoring batch directly (if Bootstrap
+cannot complete, Maintain stays stopped with the redacted
+database_bootstrap_stopped diagnostic and keeps the manual bootstrap command in
+next_commands). In non-auto modes (review, off, or Legacy), Maintain remains
+read-only and returns bootstrap_database_cognition with its CLI command in
+next_commands. Bootstrap creates
 the Database descriptor and marker-only Volume under the Database Cognition
-Bootstrap contract. D1 does not create, delete, or
+Bootstrap contract. D1 Database Entry Apply itself does not create, delete, or
 declare a Volume; write Root or Meta; migrate a Legacy repository; infer a
 layout; or perform D2 Bootstrap.
 
@@ -147,7 +154,11 @@ require an earlier scope=database call. It returns no target-specific proposed
 tag or FRAS field. Orphan and unreliable Evidence stop for review. An absent
 Volume routes to snapshot_or_repair_evidence when Evidence is missing. With
 accepted Evidence, required Observe review and Code authoring stay ahead of
-bootstrap_database_cognition. A current state needs no action.
+bootstrap_database_cognition; once Code is aligned, auto-mode Maintain whose
+scope includes database runs Database Cognition Bootstrap and returns the
+Database authoring batch directly, while non-auto modes still return
+bootstrap_database_cognition with its CLI command. A current state needs no
+action.
 
 The Evidence Bundle version remains database-evidence-bundle/v1 and includes
 business_data_read=false and semantic_candidate_included=false. Its next_action

@@ -18,11 +18,20 @@ before Code), which completed without the rc6 deadlock:
   `database_evidence_baseline_invalid` with the restore-or-remove step, and a
   lock or write failure as `database_evidence_write_failed`; only a real
   `--snapshot-sha` mismatch is `database_snapshot_binding_mismatch`.
+- Under `automation.mode=auto`, when accepted Database Evidence is waiting on
+  Bootstrap after Code aligns, `aoci_maintain` (whose requested scope includes
+  `database`) now runs the shared Database Cognition Bootstrap automatically,
+  reloads the new Database Volume, attaches `database_bootstrap`, and returns
+  the first Database authoring batch directly. If Bootstrap cannot complete,
+  Maintain stops with the redacted `database_bootstrap_stopped` diagnostic and
+  keeps the manual `database cognition bootstrap` command in `next_commands`.
+  Non-auto modes (`review`, `off`, Legacy) remain read-only.
 - The Guide no longer says acceptance always bootstraps the Database Volume
-  under auto: it does once Code is aligned, otherwise Bootstrap waits and
-  Maintain names the command after Code. README and the delivery doc state that
-  `init --agent claude` writes `chunk_tokens` 12000 when it creates the
-  configuration.
+  under auto: it does once Code is aligned, otherwise Bootstrap waits until
+  Code finishes aligning (auto-mode `aoci_maintain` then runs Bootstrap and
+  issues the Database batch directly; non-auto modes name the manual command).
+  README and the delivery doc state that `init --agent claude` writes
+  `chunk_tokens` 12000 when it creates the configuration.
 
 ## v0.2.0-rc7
 

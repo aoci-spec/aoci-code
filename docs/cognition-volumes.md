@@ -516,7 +516,7 @@ changed.
 - general rollback after migrated Volumes have received a cognition write;
 - Root or Meta updates after Bootstrap, Volume deletion, or identity changes;
 - a parallel multi-Volume transaction or separate recovery system;
-- Database Volume declaration or creation by Maintain or Entry Apply;
+- Database Volume declaration or creation by Entry Apply, or by Maintain outside the auto-mode Database Cognition Bootstrap;
 - automatic database FRAS generation.
 
 PostgreSQL/MySQL/openGauss connections, read-only SQLite files, Canonical
