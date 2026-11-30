@@ -311,6 +311,48 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 		if result.DatabasePlan != nil {
 			databaseCount = result.DatabasePlan.TargetCount
 		}
+		if result.CodePlan == nil && databaseCount > 1 {
+			budget := maintainTransportBudget(loaded.cfg)
+			lockRelease := result.releasePlanLock
+			lo, hi := 1, databaseCount-1
+			var bestResult volumeMaintainResult
+			var bestData []byte
+			foundBest := false
+			for lo <= hi {
+				mid := lo + (hi-lo)/2
+				candidateResult := base
+				buildVolumeDatabaseCandidates(root, loaded, &candidateResult, mid)
+				if failure := finishVolumeMaintainResult(root, loaded, &candidateResult, requested, codeWork, observeRides, includeInstructions, refreshSession); failure != nil {
+					return failure
+				}
+				candidateResult.Metrics.DeterministicMs = elapsedMilliseconds(start)
+				candidateResult.Metrics.SemanticFiles = len(candidateResult.Candidates)
+				candidateData, candidateFits, candidateErr := maintainPayload(candidateResult, loaded.cfg)
+				if candidateErr != nil {
+					return failResult(&Fail{Code: errInternal, Msg: "volumes_maintain_result_invalid"})
+				}
+				if candidateFits && len(candidateData)+1 <= budget {
+					bestResult = candidateResult
+					bestData = candidateData
+					foundBest = true
+					lo = mid + 1
+				} else {
+					if mid == 1 && candidateFits && !foundBest {
+						bestResult = candidateResult
+						bestData = candidateData
+						foundBest = true
+					}
+					hi = mid - 1
+				}
+			}
+			if !foundBest {
+				return failResult(&Fail{Code: errInternal, Msg: "volumes_maintain_result_invalid"})
+			}
+			bestResult.releasePlanLock = lockRelease
+			result = bestResult
+			data = bestData
+			break
+		}
 		if databaseCount > 0 {
 			databaseLimit = databaseCount / 2
 		} else if narrowSiblingLimit > 0 {
@@ -340,7 +382,10 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 	}
 	response := maintainResponse(data, result, refreshSession)
 	if refreshSession != nil && !response.IsError {
-		refreshSession.noteSemanticThreshold(len(result.Candidates), loaded.cfg.CognitionRefreshThreshold)
+		refreshSession.noteSemanticThreshold(
+			semanticFactsFromVolumeGovernance(loaded, facts).Count,
+			loaded.cfg.CognitionRefreshThreshold,
+		)
 	}
 	ledgerResult := ledger.ResultOK
 	if result.Status == autoStatusStopped || response.IsError {
@@ -419,7 +464,7 @@ func finishVolumeMaintainResult(root string, loaded *cognitionRepoCtx, result *v
 		result.Batch.NextAction = result.NextAction
 	case facts.Result == volumegovernance.ResultEvidenceRequired:
 		result.Status, result.Aligned = autoStatusStopped, false
-		result.NextCommands = evidenceNextCommands(root)
+		result.NextCommands = evidenceNextCommands(root, facts)
 	case observeRides && len(result.Candidates) > 0:
 		// Observe evidence waits beside authoring work and the posture lets the
 		// model confirm it: the listing rides with the batch and the batch
@@ -736,6 +781,9 @@ func buildVolumeDatabaseCandidates(root string, loaded *cognitionRepoCtx, result
 		return
 	}
 	result.DatabasePlan = &plan
+	if result.Batch.TransportBudgetBytes == 0 {
+		result.Batch.TransportBudgetBytes = maintainTransportBudget(loaded.cfg)
+	}
 	for _, candidate := range plan.Candidates {
 		change := cognition.ImpactChangeUpdate
 		if candidate.CognitionState == machinecontract.DatabaseCognitionMissing {
@@ -928,50 +976,7 @@ func blockingFinding(facts *volumegovernance.Facts, orphans []string) (string, s
 	if len(orphans) > 0 {
 		return "orphan", machinecontract.MaintainActionExplicitOrphanRemove
 	}
-	// Observe review is the blocker only when the facts chose it: finalize
-	// names it solely when no harder blocking finding exists, so a pending
-	// review beside a budget or scope stop never offers the acknowledge
-	// shortcut (#162).
-	if facts != nil && facts.NextRequiredAction == machinecontract.ActionReviewObservedEvidence {
-		return "observed_pending", machinecontract.ActionReviewObservedEvidence
-	}
-	codes := map[string]bool{}
-	if facts != nil {
-		for _, finding := range facts.Findings {
-			codes[finding.Code] = true
-		}
-	}
-	for _, step := range []struct{ code, action string }{
-		{"recovery_pending", machinecontract.MaintainActionClosePendingRecovery},
-		{"baseline_missing", machinecontract.MaintainActionScanToEstablishBaseline},
-	} {
-		if codes[step.code] {
-			return step.code, step.action
-		}
-	}
-	// A Volume a merge left unlike its Baseline record: authoring findings
-	// usually precede it in the list, and none of them is the blocker. It
-	// comes before a Scope Change and the budget: activation refuses over the
-	// drifted bytes, and a budget read from a mixed index says nothing.
-	if facts != nil && len(facts.RestoreSet()) > 0 {
-		for _, finding := range facts.Findings {
-			if strings.HasSuffix(finding.Code, "_volume_unbaselined") && finding.Cause == volumegovernance.CauseVolumeChangedAfterBaseline {
-				return finding.Code, machinecontract.MaintainActionRestoreFormalAssets
-			}
-		}
-	}
-	for _, step := range []struct{ code, action string }{
-		{"scope_change_required", machinecontract.MaintainActionActivateScopeChange},
-		{"cognition_budget_exceeded", machinecontract.MaintainActionResolveCognitionBudget},
-	} {
-		if codes[step.code] {
-			return step.code, step.action
-		}
-	}
-	if facts != nil && len(facts.Findings) > 0 {
-		return facts.Findings[0].Code, machinecontract.MaintainActionResolveBlocker
-	}
-	return "", machinecontract.MaintainActionResolveBlocker
+	return facts.BlockingRemediation()
 }
 
 // maintainBlocker names, for the Ledger, what stopped a Maintain: the

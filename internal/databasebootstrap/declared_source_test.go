@@ -7,6 +7,7 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
 
 // SQLite can feed a Database Volume only after its Evidence has been accepted.
@@ -24,6 +25,9 @@ func TestBootstrapRequiresSQLiteEvidence(t *testing.T) {
 	preview, err := Prepare(root, time.Unix(1_700_000_000, 0))
 	if !errors.Is(err, ErrNotReady) || preview != nil {
 		t.Fatalf("Bootstrap ignored missing SQLite Evidence: %#v %v", preview, err)
+	}
+	if next := Diagnose(err).SafeNextAction; next != machinecontract.DatabaseCognitionActionSnapshotOrRepair {
+		t.Fatalf("without Evidence Bootstrap must route to snapshot, got %s", next)
 	}
 }
 
@@ -65,5 +69,8 @@ func TestBootstrapIsNotRequiredWithoutAnEnabledCollectableSource(t *testing.T) {
 	preview, err := Prepare(root, time.Unix(1_700_000_000, 0))
 	if preview != nil || err == nil || err.Error() != "database_bootstrap_not_required" {
 		t.Fatalf("Bootstrap asked for work with no enabled collectable source: %#v %v", preview, err)
+	}
+	if next := Diagnose(err).SafeNextAction; next != machinecontract.DatabaseCognitionActionNoActionRequired {
+		t.Fatalf("disabled sources must not require Bootstrap, got %s", next)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
+	"github.com/aoci-spec/aoci-code/internal/dbcognition"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/managedstate"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
@@ -95,34 +96,48 @@ func semanticFactsFromVolumeGovernance(
 		BudgetStatus:           facts.Budget.Status,
 		BudgetViolationCount:   len(facts.Budget.Violations),
 	}
-	paths := make(map[string]bool)
-	for _, group := range [][]string{facts.CodeDrift.Missing, facts.CodeDrift.Stale} {
-		for _, path := range group {
-			paths[path] = true
-		}
-	}
-	for _, item := range facts.DatabaseCognition.Items {
-		switch item.State {
-		case machinecontract.DatabaseCognitionMissing:
-			result.ActionableMissing++
-			paths[item.ObjectRef] = true
-		case machinecontract.DatabaseCognitionStale:
-			result.SemanticStale++
-			paths[item.ObjectRef] = true
-		case machinecontract.DatabaseCognitionUnbaselined:
-			result.Unbaselined++
-			paths[item.ObjectRef] = true
-		}
-	}
-	ordered := make([]string, 0, len(paths))
-	for path := range paths {
-		ordered = append(ordered, path)
-	}
-	sort.Strings(ordered)
+	dbMissing, dbStale, dbUnbaselined, ordered := countVolumeSemanticObjects(facts.CodeDrift, facts.DatabaseCognition)
+	result.ActionableMissing += dbMissing
+	result.SemanticStale += dbStale
+	result.Unbaselined += dbUnbaselined
 	pathDigest := sha256.Sum256([]byte(strings.Join(ordered, "\x00")))
 	result.Count = len(ordered)
 	result.PathSetSHA256 = hex.EncodeToString(pathDigest[:])
 	return result
+}
+
+// countVolumeSemanticObjects is the single Volumes semantic-change counting
+// authority shared by check_only, Maintain threshold recording, and Apply
+// refresh status evaluation. Orphans are deliberately excluded per spec.
+func countVolumeSemanticObjects(
+	codeDrift volumegovernance.Drift,
+	dbAssessment dbcognition.Assessment,
+) (dbMissing, dbStale, dbUnbaselined int, ordered []string) {
+	paths := make(map[string]bool)
+	for _, group := range [][]string{codeDrift.Missing, codeDrift.Stale} {
+		for _, path := range group {
+			paths[path] = true
+		}
+	}
+	for _, item := range dbAssessment.Items {
+		switch item.State {
+		case machinecontract.DatabaseCognitionMissing:
+			dbMissing++
+			paths[item.ObjectRef] = true
+		case machinecontract.DatabaseCognitionStale:
+			dbStale++
+			paths[item.ObjectRef] = true
+		case machinecontract.DatabaseCognitionUnbaselined:
+			dbUnbaselined++
+			paths[item.ObjectRef] = true
+		}
+	}
+	ordered = make([]string, 0, len(paths))
+	for path := range paths {
+		ordered = append(ordered, path)
+	}
+	sort.Strings(ordered)
+	return dbMissing, dbStale, dbUnbaselined, ordered
 }
 
 func confirmVolumeGovernanceSnapshot(

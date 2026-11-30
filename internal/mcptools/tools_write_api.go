@@ -4,6 +4,7 @@ package mcptools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -49,132 +50,140 @@ type updateRemovalIn struct {
 }
 
 var requiredEntryWriteMessages = map[string][]any{
-	"entry.write.localized_detail_unavailable":           nil,
-	"entry.write.localized_detail_with_facts":            {"facts"},
-	"entry.write.context_empty":                          nil,
-	"entry.write.hint.reload":                            nil,
-	"entry.write.validation_failed":                      {"detail"},
-	"entry.write.hint.validation":                        nil,
-	"entry.write.dictionary_failed":                      {"detail"},
-	"entry.write.hint.dictionary":                        nil,
-	"entry.write.budget_failed":                          {"code", "projection"},
-	"entry.write.hint.budget_reauthor":                   nil,
-	"entry.write.warning.normalized_filename":            nil,
-	"entry.write.warning.escale_mismatch":                {5, "T", "L"},
-	"entry.write.action.replace":                         nil,
-	"entry.write.action.insert":                          nil,
-	"entry.write.action.remove":                          nil,
-	"entry.write.hint.refresh_entry":                     nil,
-	"entry.write.hint.lock_failed":                       nil,
-	"entry.write.hint.disk_permissions":                  nil,
-	"entry.write.preview_heading":                        {"replace", "path"},
-	"entry.write.applied_heading":                        {"replace", "path"},
-	"entry.write.warning":                                {"detail"},
-	"entry.write.diff_new":                               nil,
-	"entry.write.mcp.mixed_fields":                       nil,
-	"entry.write.mcp.incomplete_input":                   nil,
-	"entry.write.hint.contract_assets":                   nil,
-	"entry.write.mcp.source_binding_required":            {"path"},
-	"entry.write.mcp.hint.source_binding":                nil,
-	"entry.write.diff.insert_note":                       nil,
-	"entry.volume.impact_failed":                         {"detail"},
-	"entry.volume.hint.regenerate_candidate":             nil,
-	"entry.volume.cross_write_not_supported":             nil,
-	"entry.volume.target_not_supported":                  {"volume"},
-	"entry.volume.cross_guard_required":                  {"volume"},
-	"entry.volume.hint.cross_guard_required":             nil,
-	"entry.volume.source_conflict":                       {"object"},
-	"entry.volume.target_conflict":                       {"volume"},
-	"entry.volume.guard_unavailable":                     {"volume"},
-	"entry.volume.guard_stale":                           {"volume"},
-	"entry.volume.guard_changed_after_write":             {"volume"},
-	"entry.volume.projected_invalid":                     {"detail"},
-	"entry.volume.recovery_required":                     nil,
-	"entry.volume.baseline_advanced":                     {1, "volumes"},
-	"entry.batch.empty":                                  nil,
-	"entry.batch.path_invalid":                           {1, "path", "detail"},
-	"entry.batch.hint.paths_relative":                    nil,
-	"entry.batch.duplicate_path":                         {"path"},
-	"entry.batch.hint.unique_paths":                      nil,
-	"entry.batch.source_cas_conflict":                    {"path"},
-	"entry.batch.hint.refresh_binding":                   nil,
-	"entry.batch.lock_timeout":                           {"detail"},
-	"entry.batch.hint.lock_timeout":                      nil,
-	"entry.batch.lock_failed":                            {"detail"},
-	"entry.batch.lock_release_warning":                   {"detail"},
-	"entry.batch.hint.replan":                            nil,
-	"entry.batch.baseline_read_failed":                   {"detail"},
-	"entry.batch.hint.baseline_read":                     nil,
-	"entry.batch.prewrite_source_conflict":               {"path"},
-	"entry.batch.recovery_save_failed":                   {"detail"},
-	"entry.batch.index_write_failed":                     {"detail"},
-	"entry.batch.postimage_unconfirmed":                  nil,
-	"entry.batch.baseline_save_failed":                   {"detail"},
-	"entry.batch.source_drift":                           {"paths"},
-	"entry.batch.recovery_cleanup_completed_failed":      {"detail"},
-	"entry.batch.reconcile_lock_failed":                  {"detail"},
-	"entry.batch.reconcile_baseline_read_failed":         {"detail"},
-	"entry.batch.reconcile_postimage_changed":            nil,
-	"entry.batch.generation_plan_stale":                  nil,
-	"entry.batch.hint.generation_plan_stale":             nil,
-	"entry.batch.preview_item":                           nil,
-	"entry.batch.preview_complete":                       nil,
-	"entry.batch.recovery_cleanup_failed":                {"detail"},
-	"entry.batch.duplicate_heading":                      nil,
-	"entry.repair.cause.too_many_items":                  {"A", 7, 6},
-	"entry.repair.cause.too_long":                        {"A", 401, 400},
-	"entry.repair.cause.empty":                           {"A"},
-	"entry.repair.cause.structure":                       nil,
-	"entry.repair.cause.tag":                             nil,
-	"entry.repair.cause.tag_compact":                     {"C.G.7.T"},
-	"entry.repair.cause.relation_canonical":              {"main.go"},
-	"entry.repair.cause.field_budget":                    {"S", 82, 80},
-	"entry.repair.action.field_budget":                   {"S", 80},
-	"entry.repair.cause.identity":                        nil,
-	"entry.repair.cause.volume":                          nil,
-	"entry.repair.cause.tag_dictionary":                  nil,
-	"entry.repair.cause.duplicate":                       nil,
-	"entry.repair.cause.code_path":                       nil,
-	"entry.repair.cause.directory_unspellable":           {"directory"},
-	"entry.repair.cause.root_unspellable":                {"directory"},
-	"entry.repair.cause.code_candidate_id":               nil,
-	"entry.repair.cause.code_source_sha256":              nil,
-	"entry.repair.cause.code_batch_id":                   nil,
-	"entry.repair.action.f_runes":                        {160},
-	"entry.repair.action.r_items":                        {8},
-	"entry.repair.action.r_runes":                        {360},
-	"entry.repair.action.a_items":                        {6},
-	"entry.repair.action.a_runes":                        {400},
-	"entry.repair.action.s_runes":                        {200},
-	"entry.repair.action.structure":                      {"FRAS"},
-	"entry.repair.action.tag":                            nil,
-	"entry.repair.action.r_relation":                     nil,
-	"entry.repair.action.identity":                       nil,
-	"entry.repair.action.volume":                         nil,
-	"entry.repair.action.duplicate":                      nil,
-	"entry.repair.action.code_path":                      nil,
-	"entry.repair.cause.code_object_ref":                 nil,
-	"entry.repair.action.code_object_ref":                nil,
-	"entry.repair.action.directory_unspellable":          nil,
-	"entry.repair.action.root_unspellable":               nil,
-	"entry.repair.action.code_candidate_id":              nil,
-	"entry.repair.action.database_candidate_id":          nil,
-	"entry.repair.action.database_batch_id":              nil,
-	"entry.repair.cause.database_candidate_id":           nil,
-	"entry.repair.cause.database_batch_id":               nil,
-	"entry.repair.action.code_source_sha256":             nil,
-	"entry.repair.action.code_batch_id":                  nil,
-	"entry.repair.action.candidate":                      {"FRAS"},
-	"entry.repair.action.candidate_whole":                nil,
-	"entry.repair.action.object_missing":                 nil,
-	"entry.repair.action.object_present":                 nil,
-	"entry.transaction.read_failed":                      {"detail"},
-	"entry.transaction.pending_header":                   nil,
-	"entry.transaction.hint.recover_header":              nil,
-	"entries.recovery_receipt.postimage_mismatch":        nil,
-	"entries.recovery_receipt.invalid":                   {"detail"},
-	"entries.governance_receipt.persist_failed":          {"detail"},
-	"entries.recovery_receipt.governance_persist_failed": {"detail"},
+	"entry.write.localized_detail_unavailable":              nil,
+	"entry.write.localized_detail_with_facts":               {"facts"},
+	"entry.write.context_empty":                             nil,
+	"entry.write.hint.reload":                               nil,
+	"entry.write.validation_failed":                         {"detail"},
+	"entry.write.hint.validation":                           nil,
+	"entry.write.dictionary_failed":                         {"detail"},
+	"entry.write.hint.dictionary":                           nil,
+	"entry.write.budget_failed":                             {"code", "projection"},
+	"entry.write.hint.budget_reauthor":                      nil,
+	"entry.write.warning.normalized_filename":               nil,
+	"entry.write.warning.escale_mismatch":                   {5, "T", "L"},
+	"entry.write.action.replace":                            nil,
+	"entry.write.action.insert":                             nil,
+	"entry.write.action.remove":                             nil,
+	"entry.write.hint.refresh_entry":                        nil,
+	"entry.write.hint.lock_failed":                          nil,
+	"entry.write.hint.disk_permissions":                     nil,
+	"entry.write.preview_heading":                           {"replace", "path"},
+	"entry.write.applied_heading":                           {"replace", "path"},
+	"entry.write.warning":                                   {"detail"},
+	"entry.write.diff_new":                                  nil,
+	"entry.write.mcp.mixed_fields":                          nil,
+	"entry.write.mcp.incomplete_input":                      nil,
+	"entry.write.hint.contract_assets":                      nil,
+	"entry.write.mcp.source_binding_required":               {"path"},
+	"entry.write.mcp.hint.source_binding":                   nil,
+	"entry.write.diff.insert_note":                          nil,
+	"entry.volume.impact_failed":                            {"detail"},
+	"entry.volume.hint.regenerate_candidate":                nil,
+	"entry.volume.cross_write_not_supported":                nil,
+	"entry.volume.target_not_supported":                     {"volume"},
+	"entry.volume.cross_guard_required":                     {"volume"},
+	"entry.volume.hint.cross_guard_required":                nil,
+	"entry.volume.source_conflict":                          {"object"},
+	"entry.volume.target_conflict":                          {"volume"},
+	"entry.volume.guard_unavailable":                        {"volume"},
+	"entry.volume.guard_stale":                              {"volume"},
+	"entry.volume.guard_changed_after_write":                {"volume"},
+	"entry.volume.projected_invalid":                        {"detail"},
+	"entry.volume.recovery_required":                        nil,
+	"entry.volume.baseline_advanced":                        {1, "volumes"},
+	"entry.batch.empty":                                     nil,
+	"entry.batch.path_invalid":                              {1, "path", "detail"},
+	"entry.batch.hint.paths_relative":                       nil,
+	"entry.batch.duplicate_path":                            {"path"},
+	"entry.batch.hint.unique_paths":                         nil,
+	"entry.batch.source_cas_conflict":                       {"path"},
+	"entry.batch.hint.refresh_binding":                      nil,
+	"entry.batch.lock_timeout":                              {"detail"},
+	"entry.batch.hint.lock_timeout":                         nil,
+	"entry.batch.lock_failed":                               {"detail"},
+	"entry.batch.lock_release_warning":                      {"detail"},
+	"entry.batch.hint.replan":                               nil,
+	"entry.batch.baseline_read_failed":                      {"detail"},
+	"entry.batch.hint.baseline_read":                        nil,
+	"entry.batch.prewrite_source_conflict":                  {"path"},
+	"entry.batch.recovery_save_failed":                      {"detail"},
+	"entry.batch.index_write_failed":                        {"detail"},
+	"entry.batch.postimage_unconfirmed":                     nil,
+	"entry.batch.baseline_save_failed":                      {"detail"},
+	"entry.batch.source_drift":                              {"paths"},
+	"entry.batch.recovery_cleanup_completed_failed":         {"detail"},
+	"entry.batch.reconcile_lock_failed":                     {"detail"},
+	"entry.batch.reconcile_baseline_read_failed":            {"detail"},
+	"entry.batch.reconcile_postimage_changed":               nil,
+	"entry.batch.generation_plan_stale":                     nil,
+	"entry.batch.hint.generation_plan_stale":                nil,
+	"entry.batch.preview_item":                              nil,
+	"entry.batch.preview_complete":                          nil,
+	"entry.batch.recovery_cleanup_failed":                   {"detail"},
+	"entry.batch.duplicate_heading":                         nil,
+	"entry.repair.cause.too_many_items":                     {"A", 7, 6},
+	"entry.repair.cause.too_long":                           {"A", 401, 400},
+	"entry.repair.cause.empty":                              {"A"},
+	"entry.repair.cause.structure":                          nil,
+	"entry.repair.cause.tag":                                nil,
+	"entry.repair.cause.tag_compact":                        {"C.G.7.T"},
+	"entry.repair.cause.relation_canonical":                 {"main.go"},
+	"entry.repair.cause.field_budget":                       {"S", 82, 80},
+	"entry.repair.action.field_budget":                      {"S", 80},
+	"entry.repair.cause.identity":                           nil,
+	"entry.repair.cause.volume":                             nil,
+	"entry.repair.cause.tag_dictionary":                     nil,
+	"entry.repair.cause.duplicate":                          nil,
+	"entry.repair.cause.code_path":                          nil,
+	"entry.repair.cause.directory_unspellable":              {"directory"},
+	"entry.repair.cause.root_unspellable":                   {"directory"},
+	"entry.repair.cause.code_candidate_id":                  nil,
+	"entry.repair.cause.code_source_sha256":                 nil,
+	"entry.repair.cause.code_batch_id":                      nil,
+	"entry.repair.cause.code_batch_incomplete":              {50, 49, 1, "pkg/a.go"},
+	"entry.repair.cause.code_batch_incomplete_many":         {50, 35, 15, 10, "pkg/a.go", 5},
+	"entry.repair.cause.database_batch_incomplete":          {3, 2, 1, "database://primary/public/users"},
+	"entry.repair.cause.database_batch_incomplete_many":     {15, 3, 12, 10, "database://primary/public/t1", 2},
+	"entry.repair.cause.optimization_batch_incomplete":      {3, 2, 1, "pkg/a.go"},
+	"entry.repair.cause.optimization_batch_incomplete_many": {15, 3, 12, 10, "pkg/a.go", 2},
+	"entry.repair.action.f_runes":                           {160},
+	"entry.repair.action.r_items":                           {8},
+	"entry.repair.action.r_runes":                           {360},
+	"entry.repair.action.a_items":                           {6},
+	"entry.repair.action.a_runes":                           {400},
+	"entry.repair.action.s_runes":                           {200},
+	"entry.repair.action.structure":                         {"FRAS"},
+	"entry.repair.action.tag":                               nil,
+	"entry.repair.action.r_relation":                        nil,
+	"entry.repair.action.identity":                          nil,
+	"entry.repair.action.volume":                            nil,
+	"entry.repair.action.duplicate":                         nil,
+	"entry.repair.action.code_path":                         nil,
+	"entry.repair.cause.code_object_ref":                    nil,
+	"entry.repair.action.code_object_ref":                   nil,
+	"entry.repair.action.directory_unspellable":             nil,
+	"entry.repair.action.root_unspellable":                  nil,
+	"entry.repair.action.code_candidate_id":                 nil,
+	"entry.repair.action.database_candidate_id":             nil,
+	"entry.repair.action.database_batch_id":                 nil,
+	"entry.repair.cause.database_candidate_id":              nil,
+	"entry.repair.cause.database_batch_id":                  nil,
+	"entry.repair.action.code_source_sha256":                nil,
+	"entry.repair.action.code_batch_id":                     nil,
+	"entry.repair.action.code_batch_incomplete":             nil,
+	"entry.repair.next_action.batch_incomplete":             nil,
+	"entry.repair.action.candidate":                         {"FRAS"},
+	"entry.repair.action.candidate_whole":                   nil,
+	"entry.repair.action.object_missing":                    nil,
+	"entry.repair.action.object_present":                    nil,
+	"entry.transaction.read_failed":                         {"detail"},
+	"entry.transaction.pending_header":                      nil,
+	"entry.transaction.hint.recover_header":                 nil,
+	"entries.recovery_receipt.postimage_mismatch":           nil,
+	"entries.recovery_receipt.invalid":                      {"detail"},
+	"entries.governance_receipt.persist_failed":             {"detail"},
+	"entries.recovery_receipt.governance_persist_failed":    {"detail"},
 }
 
 var requiredReportMessages = map[string][]any{
@@ -430,29 +439,17 @@ func registerWriteTools(
 					}
 					return handleRootOverviewUpdate(root, mcpServiceVersion, *in.RootOverview, refreshSession)
 				}
-				if len(in.Entries) > 0 || len(in.Removals) > 0 {
+				if len(in.Entries) > 0 || len(in.Removals) > 0 ||
+					((strings.TrimSpace(in.CodeBatchID) != "" || strings.TrimSpace(in.BatchID) != "") && in.Path == "" && in.ObjectRef == "" && in.NewEntry == "") {
 					if in.Path != "" || in.ObjectRef != "" || in.NewEntry != "" || in.SourceSHA256 != "" || in.CandidateID != "" {
 						return failResult(&Fail{Code: errBadArgs, Msg: writeMessage("entry.write.mcp.mixed_fields")})
 					}
 					items := withVolumeBatchIDs(withRemovals(in.Entries, in.Removals), in.CodeBatchID, in.BatchID)
-					if completed, misnamed, bindingFail := fillIssuedBindings(root, items); bindingFail != nil || len(misnamed) > 0 || bindingsIncomplete(completed) {
-						// A batch that still lacks a binding is refused with zero
-						// writes, so the Observe review beside it is not recorded
-						// either: the batch renders its own refusal below.
-						return handleMCPUpdateBatchReviewed(root, mcpServiceVersion, items, nil, refreshSession)
-					}
-					var review *batchObserveReview
-					if in.ObserveReview != nil {
-						var early *mcp.CallToolResult
-						if review, early = confirmObserveReviewForBatch(root, mcpServiceVersion, in.ObserveReview); early != nil {
-							return early
-						}
-					}
 					return handleMCPUpdateBatchReviewed(
 						root,
 						mcpServiceVersion,
 						items,
-						review,
+						&in,
 						refreshSession,
 					)
 				}
@@ -501,7 +498,11 @@ func handleMCPUpdateSingle(
 	in updateEntryIn,
 	refreshSessions ...*cognitionRefreshSession,
 ) *mcp.CallToolResult {
-	return handleMCPUpdateBatch(root, mcpServiceVersion, []updateEntryItemIn{{
+	var refreshSession *cognitionRefreshSession
+	if len(refreshSessions) > 0 {
+		refreshSession = refreshSessions[0]
+	}
+	return handleMCPUpdateBatchReviewed(root, mcpServiceVersion, []updateEntryItemIn{{
 		Path:         in.Path,
 		ObjectRef:    in.ObjectRef,
 		NewEntry:     in.NewEntry,
@@ -511,7 +512,7 @@ func handleMCPUpdateSingle(
 		// The single-Entry compatibility mode keeps its contract: its
 		// bindings are whatever was sent, never completed.
 		noCompletion: true,
-	}}, refreshSessions...)
+	}}, &in, refreshSession)
 }
 
 // cognitionOptimizationTransactionComplete recognizes only an archived v4
@@ -546,29 +547,6 @@ func cognitionOptimizationTransactionComplete(
 		return false, fmt.Errorf("cognition_optimization_transaction_postimage_invalid")
 	}
 	return true, nil
-}
-
-// bindingsIncomplete reports an item the batch refuses for its bindings alone:
-// after completion a Code item without a source digest, a Database item
-// without a candidate id or digest, or a Database batch item that carries a
-// digest. The input schema refused these before the bindings became
-// optional, ahead of everything else.
-func bindingsIncomplete(items []updateEntryItemIn) bool {
-	for _, item := range items {
-		if item.Remove {
-			continue
-		}
-		source, candidate := strings.TrimSpace(item.SourceSHA256), strings.TrimSpace(item.CandidateID)
-		if (item.ObjectRef == "" && source == "") || (item.ObjectRef != "" && source == "" && candidate == "") {
-			return true
-		}
-		// A Database batch item never carries a source digest, an empty one
-		// included: the same conflict the batch answers, known before it.
-		if item.ObjectRef != "" && candidate != "" && strings.TrimSpace(item.BatchID) != "" && (source != "" || item.sourceGiven) {
-			return true
-		}
-	}
-	return false
 }
 
 // fillIssuedBindings completes a batch item that names only its object and
@@ -691,14 +669,13 @@ func handleMCPUpdateBatch(
 	return handleMCPUpdateBatchReviewed(root, mcpServiceVersion, input, nil, refreshSession)
 }
 
-// handleMCPUpdateBatchReviewed is the batch with the Observe review it
-// confirmed on the way in, reported beside every outcome the batch can have,
-// so a model that sees a refusal still knows the review is recorded.
+// handleMCPUpdateBatchReviewed validates the optional Observe review without
+// writing it, and confirms it only after a successful Entries transaction.
 func handleMCPUpdateBatchReviewed(
 	root,
 	mcpServiceVersion string,
 	input []updateEntryItemIn,
-	review *batchObserveReview,
+	request *updateEntryIn,
 	refreshSession *cognitionRefreshSession,
 ) *mcp.CallToolResult {
 	if err := validateMCPContracts(
@@ -715,6 +692,15 @@ func handleMCPUpdateBatchReviewed(
 	}
 	start := time.Now()
 	items := make([]AtomicUpdateItem, 0, len(input))
+	var observeRequest *observeReviewRequest
+	var explicitBatches explicitVolumeBatchIDs
+	if request != nil {
+		observeRequest = request.ObserveReview
+		explicitBatches = explicitVolumeBatchIDs{
+			Code:     strings.ToLower(strings.TrimSpace(request.CodeBatchID)),
+			Database: strings.ToLower(strings.TrimSpace(request.BatchID)),
+		}
+	}
 	input, misnamed, bindingFail := fillIssuedBindings(root, input)
 	for _, item := range input {
 		if bindingFail != nil {
@@ -759,7 +745,17 @@ func handleMCPUpdateBatchReviewed(
 		var optimizationErr error
 		optimizationContext, optimizationErr = prepareCognitionOptimizationUpdate(root, input)
 		if optimizationErr != nil {
-			fail = &Fail{Code: errCandidateInvalid, Msg: optimizationErr.Error()}
+			var submissionErr *codebatch.SubmissionError
+			if errors.As(optimizationErr, &submissionErr) {
+				findings := codeSubmissionRepairFindings(root, submissionErr)
+				fail = &Fail{Code: errCandidateInvalid, Msg: submissionErr.Error(),
+					Findings: findings, Repairable: len(findings) > 0}
+			} else if optimizationErr.Error() == "code_candidate_plan_stale" {
+				fail = &Fail{Code: errWriteConflict, Msg: localeSafeWriteDetail(optimizationErr.Error()),
+					Hint: writeMessage("entry.batch.hint.replan")}
+			} else {
+				fail = &Fail{Code: errCandidateInvalid, Msg: optimizationErr.Error()}
+			}
 		}
 	}
 	if fail == nil && optimizationContext != nil && !optimizationContext.AlreadyAdvanced && optimizationContext.Replaced > 0 {
@@ -769,6 +765,13 @@ func handleMCPUpdateBatchReviewed(
 		)
 		if transactionErr != nil {
 			fail = &Fail{Code: errWriteConflict, Msg: transactionErr.Error()}
+		}
+	}
+	if fail == nil && observeRequest != nil {
+		var blocked *autoResult
+		_, blocked, fail = inspectObserveReviewForBatch(root, mcpServiceVersion, observeRequest, false)
+		if blocked != nil {
+			return textResult(renderAutoResult(*blocked))
 		}
 	}
 	if fail == nil {
@@ -789,12 +792,12 @@ func handleMCPUpdateBatchReviewed(
 				// pass through the existing Update planner, but an all-no_change
 				// batch and an already archived exact postimage must not reconcile or
 				// rewrite the formal Index/Baseline.
-				outcome, fail = ApplyUpdateEntriesAtomicBound(root, items, ledger.SourceAgent, true, "")
+				outcome, fail = applyUpdateEntriesAtomicWithBatches(root, items, ledger.SourceAgent, true, "", false, explicitBatches)
 				if fail == nil && optimizationTransactionComplete {
 					outcome.AlreadyApplied = true
 				}
 			} else {
-				outcome, fail = ApplyUpdateEntriesAtomicBoundRetained(root, items, ledger.SourceAgent, false, "")
+				outcome, fail = applyUpdateEntriesAtomicWithBatches(root, items, ledger.SourceAgent, false, "", true, explicitBatches)
 				if fail == nil {
 					optimizationRecoveryNeedsCompletion = true
 					// A replacement entered the formal transaction path. This remains
@@ -804,7 +807,7 @@ func handleMCPUpdateBatchReviewed(
 				}
 			}
 		} else {
-			outcome, fail = ApplyUpdateEntriesAtomic(root, items, ledger.SourceAgent, false)
+			outcome, fail = applyUpdateEntriesAtomicWithBatches(root, items, ledger.SourceAgent, false, "", false, explicitBatches)
 		}
 	}
 	if fail != nil {
@@ -831,6 +834,9 @@ func handleMCPUpdateBatchReviewed(
 			true:  mcpContract(textassets.ContractMaintainActionUpdateRepair),
 			false: mcpContract(textassets.ContractMaintainActionUpdateStopped),
 		}[status == autoStatusRepairRequired]
+		if status == autoStatusRepairRequired && hasIncompleteBatchFinding(findings) {
+			nextAction = writeMessage("entry.repair.next_action.batch_incomplete")
+		}
 		if fail.GlobalStop != nil {
 			nextAction = fail.GlobalStop.SafeNextAction
 		}
@@ -852,7 +858,6 @@ func handleMCPUpdateBatchReviewed(
 			}
 		}
 		return textResult(renderAutoResult(autoResult{
-			ObserveReview:           review,
 			NextCommands:            nextCommands,
 			Version:                 1,
 			Status:                  status,
@@ -879,13 +884,12 @@ func handleMCPUpdateBatchReviewed(
 		}
 		appendAutoFinalizeEvent(root, autoStatusStopped, metrics)
 		return textResult(renderAutoResult(autoResult{
-			ObserveReview:       review,
 			Version:             1,
 			Status:              autoStatusStopped,
 			Aligned:             false,
 			Attempted:           len(input),
 			Applied:             outcome.AppliedCount,
-			FormalWritesStarted: outcome.AppliedCount > 0 || optimizationFormalWritesStarted,
+			FormalWritesStarted: outcome.FormalWritesStarted || outcome.AppliedCount > 0 || optimizationFormalWritesStarted,
 			Receipt:             currentWriteCognitionReceipt(root, mcpServiceVersion),
 			Metrics:             metrics,
 			Audit:               buildAutoAudit(input, outcome),
@@ -895,7 +899,52 @@ func handleMCPUpdateBatchReviewed(
 			),
 		}))
 	}
+	if optimizationContext != nil && !optimizationContext.AlreadyAdvanced && optimizationRecoveryNeedsCompletion {
+		// Entries and Baseline are already durable at the proven postimage.
+		// Archive the retained Entries transaction into history/ BEFORE
+		// acknowledging any attached Observe review or advancing the draft
+		// checkpoint: otherwise the active entries-<key>.json blocks
+		// scopechange.Build (managed_scope_other_transaction_pending) and
+		// deadlocks optimization+observe_review batches. Because
+		// cognitionOptimizationTransactionComplete verifies the archived
+		// receipt in history/, any subsequent crash or checkpoint CAS failure
+		// remains idempotently recoverable on same-batch retry.
+		if cleanupErr := CompleteUpdateEntriesAtomicRecovery(root, items); cleanupErr != nil {
+			metrics := autoMetrics{DeterministicMs: elapsedMilliseconds(start), AOCIToolCalls: 1, SemanticFiles: len(input)}
+			appendAutoFinalizeEvent(root, autoStatusStopped, metrics)
+			checkpoint := optimizationContext.Checkpoint.Checkpoint
+			return textResult(renderAutoResult(autoResult{
+				Version:             1,
+				Status:              autoStatusStopped,
+				Aligned:             false,
+				Attempted:           len(input),
+				Applied:             optimizationContext.Replaced,
+				FormalWritesStarted: optimizationFormalWritesStarted,
+				Receipt:             currentWriteCognitionReceipt(root, mcpServiceVersion),
+				Metrics:             metrics,
+				Findings:            machineFindings{genericMachineFinding("cognition_optimization_recovery_cleanup_failed", cleanupErr.Error())},
+				NextAction:          "retry_same_cognition_optimization_batch",
+				Optimization: &cognitionOptimizationStatus{Version: cognitionOptimizationVersion,
+					OptimizationID: checkpoint.OptimizationID, State: "recovery_cleanup_required",
+					CurrentBatchID: checkpoint.CurrentBatchID,
+					TotalTargets:   checkpoint.ReviewedCount + len(checkpoint.RemainingObjectRefs), Included: len(input),
+					Reviewed: checkpoint.ReviewedCount, NoChange: checkpoint.NoChangeCount, Replaced: checkpoint.ReplacedCount,
+					Remaining: len(checkpoint.RemainingObjectRefs), ContinuationRequired: true},
+			}))
+		}
+	}
+	var review *batchObserveReview
+	var reviewBlocked *autoResult
+	var reviewFail *Fail
+	if observeRequest != nil {
+		review, reviewBlocked, reviewFail = inspectObserveReviewForBatch(root, mcpServiceVersion, observeRequest, true)
+	}
+	reviewWrote := (review != nil && review.Status == machinecontract.ObserveReviewStatusAcknowledged) ||
+		(reviewFail != nil && reviewFail.FormalWritesStarted)
 	alignment := inspectAutoAlignment(root, mcpServiceVersion, outcome, optimizationContext == nil)
+	if reviewBlocked != nil || reviewFail != nil {
+		alignment.aligned, alignment.terminalProof, alignment.rootOverview = false, nil, nil
+	}
 	var optimization *cognitionOptimizationStatus
 	var optimizationErr error
 	if optimizationContext != nil && !alignment.aligned {
@@ -910,30 +959,6 @@ func handleMCPUpdateBatchReviewed(
 		}
 		optimizationErr = fmt.Errorf("ordinary governance is not aligned after the optimization batch: %s", strings.Join(sample, "; "))
 	}
-	if optimizationContext != nil && !optimizationContext.AlreadyAdvanced && optimizationRecoveryNeedsCompletion && optimizationErr == nil {
-		// Archive the retained existing transaction proof before advancing the
-		// draft checkpoint. If the subsequent checkpoint CAS fails, the archived
-		// receipt still proves the exact postimage for an idempotent same-batch
-		// retry.
-		if cleanupErr := CompleteUpdateEntriesAtomicRecovery(root, items); cleanupErr != nil {
-			metrics := autoMetrics{DeterministicMs: elapsedMilliseconds(start), AOCIToolCalls: 1, SemanticFiles: len(input)}
-			appendAutoFinalizeEvent(root, autoStatusStopped, metrics)
-			checkpoint := optimizationContext.Checkpoint.Checkpoint
-			return textResult(renderAutoResult(autoResult{
-				ObserveReview: review,
-				Version:       1, Status: autoStatusStopped, Aligned: false, Attempted: len(input), Applied: optimizationContext.Replaced,
-				FormalWritesStarted: optimizationFormalWritesStarted, Receipt: currentWriteCognitionReceipt(root, mcpServiceVersion), Metrics: metrics,
-				Findings:   machineFindings{genericMachineFinding("cognition_optimization_recovery_cleanup_failed", cleanupErr.Error())},
-				NextAction: "retry_same_cognition_optimization_batch",
-				Optimization: &cognitionOptimizationStatus{Version: cognitionOptimizationVersion,
-					OptimizationID: checkpoint.OptimizationID, State: "recovery_cleanup_required",
-					CurrentBatchID: checkpoint.CurrentBatchID,
-					TotalTargets:   checkpoint.ReviewedCount + len(checkpoint.RemainingObjectRefs), Included: len(input),
-					Reviewed: checkpoint.ReviewedCount, NoChange: checkpoint.NoChangeCount, Replaced: checkpoint.ReplacedCount,
-					Remaining: len(checkpoint.RemainingObjectRefs), ContinuationRequired: true},
-			}))
-		}
-	}
 	if optimizationErr == nil {
 		optimization, optimizationErr = advanceCognitionOptimizationUpdate(root, optimizationContext)
 	}
@@ -947,12 +972,35 @@ func handleMCPUpdateBatchReviewed(
 		}
 		appendAutoFinalizeEvent(root, autoStatusStopped, metrics)
 		checkpoint := optimizationContext.Checkpoint.Checkpoint
+		var observeCurrent *observeReviewListing
+		var nextCommands []string
+		nextAction := "retry_same_cognition_optimization_batch"
+		findings := make(machineFindings, 0, 2)
+		if reviewBlocked != nil {
+			// Keep structured review findings (such as observe_review_stale)
+			// outside alignment truncation and reuse the review next_action.
+			findings = append(findings, reviewBlocked.Findings...)
+			observeCurrent = reviewBlocked.ObserveReviewCurrent
+			if reviewBlocked.NextAction != "" {
+				nextAction = reviewBlocked.NextAction
+			}
+			nextCommands = reviewBlocked.NextCommands
+		} else if reviewFail != nil {
+			findings = append(findings, genericMachineFinding(reviewFail.Code, "["+reviewFail.Code+"] "+reviewFail.Msg))
+			if scopeIDs, scopeCommands := pendingScopeRecoveryCommands(root); len(scopeIDs) > 0 {
+				nextAction = machinecontract.MaintainActionClosePendingRecovery
+				nextCommands = scopeCommands
+			}
+		}
+		findings = append(findings, genericMachineFinding("cognition_optimization_checkpoint_advance_failed", optimizationErr.Error()))
 		return textResult(renderAutoResult(autoResult{
-			ObserveReview: review,
-			Version:       1, Status: autoStatusStopped, Aligned: false, Attempted: len(input), Applied: applied,
-			FormalWritesStarted: optimizationFormalWritesStarted, Receipt: currentWriteCognitionReceipt(root, mcpServiceVersion), Metrics: metrics,
-			Findings:   machineFindings{genericMachineFinding("cognition_optimization_checkpoint_advance_failed", optimizationErr.Error())},
-			NextAction: "retry_same_cognition_optimization_batch",
+			ObserveReview:        review,
+			ObserveReviewCurrent: observeCurrent,
+			Version:              1, Status: autoStatusStopped, Aligned: false, Attempted: len(input), Applied: applied,
+			FormalWritesStarted: optimizationFormalWritesStarted || reviewWrote, Receipt: currentWriteCognitionReceipt(root, mcpServiceVersion), Metrics: metrics,
+			Findings:     findings,
+			NextAction:   nextAction,
+			NextCommands: nextCommands,
 			Optimization: &cognitionOptimizationStatus{Version: cognitionOptimizationVersion,
 				OptimizationID: checkpoint.OptimizationID, State: "checkpoint_recovery_required",
 				CurrentBatchID: checkpoint.CurrentBatchID,
@@ -991,6 +1039,12 @@ func handleMCPUpdateBatchReviewed(
 	}
 	audit := buildAutoAudit(input, outcome)
 	appendAutoFinalizeEvent(root, autoStatusApplied, metrics)
+	formalWritesStarted := reviewWrote || applied > 0
+	if optimizationContext != nil {
+		formalWritesStarted = reviewWrote || optimizationFormalWritesStarted
+	} else if outcome != nil && outcome.FormalWritesStarted {
+		formalWritesStarted = true
+	}
 	result := autoResult{
 		ObserveReview:       review,
 		Version:             1,
@@ -999,7 +1053,7 @@ func handleMCPUpdateBatchReviewed(
 		Attempted:           len(input),
 		Applied:             applied,
 		Remaining:           alignment.remaining,
-		FormalWritesStarted: map[bool]bool{true: optimizationFormalWritesStarted, false: applied > 0}[optimizationContext != nil],
+		FormalWritesStarted: formalWritesStarted,
 		Receipt:             alignment.receipt,
 		Metrics:             metrics,
 		Audit:               audit,
@@ -1008,6 +1062,7 @@ func handleMCPUpdateBatchReviewed(
 			alignment.aligned,
 			applied,
 			duplicate,
+			formalWritesStarted,
 		),
 		Optimization:  optimization,
 		TerminalProof: alignment.terminalProof,
@@ -1031,12 +1086,27 @@ func handleMCPUpdateBatchReviewed(
 			result.NextAction = "none"
 		}
 	}
-	applyAutoRefreshOutcome(&result, refreshSession)
+	if reviewBlocked != nil {
+		result.ObserveReviewCurrent = reviewBlocked.ObserveReviewCurrent
+		result.NextAction, result.NextCommands = reviewBlocked.NextAction, reviewBlocked.NextCommands
+		result.Findings = append(append(machineFindings(nil), reviewBlocked.Findings...), result.Findings...)
+	} else if reviewFail != nil {
+		// Entries are already durable. Report the outstanding review failure
+		// and point to Scope recovery whenever a Scope receipt remains pending.
+		result.Findings = append(machineFindings{genericMachineFinding(reviewFail.Code, "["+reviewFail.Code+"] "+reviewFail.Msg)}, result.Findings...)
+		if scopeIDs, scopeCommands := pendingScopeRecoveryCommands(root); len(scopeIDs) > 0 {
+			result.NextAction = machinecontract.MaintainActionClosePendingRecovery
+			result.NextCommands = scopeCommands
+		} else {
+			result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
+		}
+	}
+	applyAutoRefreshOutcome(&result, refreshSession, alignment.semanticRemaining > 0)
 	if optimizationContext == nil && alignment.transportBudget > 0 {
 		return textResult(renderBoundedApplyResult(result, alignment.findings, alignment.transportBudget))
 	}
 	if alignment.snapshotLockFailure == "" {
-		result.Findings = genericMachineFindings(alignment.findings)
+		result.Findings = append(result.Findings, genericMachineFindings(alignment.findings)...)
 	}
 	return textResult(renderAutoResult(result))
 }

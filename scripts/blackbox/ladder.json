@@ -13,9 +13,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/make-verify-020rc6.txt (9379700 and the cut: passed)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": "c594ff9 and the cut: passed"
    }
   },
   {
@@ -31,9 +31,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/make-verify-020rc6.txt (9379700: make full constituents green, conformance 62/0, scenarios 110/0, lifecycle 97 PASS/2 CHAR/0 FAIL with the database group, axis-self 80/0)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/make-verify-020rc7.txt (c594ff9: make full constituents green, conformance 62/0, scenarios 110/0, lifecycle 98 PASS/2 CHAR/0 FAIL with the database group, axis-self 80/0)"
    }
   },
   {
@@ -50,9 +50,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/make-verify-020rc6.txt (inside make verify at 9379700: 62 passed, 0 failed)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/make-verify-020rc7.txt (inside make verify at c594ff9: 62 passed, 0 failed)"
    }
   },
   {
@@ -70,9 +70,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/make-verify-020rc6.txt (inside make verify at 9379700: 110 PASS, 0 CHARACTERIZED, 0 FAIL)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/make-verify-020rc7.txt (inside make verify at c594ff9: 110 PASS, 0 CHARACTERIZED, 0 FAIL)"
    }
   },
   {
@@ -86,9 +86,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/make-verify-020rc6.txt (inside make verify at 9379700: 97 PASS, 2 CHAR, 0 FAIL)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/make-verify-020rc7.txt (inside make verify at c594ff9: 98 PASS, 2 CHAR, 0 FAIL)"
    }
   },
   {
@@ -104,9 +104,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/make-verify-020rc6.txt (inside make verify at 9379700, database group included, MySQL)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/make-verify-020rc7.txt (inside make verify at c594ff9, database group included, MySQL)"
    }
   },
   {
@@ -132,9 +132,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/axis-released-020rc6.txt (released 0.2.0-rc6 over v0.2.0-rc5,v0.2.0-rc6: 160 passed, 0 failed)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/axis-released-020rc7.txt (released 0.2.0-rc7 over v0.2.0-rc6,v0.2.0-rc7: 160 passed, 0 failed)"
    }
   },
   {
@@ -150,9 +150,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": "full-confidence schedule run 46135982456 at 9379700 (every release on the axis): success"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": "full-confidence push run 46196639745 at c594ff9 (axis over the three most recent releases): success; axis-self 80/0 inside make verify"
    }
   },
   {
@@ -168,9 +168,9 @@
     "release-rehearsal.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/make-verify-020rc6.txt (make axis-self inside make verify at 9379700: 80 passed, 0 failed)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/make-verify-020rc7.txt (make axis-self inside make verify at c594ff9: 80 passed, 0 failed)"
    }
   },
   {
@@ -184,9 +184,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/gates-020rc6/ (build/aoci-rc6v at 9379700: RuoYi 25 s, excalidraw 90 s, alone 134 s, concurrent 99 s, all aligned, no over-budget round; RuoYi-Vue-Plus 976 files fetch and concurrent aligned, maintain max 24526 bytes)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/gates-020rc7/ (build/aoci-rc7v at c594ff9: RuoYi, excalidraw fetch/alone/concurrent all aligned, no over-budget round; RuoYi-Vue-Plus Evidence-before-Code issues Code batches)"
    }
   },
   {
@@ -199,9 +199,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/gates-020rc6/perf.log (RuoYi, excalidraw, umami, hoppscotch, deepseek-harness: all calls exit 0)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/gates-020rc7/perf.log (five repositories, all calls exit 0)"
    }
   },
   {
@@ -232,9 +232,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/gates-020rc6/fuzz.log (every target 30 s, no crash)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/gates-020rc7/fuzz.log (every target 30 s, no crash)"
    }
   },
   {
@@ -247,9 +247,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/gates-020rc6/coverage.log (13 packages at or above floors)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/gates-020rc7/coverage.log (13 packages at or above floors)"
    }
   },
   {
@@ -262,9 +262,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/gates-020rc6/longrun.log (overall_passed true)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/gates-020rc7/longrun.log (overall_passed true)"
    }
   },
   {
@@ -279,9 +279,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/gates-020rc6/legacy.log (24 passed, 0 failed)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/gates-020rc7/legacy.log (24 passed, 0 failed)"
    }
   },
   {
@@ -296,9 +296,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/gates-020rc6/bench.log (no warning beyond threshold)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/gates-020rc7/bench.log (no warning beyond threshold)"
    }
   },
   {
@@ -313,9 +313,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/make-verify-020rc6.txt (inside make full at 9379700: passed)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": ".aoci/dev-tools/make-verify-020rc7.txt (inside make full at c594ff9: passed)"
    }
   },
   {
@@ -346,9 +346,9 @@
     "ci.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": ".aoci/dev-tools/make-verify-020rc6.txt (inside make fast at 9379700: clean)"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": "cut draft: safety clean, 348 files"
    }
   },
   {
@@ -380,9 +380,9 @@
     "ci.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc6",
-    "date": "2026-11-28",
-    "evidence": "check-index-quality.sh on the cut tree: 502 Entries, 10 floors, 0 broken"
+    "version": "v0.2.0-rc7",
+    "date": "2026-11-29",
+    "evidence": "check-index-quality.sh on the cut tree after governance: 502 Entries, 10 floors, 0 broken"
    }
   }
  ]

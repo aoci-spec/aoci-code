@@ -223,6 +223,54 @@ func TestFourLegalLayoutsOverviewAndNoArgumentMaintainStayAligned(t *testing.T) 
 	}
 }
 
+func TestMixedBatchCannotOmitAllEntriesOfAnExplicitDomain(t *testing.T) {
+	previousLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { _ = textassets.SetActiveLocale(previousLocale) })
+	for _, omitted := range []string{cognition.ScopeCode, cognition.ScopeDatabase} {
+		t.Run(omitted, func(t *testing.T) {
+			root, _, _ := buildDatabaseAgentNativeRepo(t)
+			writeVolumeTestFile(t, root, "internal/domain/new_feature.go", "package domain\n\nfunc NewFeature() int { return 1 }\n")
+			maintain := maintainResultOf(t, root)
+			if maintain.CodePlan == nil || maintain.DatabasePlan == nil || maintain.DatabasePlan.TargetCount < 2 {
+				t.Fatal("fixture must issue both domains")
+			}
+			arguments := codeBatchArguments(wireCodePlan(maintain))
+			arguments["batch_id"] = maintain.DatabasePlan.BatchID
+			if omitted == cognition.ScopeCode {
+				entries := []map[string]any{}
+				for _, candidate := range maintain.Candidates {
+					if candidate.Domain == cognition.ScopeDatabase {
+						entries = append(entries, map[string]any{"object_ref": candidate.ObjectRef, "candidate_id": candidate.CandidateID,
+							"new_entry": databaseAgentEntries(false)[candidate.ObjectRef]})
+					}
+				}
+				arguments["entries"] = entries
+			}
+			before := map[string]string{}
+			for _, path := range []string{"aoci.code.txt", "aoci.database.txt", ".aoci/baseline.json"} {
+				before[path] = volumeFileText(t, root, path)
+			}
+			result := applyVolumeBatch(t, connectMCPClient(t, root), arguments)
+			// The refusal is zero-write; since the incomplete-batch diagnostics
+			// it names each missing candidate as repair_required (ENG-RC7-001).
+			incomplete := len(result.Findings) > 0
+			for _, finding := range result.Findings {
+				if finding.Code != omitted+"_candidate_batch_incomplete" && !strings.Contains(finding.Cause, omitted+"_candidate_batch_incomplete") {
+					incomplete = false
+				}
+			}
+			if result.Status == autoStatusApplied || result.Applied != 0 || result.FormalWritesStarted || !incomplete {
+				t.Errorf("mixed request omitted %s yet applied: status=%s applied=%d", omitted, result.Status, result.Applied)
+			}
+			for path, contents := range before {
+				if volumeFileText(t, root, path) != contents {
+					t.Errorf("refused batch changed %s", path)
+				}
+			}
+		})
+	}
+}
+
 func TestDailyMaintainBuildsAndAppliesOneMixedCodeDatabaseBatch(t *testing.T) {
 	previousLocale := textassets.ActiveLocale()
 	t.Cleanup(func() { _ = textassets.SetActiveLocale(previousLocale) })

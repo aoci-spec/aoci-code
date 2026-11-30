@@ -50,15 +50,16 @@ type AtomicUpdateItem struct {
 
 // AtomicBatchOutcome is the result of planning or applying a whole batch successfully.
 type AtomicBatchOutcome struct {
-	Items            []*UpdateOutcome
-	Volume           string
-	Volumes          []string
-	BaselineNote     string
-	BaselineComplete bool
-	DryRun           bool
-	AlreadyApplied   bool
-	AppliedCount     int
-	RecoveredCount   int
+	Items               []*UpdateOutcome
+	Volume              string
+	Volumes             []string
+	BaselineNote        string
+	BaselineComplete    bool
+	FormalWritesStarted bool
+	DryRun              bool
+	AlreadyApplied      bool
+	AppliedCount        int
+	RecoveredCount      int
 }
 
 func (plan *atomicBatchPlan) volumeID() string {
@@ -104,6 +105,14 @@ type atomicBatchPlan struct {
 	start               time.Time
 }
 
+// explicitVolumeBatchIDs carries top-level domain batch IDs submitted on a
+// request so an explicit Code or Database batch ID is still validated even
+// when that domain receives zero Entry items.
+type explicitVolumeBatchIDs struct {
+	Code     string
+	Database string
+}
+
 // planUpdateEntriesAtomic plans the whole batch on the same initial index version.
 // After each successful transformation the in-memory text is re-parsed, and the next item plans on top of the earlier results.
 func planUpdateEntriesAtomic(
@@ -111,12 +120,23 @@ func planUpdateEntriesAtomic(
 	items []AtomicUpdateItem,
 	dryRun bool,
 ) (*atomicBatchPlan, *Fail) {
+	return planUpdateEntriesAtomicWithBatches(root, items, dryRun, explicitVolumeBatchIDs{})
+}
+
+func planUpdateEntriesAtomicWithBatches(
+	root string,
+	items []AtomicUpdateItem,
+	dryRun bool,
+	explicit explicitVolumeBatchIDs,
+) (*atomicBatchPlan, *Fail) {
 	start := time.Now()
 	if fail := validateEntryWriteMessages(); fail != nil {
 		return nil, fail
 	}
+	explicit.Code = strings.ToLower(strings.TrimSpace(explicit.Code))
+	explicit.Database = strings.ToLower(strings.TrimSpace(explicit.Database))
 
-	if len(items) == 0 {
+	if len(items) == 0 && explicit.Code == "" && explicit.Database == "" {
 		return nil, &Fail{
 			Code: errBadArgs,
 			Msg:  writeMessage("entry.batch.empty"),
@@ -224,7 +244,7 @@ func planUpdateEntriesAtomic(
 	if loaded.set.LayoutMode == cognition.LayoutLegacyMonolithic {
 		return nil, legacyReadOnlyFail()
 	}
-	return planCognitionVolumeUpdates(root, loaded, normalized, start, dryRun)
+	return planCognitionVolumeUpdates(root, loaded, normalized, start, dryRun, explicit)
 }
 
 // commitAtomicBatch performs one CAS and one AtomicWrite inside one write-lock critical section.
@@ -317,9 +337,23 @@ func applyUpdateEntriesAtomicBound(
 	expectedIndexSHA256 string,
 	retainRecovery bool,
 ) (*AtomicBatchOutcome, *Fail) {
+	return applyUpdateEntriesAtomicWithBatches(
+		root, items, source, dryRun, expectedIndexSHA256, retainRecovery, explicitVolumeBatchIDs{},
+	)
+}
+
+func applyUpdateEntriesAtomicWithBatches(
+	root string,
+	items []AtomicUpdateItem,
+	source string,
+	dryRun bool,
+	expectedIndexSHA256 string,
+	retainRecovery bool,
+	explicit explicitVolumeBatchIDs,
+) (*AtomicBatchOutcome, *Fail) {
 	start := time.Now()
 
-	plan, fail := planUpdateEntriesAtomic(root, items, dryRun)
+	plan, fail := planUpdateEntriesAtomicWithBatches(root, items, dryRun, explicit)
 	if fail != nil {
 		if !dryRun {
 			appendWriteFailEvent(
@@ -375,7 +409,8 @@ func applyUpdateEntriesAtomicBound(
 		}
 		return &AtomicBatchOutcome{
 			Items: plan.outcomes, Volume: plan.volumeID(), Volumes: plan.volumeIDs(), BaselineNote: baselineNote,
-			BaselineComplete: baselineComplete, AlreadyApplied: true, RecoveredCount: len(plan.outcomes),
+			BaselineComplete: baselineComplete, FormalWritesStarted: plan.volumePlan.formalWritesStarted,
+			AlreadyApplied: true, RecoveredCount: len(plan.outcomes),
 		}, nil
 	}
 
@@ -390,16 +425,21 @@ func applyUpdateEntriesAtomicBound(
 	}
 
 	appliedCount := len(plan.outcomes)
-	if plan.volumePlan != nil && !baselineComplete {
-		appliedCount = 0
+	formalWritesStarted := appliedCount > 0
+	if plan.volumePlan != nil {
+		formalWritesStarted = plan.volumePlan.formalWritesStarted
+		if !baselineComplete {
+			appliedCount = 0
+		}
 	}
 	return &AtomicBatchOutcome{
-		Items:            plan.outcomes,
-		Volume:           plan.volumeID(),
-		Volumes:          plan.volumeIDs(),
-		BaselineNote:     baselineNote,
-		BaselineComplete: baselineComplete,
-		AppliedCount:     appliedCount,
+		Items:               plan.outcomes,
+		Volume:              plan.volumeID(),
+		Volumes:             plan.volumeIDs(),
+		BaselineNote:        baselineNote,
+		BaselineComplete:    baselineComplete,
+		FormalWritesStarted: formalWritesStarted,
+		AppliedCount:        appliedCount,
 	}, nil
 }
 

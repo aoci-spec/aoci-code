@@ -163,12 +163,23 @@ to form a coherent snapshot stops ordinary delivery with a structured error.
 It never returns a mixed body or a compact assessment pretending to be an
 Overview.
 
-When aoci_maintain observes the machine threshold, it preserves
-semantic_threshold in the current MCP session before Apply advances the
-Baseline. Maintain and the aligned aoci_update_entry result expose the existing
-refresh_status and refresh_reasons fields additively. An aligned result reports
-refresh_ready_for_overview. That result's terminal_proof is the alignment
-proof; the Agent decides whether its next phase needs an explicit Overview.
+When aoci_maintain observes the machine threshold using the same deduplicated
+semantic-change count as check_only before Apply advances the Baseline
+(independent of transport-budget page size), it preserves semantic_threshold in
+the current MCP session; Maintain records the reason there and does not itself
+return refresh fields. aoci_update_entry results expose the existing
+refresh_status and refresh_reasons fields additively using the same
+pending refresh status decision and live facts as check_only: while governance
+is not yet aligned with remaining semantic work (excluding orphans, such as
+intermediate batches of a multi-batch authoring wave or first build), Apply
+reports refresh_deferred_until_stable; when governance is not yet aligned with
+zero remaining semantic work (such as orphan-only debt), Apply reports
+refresh_required; an aligned result reports refresh_ready_for_overview. That
+result's terminal_proof is the alignment proof; the Agent decides whether its
+next phase needs an explicit Overview.
+One exception is known: after an authenticated session, a default
+check_only (without cognition-state/v2) can report refresh_ready_for_overview
+while governance is not yet aligned; the v2 checkpoint and Apply agree.
 
 6. Required order
 

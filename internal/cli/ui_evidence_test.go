@@ -112,6 +112,38 @@ func TestUIEvidenceSuggestionsUseGuideActions(t *testing.T) {
 	}
 }
 
+func TestAcceptedEvidenceBeforeCodeRoutesStatusPageToAuthoring(t *testing.T) {
+	pinDefaultLocale(t)
+	root := scopeActivationFixture(t)
+	configureDatabaseCLISource(t, root)
+	manifest, snapshot, files := databaseCLIFixtureSnapshot(t)
+	if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
+		t.Fatal(err)
+	}
+	// The fixture has an Entry already, but its source has changed.
+	testkit.WriteFile(t, root, "main.go", "package main\n\nfunc main() {}\n")
+	out := mustCLI(t, root, "database", "baseline", "accept", "--source", "primary", "--snapshot-sha", snapshot.SourceSnapshotSHA256)
+	if !strings.Contains(out, "Run aoci_maintain to align Code, then continue with aoci database cognition bootstrap") {
+		t.Fatalf("accept did not explain deferral: %s", out)
+	}
+	state := fetchUIEvidenceState(t, root)
+	if state.Facts == nil || state.Facts.NextRequiredAction != machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch {
+		t.Fatalf("status page did not route to authoring: error=%s facts=%+v", state.Error, state.Facts)
+	}
+	for locale, prompt := range map[string]string{"en-US": "build the AOCI index", "zh-CN": "建立 AOCI 索引"} {
+		var hasAuthoringPrompt bool
+		for _, suggestion := range state.Suggestions[locale] {
+			if strings.Contains(suggestion.Command, "database cognition bootstrap") {
+				t.Errorf("%s prematurely offered Bootstrap: %+v", locale, suggestion)
+			}
+			hasAuthoringPrompt = hasAuthoringPrompt || strings.Contains(suggestion.Prompt, prompt)
+		}
+		if !hasAuthoringPrompt {
+			t.Errorf("%s did not suggest Code authoring: %+v", locale, state.Suggestions[locale])
+		}
+	}
+}
+
 func TestUIEvidenceSnapshotCommandsKeepRepositoryPlaceholders(t *testing.T) {
 	pinDefaultLocale(t)
 	parent := t.TempDir()

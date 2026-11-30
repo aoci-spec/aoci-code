@@ -50,10 +50,19 @@ receive new table Entries. D1 may add or update multiple table Entries in one
 existing Database Volume.
 
 When the Volume is absent, Maintain remains read-only. Without accepted Evidence
-it returns snapshot_or_repair_evidence. With accepted Evidence it returns
-bootstrap_database_cognition. The auto CLI lifecycle router, not Maintain or
-D1 Apply, may then create the Database descriptor and marker-only Volume under
-the Database Cognition Bootstrap contract. D1 does not create, delete, or
+it returns snapshot_or_repair_evidence. With accepted Evidence and outstanding
+Code authoring, it issues the Code work first. Once Code governance is ready,
+the shared next action is bootstrap_database_cognition. Bootstrap requires
+the Code Volume to match its Baseline and required Observe review to be complete.
+In auto mode, baseline accept can create the Volume when governance prerequisites
+are met. Otherwise successful acceptance reports database_bootstrap_deferred
+with the shared safe_next_action, such as scan_to_establish_baseline, Code
+authoring, or formal asset restoration. When more sources owe Evidence, it also
+reports the source IDs in evidence_sources so the Host can snapshot and accept
+their Evidence. The Host runs Bootstrap when the shared verdict requests it.
+Bootstrap creates
+the Database descriptor and marker-only Volume under the Database Cognition
+Bootstrap contract. D1 does not create, delete, or
 declare a Volume; write Root or Meta; migrate a Legacy repository; infer a
 layout; or perform D2 Bootstrap.
 
@@ -97,7 +106,8 @@ Given reliable current Evidence, the formal Database Entry, and this binding:
   identities match;
 - evidence_unavailable: reliable saved Evidence cannot be obtained;
 - evidence_invalid: saved Evidence is damaged or non-canonical;
-- source_disabled: the configured source is disabled.
+- source_disabled: the configured source is disabled. The source remains visible
+  in status. It blocks governance only when a formal table Entry depends on it.
 
 Unavailable is never empty. Snapshot and Verify never refresh cognition
 bindings. Evidence Baseline acceptance never makes cognition current. A rename
@@ -135,8 +145,9 @@ F/R/A/S rules, canonical database:// relation identity rules, and one complete
 legal Database Entry validated by the formal parser and validator. It does not
 require an earlier scope=database call. It returns no target-specific proposed
 tag or FRAS field. Orphan and unreliable Evidence stop for review. An absent
-Volume routes to snapshot_or_repair_evidence or bootstrap_database_cognition
-according to the accepted Evidence state; a current state needs no action.
+Volume routes to snapshot_or_repair_evidence when Evidence is missing. With
+accepted Evidence, required Observe review and Code authoring stay ahead of
+bootstrap_database_cognition. A current state needs no action.
 
 The Evidence Bundle version remains database-evidence-bundle/v1 and includes
 business_data_read=false and semantic_candidate_included=false. Its next_action
@@ -181,9 +192,20 @@ Credential environment names and timeout policy are not selection identity.
 6. Deterministic multi-table batches
 
 Actionable objects are sorted by canonical object_ref. One page is bounded by
-an object count and the sum of complete canonical Table Evidence bytes. A
-single table larger than the byte budget is delivered alone and is never
-truncated. The machine defaults and allowed bounds are owned only by
+an object count, the sum of complete canonical Table Evidence bytes
+(database_cognition_batch_evidence_bytes), and the team transport budget
+(maintain_transport_budget_bytes) measured over the complete serialized
+Maintain tool response including its trailing newline. Before cutting candidates
+or returning a no-candidate response (aligned or blocked), both ordinary Volumes
+Maintain and explicit scope="database" Maintain fold cognition_current items out
+of database_cognition.items and cap advisory lists with list_truncation totals
+while preserving complete summary counts and complete Table Evidence for every
+candidate in the issued page. A single table whose own canonical Table Evidence
+exceeds database_cognition_batch_evidence_bytes is still delivered alone as the
+first target without truncation; when a single-table (or sample-free) Maintain
+response still exceeds maintain_transport_budget_bytes, the response ships
+complete and sets transport_budget_exceeded: true (omitted when within budget).
+The machine defaults and allowed bounds are owned only by
 internal/machinecontract; optional team configuration may adjust them, while
 local configuration cannot override them.
 
@@ -250,7 +272,9 @@ The existing database CLI group adds:
 It reports the stable assessment schema, configured source count, Database
 Volume state, Evidence and Entry counts, all cognition-state counts,
 network_accessed=false, and a next_action token. It reads only local files.
-Database Maintain exposes the same assessment through the existing MCP tool.
+When Database work is owed, status projects the next action from shared Volumes
+governance. Database Maintain uses the same assessment for an absent Volume and
+reports the batch step after it issues table candidates.
 Database alignment is not presented as overall Code or repository alignment.
 
 The MCP tool set remains exactly nine. Ordinary Overview and check_only

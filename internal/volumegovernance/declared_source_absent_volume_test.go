@@ -7,9 +7,54 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/dbcognition"
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
+
+func TestDatabaseBootstrapRoutingAcrossCodeStates(t *testing.T) {
+	maintain := machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
+	snapshot := machinecontract.DatabaseCognitionActionSnapshotOrRepair
+	bootstrap := machinecontract.DatabaseCognitionActionBootstrapVolume
+	for _, code := range []struct {
+		name, finding string
+		drift         Drift
+	}{
+		{name: "unwritten", finding: "code_missing", drift: Drift{Missing: []string{"first.go", "second.go"}}},
+		{name: "partial", finding: "code_missing", drift: Drift{Missing: []string{"second.go"}}},
+		{name: "aligned"},
+	} {
+		codeAction := "none"
+		acceptedAction := bootstrap
+		if code.finding != "" {
+			codeAction, acceptedAction = maintain, maintain
+		}
+		for _, database := range []struct {
+			name, finding, domainAction, want string
+		}{
+			{"no_evidence", machinecontract.DatabaseCognitionEvidenceUnavailable, snapshot, snapshot},
+			{"accepted_waiting_for_volume", "database_evidence_bootstrap_required", bootstrap, acceptedAction},
+			{"marker_only_volume", "database_missing", maintain, maintain},
+			{"source_disabled", "", machinecontract.DatabaseCognitionActionNoConfiguration, codeAction},
+		} {
+			t.Run(code.name+"/"+database.name, func(t *testing.T) {
+				facts := &Facts{StructureValid: true, ManagedScope: ManagedScopeFacts{Aligned: true},
+					Code: AssetState{AssetState: cognition.AssetPresent}, CodeDrift: code.drift,
+					DatabaseCognition: dbcognition.Assessment{NextAction: database.domainAction}}
+				if code.finding != "" {
+					facts.Findings = append(facts.Findings, Finding{Code: code.finding, Domain: cognition.ScopeCode})
+				}
+				if database.finding != "" {
+					facts.Findings = append(facts.Findings, Finding{Code: database.finding, Domain: cognition.ScopeDatabase})
+				}
+				finalize(facts)
+				if facts.NextRequiredAction != database.want || facts.GovernanceAligned != (database.want == "none") {
+					t.Fatalf("result=%s next=%s aligned=%t, want next=%s", facts.Result, facts.NextRequiredAction, facts.GovernanceAligned, database.want)
+				}
+			})
+		}
+	}
+}
 
 // A declared, enabled, collectable source counts before its Database Volume
 // exists. The absent-Volume branch used to assess no sources at all, so a

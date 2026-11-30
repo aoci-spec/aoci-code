@@ -78,13 +78,21 @@ func TestNextCommandsCarryTheSharedSpellings(t *testing.T) {
 		t.Fatalf("no clearable blocker must yield no commands, got %v", commands)
 	}
 
-	evidence := evidenceNextCommands(root)
+	evidenceFacts := &volumegovernance.Facts{Result: volumegovernance.ResultEvidenceRequired,
+		NextRequiredAction: machinecontract.DatabaseCognitionActionSnapshotOrRepair}
+	evidence := evidenceNextCommands(root, evidenceFacts)
 	if len(evidence) != 2 ||
 		!strings.HasSuffix(evidence[0], " "+machinecontract.RemediationCommandDatabaseSnapshot) ||
 		!strings.HasSuffix(evidence[1], " "+machinecontract.RemediationCommandDatabaseBaselineAccept) {
 		t.Fatalf("evidence chain wrong: %v", evidence)
 	}
 	bound(evidence)
+	bootstrap := evidenceNextCommands(root, &volumegovernance.Facts{Result: volumegovernance.ResultEvidenceRequired,
+		NextRequiredAction: machinecontract.DatabaseCognitionActionBootstrapVolume})
+	if len(bootstrap) != 1 || !strings.HasSuffix(bootstrap[0], " "+machinecontract.RemediationCommandDatabaseBootstrap) {
+		t.Fatalf("accepted Evidence needs only Bootstrap: %v", bootstrap)
+	}
+	bound(bootstrap)
 	bound(legacyMigrationNextCommands(root))
 
 	// A root the shell cannot be handed safely yields no command at all: an
@@ -93,7 +101,7 @@ func TestNextCommandsCarryTheSharedSpellings(t *testing.T) {
 		if commands := blockedNextCommands(unusable, facts, nil); commands != nil {
 			t.Fatalf("root %q must yield no commands, got %v", unusable, commands)
 		}
-		if commands := evidenceNextCommands(unusable); commands != nil {
+		if commands := evidenceNextCommands(unusable, evidenceFacts); commands != nil {
 			t.Fatalf("root %q must yield no evidence commands, got %v", unusable, commands)
 		}
 	}

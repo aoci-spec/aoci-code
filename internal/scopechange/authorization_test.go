@@ -2,9 +2,11 @@ package scopechange
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -352,5 +354,46 @@ func TestPolicyReceiptCannotBeForgedByPresentationText(t *testing.T) {
 	}
 	if _, err := DecodePolicyBoundApproval(data); err == nil {
 		t.Fatal("presentation text forged a machine authorization Receipt")
+	}
+}
+
+// A failure after this transaction published a formal asset names what it
+// wrote; one before any publication does not (rv95).
+func TestApplyFailureNamesOnlyItsOwnPublishedWrites(t *testing.T) {
+	for _, test := range []struct {
+		point     string
+		published bool
+		baseline  bool
+	}{{"after_intent", false, false}, {"before_publish__aoci_baseline_json", false, false}, {"before_archive", true, true}} {
+		t.Run(test.point, func(t *testing.T) {
+			root, _, preview := buildAutoPreview(t)
+			originalFault := transactionFault
+			transactionFault = func(point string) error {
+				if point == test.point {
+					return fmt.Errorf("fixture interruption")
+				}
+				return nil
+			}
+			t.Cleanup(func() { transactionFault = originalFault })
+			_, err := Apply(root, preview, nil)
+			if err == nil {
+				t.Fatal("the fixture fault did not stop Apply")
+			}
+			var published *PublishedError
+			isPublished := errors.As(err, &published)
+			if test.published && (!isPublished || len(published.Written) == 0) {
+				t.Fatalf("a failure after publication must name its writes: %v", err)
+			}
+			wroteBaseline := isPublished && slices.Contains(published.Written, ".aoci/baseline.json")
+			if wroteBaseline != test.baseline {
+				t.Fatalf("Baseline in the published record=%t, want %t: %v", wroteBaseline, test.baseline, err)
+			}
+			if test.point == "after_intent" && isPublished {
+				t.Fatalf("nothing is published before the intent's first write: %v", published.Written)
+			}
+			if !strings.Contains(err.Error(), "fixture interruption") {
+				t.Fatalf("the wrapped error lost its cause: %v", err)
+			}
+		})
 	}
 }

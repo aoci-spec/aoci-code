@@ -33,18 +33,86 @@ type maintainIn struct {
 const maintainIntentCognitionOptimization = "cognition_optimization"
 
 type databaseMaintainResult struct {
-	Version           int                    `json:"version"`
-	Status            string                 `json:"status"`
-	Aligned           bool                   `json:"aligned"`
-	RequestedScope    string                 `json:"requested_scope"`
-	EffectiveScope    string                 `json:"effective_scope"`
-	Assessment        dbcognition.Assessment `json:"database_cognition"`
-	Plan              *dbcognition.Plan      `json:"candidate_plan,omitempty"`
-	AuthoringContract string                 `json:"authoring_contract,omitempty"`
-	Receipt           cognitionReceipt       `json:"cognition_receipt"`
-	Metrics           autoMetrics            `json:"metrics"`
-	Findings          []string               `json:"findings,omitempty"`
-	NextAction        string                 `json:"next_action"`
+	Version                 int                              `json:"version"`
+	Status                  string                           `json:"status"`
+	Aligned                 bool                             `json:"aligned"`
+	RequestedScope          string                           `json:"requested_scope"`
+	EffectiveScope          string                           `json:"effective_scope"`
+	Assessment              dbcognition.Assessment           `json:"database_cognition"`
+	Plan                    *dbcognition.Plan                `json:"candidate_plan,omitempty"`
+	TransportBudgetBytes    int                              `json:"transport_budget_bytes,omitempty"`
+	TransportBudgetExceeded bool                             `json:"transport_budget_exceeded,omitempty"`
+	ListTruncation          *volumegovernance.ListTruncation `json:"list_truncation,omitempty"`
+	AuthoringContract       string                           `json:"authoring_contract,omitempty"`
+	Receipt                 cognitionReceipt                 `json:"cognition_receipt"`
+	Metrics                 autoMetrics                      `json:"metrics"`
+	Findings                []string                         `json:"findings,omitempty"`
+	NextAction              string                           `json:"next_action"`
+}
+
+// boundDatabaseMaintainTransport mirrors volumegovernance.BoundListsForTransport
+// for explicit scope="database" Maintain responses: current items are folded out
+// (Summary keeps their count), actionable items and findings are capped to limit
+// with complete totals recorded in list_truncation, and the issued page's Plan
+// and Table Evidence stay untouched.
+func boundDatabaseMaintainTransport(result *databaseMaintainResult, limit int) {
+	if result == nil || limit < 0 {
+		return
+	}
+	totals := map[string]int{}
+	originalItems := result.Assessment.Items
+	actionable := make([]dbcognition.Item, 0, len(originalItems))
+	for _, item := range originalItems {
+		if item.State == machinecontract.DatabaseCognitionCurrent {
+			continue
+		}
+		actionable = append(actionable, item)
+	}
+	if len(actionable) < len(originalItems) || len(actionable) > limit {
+		totals["database_cognition.items"] = len(originalItems)
+	}
+	if len(actionable) > limit {
+		actionable = actionable[:limit]
+	}
+	if len(actionable) != len(originalItems) {
+		result.Assessment.Items = actionable
+	}
+	if len(result.Findings) > limit {
+		totals["findings"] = len(result.Findings)
+		result.Findings = append([]string{}, result.Findings[:limit]...)
+	}
+	if len(totals) > 0 {
+		result.ListTruncation = &volumegovernance.ListTruncation{Limit: limit, Totals: totals}
+	}
+}
+
+func databaseMaintainPayload(result databaseMaintainResult, budget int) (databaseMaintainResult, []byte, bool, error) {
+	limit := machinecontract.MaintainTransportListLimit
+	if result.Plan != nil && result.Plan.TargetCount > 0 {
+		limit = maintainCandidateSampleLimit
+	}
+	for {
+		wire := result
+		boundDatabaseMaintainTransport(&wire, limit)
+		data, err := json.Marshal(wire)
+		if err != nil {
+			return wire, nil, false, err
+		}
+		if len(data)+1 <= budget {
+			return wire, data, true, nil
+		}
+		if limit > 0 {
+			limit /= 2
+			continue
+		}
+		if result.Plan != nil && result.Plan.TargetCount > 1 {
+			return wire, data, false, nil
+		}
+		wire.TransportBudgetBytes = budget
+		wire.TransportBudgetExceeded = true
+		data, err = json.Marshal(wire)
+		return wire, data, err == nil, err
+	}
 }
 
 func handleMaintainInput(root, mcpServiceVersion string, input maintainIn, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
@@ -113,7 +181,7 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 		case "", cognition.ScopeCode, cognition.ScopeAll:
 			return handleVolumeMaintain(root, mcpServiceVersion, input.Scope, input.IncludeInstructions, loaded, refreshSession)
 		case cognition.ScopeDatabase:
-			return handleDatabaseMaintain(root, mcpServiceVersion, input.Scope)
+			return handleDatabaseMaintainWithSession(root, mcpServiceVersion, input.Scope, refreshSession)
 		default:
 			return failResult(&Fail{Code: errBadArgs, Msg: "maintain_scope_invalid"})
 		}
@@ -131,7 +199,7 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 	case "", cognition.ScopeCode, cognition.ScopeAll:
 		return handleLegacyReadOnlyMaintain(root, mcpServiceVersion)
 	case cognition.ScopeDatabase:
-		return handleDatabaseMaintain(root, mcpServiceVersion, input.Scope)
+		return handleDatabaseMaintainWithSession(root, mcpServiceVersion, input.Scope, refreshSession)
 	default:
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_scope_invalid"})
 	}
@@ -151,6 +219,10 @@ func databaseWaitsForCodeSiblings(root string, loaded *cognitionRepoCtx) bool {
 }
 
 func handleDatabaseMaintain(root, mcpServiceVersion, requestedScope string) *mcp.CallToolResult {
+	return handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope, nil)
+}
+
+func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope string, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
 	start := time.Now()
 	loaded, fail := loadCognitionCtx(root)
 	if fail != nil {
@@ -171,16 +243,27 @@ func handleDatabaseMaintain(root, mcpServiceVersion, requestedScope string) *mcp
 		EffectiveScope: cognition.ScopeDatabase, Assessment: assessment, Receipt: receipt,
 		Metrics: autoMetrics{AOCIToolCalls: 1}, Findings: []string{}, NextAction: assessment.NextAction,
 	}
+	budget := maintainTransportBudget(loaded.cfg)
+	var data []byte
 	switch {
 	case assessment.CognitionCurrent:
 		result.Status = autoStatusApplied
 		result.Aligned = true
 	case assessment.DatabaseVolumeState == cognition.AssetAbsent:
-		result.Findings = append(result.Findings, assessment.NextAction)
+		if loaded.set.LayoutMode == cognition.LayoutVolumesV1 {
+			facts, err := volumegovernance.Assess(root, loaded.cfg, loaded.set)
+			if err != nil {
+				return failResult(&Fail{Code: errIndexInvalid, Msg: "volumes_governance_assess_failed"})
+			}
+			result.Assessment = facts.DatabaseCognitionReport()
+			result.NextAction = result.Assessment.NextAction
+		}
+		result.Findings = append(result.Findings, result.NextAction)
 	case assessment.BlockingSourceCount > 0 || assessment.Summary.Orphan+assessment.Summary.EvidenceUnavailable+assessment.Summary.EvidenceInvalid+assessment.Summary.SourceDisabled > 0:
 		for _, source := range assessment.Sources {
 			// A declared-only source blocks nothing, so it is no finding here.
-			if source.State != machinecontract.DatabaseCognitionCurrent && source.State != machinecontract.DatabaseCognitionEngineNotImplemented {
+			if source.State != machinecontract.DatabaseCognitionCurrent && source.State != machinecontract.DatabaseCognitionEngineNotImplemented &&
+				source.State != machinecontract.DatabaseCognitionSourceDisabled {
 				result.Findings = append(result.Findings, source.State+": "+source.SourceID)
 			}
 		}
@@ -194,26 +277,78 @@ func handleDatabaseMaintain(root, mcpServiceVersion, requestedScope string) *mcp
 		result.Findings = append(result.Findings, "code_siblings_outstanding")
 		result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
 	default:
-		objectLimit, evidenceLimit := loaded.cfg.DatabaseCognitionBatchLimits()
-		plan, planErr := dbcognition.BuildPlan(root, assessment, loaded.set, objectLimit, evidenceLimit)
-		if planErr != nil {
-			result.Findings = append(result.Findings, planErr.Error())
-			break
-		}
-		result.Status = autoStatusRepairRequired
-		result.Plan = &plan
-		result.NextAction = plan.NextAction
 		assembled, contractErr := buildAuthoringContract(loaded.cfg, loaded.set.Meta.Raw, []string{cognition.ScopeDatabase})
 		if contractErr != nil {
 			return failResult(&Fail{Code: errInternal, Msg: "database_authoring_contract_invalid"})
 		}
-		result.AuthoringContract = strings.Join(assembled.Instructions[1:], "\n\n")
+		authoringContract := strings.Join(assembled.Instructions[1:], "\n\n")
+		objectLimit, evidenceLimit := loaded.cfg.DatabaseCognitionBatchLimits()
+		plan, planErr := dbcognition.PreparePlan(root, assessment, loaded.set, objectLimit, evidenceLimit)
+		if planErr != nil {
+			result.Findings = append(result.Findings, planErr.Error())
+			break
+		}
+		result.Metrics.SemanticFiles = assessment.Summary.Missing + assessment.Summary.Stale + assessment.Summary.Unbaselined
+		measure := func(candidate dbcognition.Plan) (databaseMaintainResult, []byte, bool, error) {
+			wire := result
+			wire.Status = autoStatusRepairRequired
+			wire.Plan = &candidate
+			wire.TransportBudgetBytes = budget
+			wire.AuthoringContract = authoringContract
+			wire.NextAction = candidate.NextAction
+			wire.Metrics.DeterministicMs = elapsedMilliseconds(start)
+			return databaseMaintainPayload(wire, budget)
+		}
+		chosenResult, chosenData, fits, marshalErr := measure(plan)
+		if marshalErr != nil {
+			return errResult(errInternal, "database_maintain_result_invalid", "")
+		}
+		if !fits {
+			lo, hi := 1, plan.TargetCount-1
+			foundBest := false
+			for lo <= hi {
+				mid := lo + (hi-lo)/2
+				cutPlan, cutErr := dbcognition.PreparePlan(root, assessment, loaded.set, mid, evidenceLimit)
+				if cutErr != nil {
+					return errResult(errInternal, "database_maintain_result_invalid", "")
+				}
+				candidateResult, candidateData, candidateFits, candidateErr := measure(cutPlan)
+				if candidateErr != nil {
+					return errResult(errInternal, "database_maintain_result_invalid", "")
+				}
+				if candidateFits && len(candidateData)+1 <= budget {
+					chosenResult = candidateResult
+					chosenData = candidateData
+					foundBest = true
+					lo = mid + 1
+				} else {
+					if mid == 1 && candidateFits && !foundBest {
+						chosenResult = candidateResult
+						chosenData = candidateData
+						foundBest = true
+					}
+					hi = mid - 1
+				}
+			}
+			if !foundBest {
+				return errResult(errInternal, "database_maintain_result_invalid", "")
+			}
+		}
+		if err := dbcognition.PublishPlan(root, *chosenResult.Plan); err != nil {
+			return failResult(&Fail{Code: errInternal, Msg: "database_candidate_batch_issue_failed", Hint: writeMessage("entry.batch.hint.replan")})
+		}
+		result = chosenResult
+		data = chosenData
 	}
-	result.Metrics.DeterministicMs = elapsedMilliseconds(start)
-	result.Metrics.SemanticFiles = assessment.Summary.Missing + assessment.Summary.Stale + assessment.Summary.Unbaselined
-	data, marshalErr := json.Marshal(result)
-	if marshalErr != nil {
-		return errResult(errInternal, "database_maintain_result_invalid", "")
+	if data == nil {
+		result.Metrics.DeterministicMs = elapsedMilliseconds(start)
+		result.Metrics.SemanticFiles = assessment.Summary.Missing + assessment.Summary.Stale + assessment.Summary.Unbaselined
+		boundedResult, boundedData, fits, marshalErr := databaseMaintainPayload(result, budget)
+		if marshalErr != nil || !fits {
+			return errResult(errInternal, "database_maintain_result_invalid", "")
+		}
+		result = boundedResult
+		data = boundedData
 	}
 	ledgerResult := ledger.ResultOK
 	if result.Status == autoStatusStopped {
@@ -236,6 +371,21 @@ func handleDatabaseMaintain(root, mcpServiceVersion, requestedScope string) *mcp
 		// A database finding is "<state>: <identity>" or a bare action token;
 		// the Ledger keeps the token and never the source or table identity.
 		event.Blocker = strings.TrimSpace(strings.SplitN(result.Findings[0], ":", 2)[0])
+	}
+	if refreshSession != nil {
+		semanticCount := 0
+		if loaded.set.LayoutMode == cognition.LayoutVolumesV1 {
+			if facts, assessErr := volumegovernance.Assess(root, loaded.cfg, loaded.set); assessErr == nil && facts != nil {
+				semanticCount = semanticFactsFromVolumeGovernance(loaded, facts).Count
+			} else {
+				_, _, _, ordered := countVolumeSemanticObjects(volumegovernance.Drift{}, assessment)
+				semanticCount = len(ordered)
+			}
+		} else {
+			_, _, _, ordered := countVolumeSemanticObjects(volumegovernance.Drift{}, assessment)
+			semanticCount = len(ordered)
+		}
+		refreshSession.noteSemanticThreshold(semanticCount, loaded.cfg.CognitionRefreshThreshold)
 	}
 	ledger.Append(root, loaded.cfg.LedgerEnabled, event)
 	return textResult(string(data) + "\n")

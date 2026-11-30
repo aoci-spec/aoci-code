@@ -81,7 +81,20 @@ func (findings machineFindings) MarshalJSON() ([]byte, error) {
 		}
 	}
 	if detailed {
-		return json.Marshal([]cognition.RepairFinding(findings))
+		wire := make([]any, 0, len(findings))
+		for _, finding := range findings {
+			if finding.CandidateIndex > 0 {
+				wire = append(wire, finding)
+				continue
+			}
+			// An omitted-target finding has no 1-based position in the submitted
+			// array; omit candidate_index instead of emitting 0.
+			wire = append(wire, struct {
+				cognition.RepairFinding
+				CandidateIndex *int `json:"candidate_index,omitempty"`
+			}{RepairFinding: finding})
+		}
+		return json.Marshal(wire)
 	}
 	legacy := make([]string, 0, len(findings))
 	for _, finding := range findings {
@@ -122,9 +135,15 @@ type applyFindingsTruncation struct {
 
 func renderBoundedApplyResult(result autoResult, findings []string, budget int) string {
 	limit := machinecontract.MaintainTransportListLimit
+	pinned := append(machineFindings(nil), result.Findings...)
 	sample := genericMachineFindings(findings[:min(len(findings), limit)])
+	combine := func(count int) machineFindings {
+		combined := make(machineFindings, 0, len(pinned)+count)
+		combined = append(combined, pinned...)
+		return append(combined, sample[:count]...)
+	}
 	if len(findings) <= limit {
-		result.Findings = sample
+		result.Findings = combine(len(sample))
 		if wire := renderAutoResult(result); len(wire) <= budget {
 			return wire
 		}
@@ -134,19 +153,30 @@ func renderBoundedApplyResult(result autoResult, findings []string, budget int) 
 		}
 	}
 	byKind := make(map[string]int)
+	for _, finding := range pinned {
+		kind := finding.RuleCode
+		if kind == "" {
+			kind = finding.Code
+		}
+		if kind == "" {
+			kind = "machine_finding"
+		}
+		byKind[kind]++
+	}
 	for _, finding := range findings {
 		// Alignment findings use "kind: detail" or a bare machine code.
 		kind, _, _ := strings.Cut(finding, ": ")
 		byKind[kind]++
 	}
-	result.FindingsTruncated = &applyFindingsTruncation{Limit: limit, ByteLimit: budget, Total: len(findings), ByKind: byKind}
+	result.FindingsTruncated = &applyFindingsTruncation{Limit: limit, ByteLimit: budget, Total: len(pinned) + len(findings), ByKind: byKind}
 	// Like Maintain, measure the actual serialized tool text with its newline.
 	// With the totals fixed, every extra finding only increases the wire size.
+	// Pinned findings (such as structured observe_review_stale) stay outside truncation.
 	firstOverBudget := sort.Search(len(sample)+1, func(count int) bool {
-		result.Findings = sample[:count]
+		result.Findings = combine(count)
 		return len(renderAutoResult(result)) > budget
 	})
-	result.Findings = sample[:max(0, firstOverBudget-1)]
+	result.Findings = combine(max(0, firstOverBudget-1))
 	if firstOverBudget == 0 {
 		result.TransportBudgetExceeded = true
 	}
@@ -189,11 +219,11 @@ type autoResult struct {
 	Optimization            *cognitionOptimizationStatus `json:"optimization,omitempty"`
 }
 
-func applyAutoRefreshOutcome(result *autoResult, session *cognitionRefreshSession) {
+func applyAutoRefreshOutcome(result *autoResult, session *cognitionRefreshSession, hasPendingSemanticWork bool) {
 	if result == nil || session == nil {
 		return
 	}
-	receipt, status, reasons := session.autoRefreshOutcome(result.Receipt, result.Aligned)
+	receipt, status, reasons := session.autoRefreshOutcome(result.Receipt, result.Aligned, hasPendingSemanticWork)
 	result.Receipt = receipt
 	result.RefreshStatus = status
 	result.RefreshReasons = reasons
@@ -254,13 +284,14 @@ func mustJSONText(value string) string {
 }
 
 // autoApplyNextAction generates the model-visible explanation from the same structured terminal state.
-// A successful request whose entries were already in place (a duplicate submission or an unchanged resubmission) is not a formal write, and Applied=0 must be stated explicitly;
+// A successful request whose entries were already in place (a duplicate submission or an unchanged resubmission) is not a formal write unless another attached write (such as Observe acknowledgement) updated the Baseline, and Applied=0 must be stated explicitly when no formal write occurred;
 // the host must not infer this call's write count from Attempted or the first-application count.
 func autoApplyNextAction(
 	volumes bool,
 	aligned bool,
 	applied,
 	duplicateApplies int,
+	formalWritesStarted bool,
 ) string {
 	if !aligned {
 		return mcpContract(
@@ -268,7 +299,7 @@ func autoApplyNextAction(
 		)
 	}
 	if volumes {
-		if applied == 0 && duplicateApplies > 0 {
+		if applied == 0 && duplicateApplies > 0 && !formalWritesStarted {
 			return mcpContract(
 				textassets.ContractMaintainActionApplyDuplicateFinalProof,
 			)
@@ -277,7 +308,7 @@ func autoApplyNextAction(
 			textassets.ContractMaintainActionApplyFinalProof,
 		)
 	}
-	if applied == 0 && duplicateApplies > 0 {
+	if applied == 0 && duplicateApplies > 0 && !formalWritesStarted {
 		return mcpContract(
 			textassets.ContractMaintainActionApplyDuplicate,
 		)
