@@ -25,6 +25,10 @@ before Code), which completed without the rc6 deadlock:
   the first Database authoring batch directly. If Bootstrap cannot complete,
   Maintain stops with the redacted `database_bootstrap_stopped` diagnostic and
   keeps the manual `database cognition bootstrap` command in `next_commands`.
+  When two Maintain calls race, the one that finds the Volume already landed
+  reloads and returns the same Database batch with no `database_bootstrap` of
+  its own; a reload that fails after this call's own Bootstrap still reports
+  `database_bootstrap` and `formal_writes_started=true`.
   Non-auto modes (`review`, `off`, Legacy) remain read-only.
 - The Guide no longer says acceptance always bootstraps the Database Volume
   under auto: it does once Code is aligned, otherwise Bootstrap waits until
