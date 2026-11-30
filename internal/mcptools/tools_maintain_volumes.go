@@ -2,6 +2,7 @@ package mcptools
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -191,11 +192,16 @@ type maintainAutoBootstrapState struct {
 
 var beforeMaintainAutoBootstrap = func(string) {}
 
-// withLandedDatabaseBootstrap keeps a failed reload honest after this call's
-// Bootstrap already wrote the Database Volume: the error still reports the
-// landed Result and that formal writes started.
+// afterMaintainAutoBootstrap runs once this call's own Bootstrap has landed,
+// before the reload; tests use it to fail a later step.
+var afterMaintainAutoBootstrap = func(string) {}
+
+// withLandedDatabaseBootstrap keeps an error honest after this call's own
+// Bootstrap already wrote the Database Volume: whichever later step failed,
+// the result still reports the landed Result and that formal writes started,
+// in the structured content and in the text a text-only Host reads.
 func withLandedDatabaseBootstrap(failure *mcp.CallToolResult, landed *databasebootstrap.Result) *mcp.CallToolResult {
-	if failure == nil || landed == nil {
+	if failure == nil || landed == nil || !failure.IsError {
 		return failure
 	}
 	structured, _ := failure.StructuredContent.(map[string]any)
@@ -205,14 +211,22 @@ func withLandedDatabaseBootstrap(failure *mcp.CallToolResult, landed *databasebo
 	structured["formal_writes_started"] = true
 	structured["database_bootstrap"] = landed
 	failure.StructuredContent = structured
+	if wire, err := json.Marshal(map[string]any{"formal_writes_started": true, "database_bootstrap": landed}); err == nil {
+		failure.Content = append(failure.Content, &mcp.TextContent{Text: string(wire)})
+	}
 	return failure
 }
 
 func handleVolumeMaintain(root, serviceVersion, requestedScope string, includeInstructions bool, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
-	return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, loaded, refreshSession, 1, maintainAutoBootstrapState{})
+	autoBootstrap := &maintainAutoBootstrapState{}
+	// Every error return after this call's own Bootstrap landed, however deep
+	// in the reload chain, passes through here and keeps the landed write.
+	return withLandedDatabaseBootstrap(
+		handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, loaded, refreshSession, 1, autoBootstrap),
+		autoBootstrap.result)
 }
 
-func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, includeInstructions bool, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, attempt int, autoBootstrap maintainAutoBootstrapState) *mcp.CallToolResult {
+func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, includeInstructions bool, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, attempt int, autoBootstrap *maintainAutoBootstrapState) *mcp.CallToolResult {
 	start := time.Now()
 	if requestedScope != "" && requestedScope != cognition.ScopeCode && requestedScope != cognition.ScopeDatabase && requestedScope != cognition.ScopeAll {
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_scope_invalid"})
@@ -223,9 +237,19 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 	reload := func() *mcp.CallToolResult {
 		reloaded, failure := reloadMaintainContext(root, attempt)
 		if failure != nil {
-			return withLandedDatabaseBootstrap(failure, autoBootstrap.result)
+			return failure
 		}
 		return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, reloaded, refreshSession, attempt+1, autoBootstrap)
+	}
+	// Bootstrap is attempted at most once per call, so the reload that follows
+	// it is bounded on its own and not charged against maintainReloadAttempts,
+	// which counts siblings' Applies landing under this call.
+	reloadAfterBootstrap := func() *mcp.CallToolResult {
+		reloaded, failure := loadCognitionCtx(root)
+		if failure != nil {
+			return failResult(failure)
+		}
+		return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, reloaded, refreshSession, attempt, autoBootstrap)
 	}
 	// The snapshot the verdict was computed from binds the candidates: the
 	// digest a target had when it was judged missing or stale, with no second
@@ -287,12 +311,13 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 			databaseBootstrapStopped = &diagnostic
 		case bootResult != nil:
 			autoBootstrap.result = bootResult
-			return reload()
+			afterMaintainAutoBootstrap(root)
+			return reloadAfterBootstrap()
 		default:
 			// A concurrent caller created the Database Volume between this
 			// call's load and AutoBootstrap: the facts above are stale, so
 			// start over from the landed Volume instead of reporting them.
-			return reload()
+			return reloadAfterBootstrap()
 		}
 	}
 	refreshSession.RecordAlignedIdentity(

@@ -16,6 +16,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // buildAlignedCodeWithAcceptedSQLiteEvidenceRepo constructs a Volumes v1
@@ -240,15 +241,48 @@ func TestMaintainAutoBootstrapsDatabaseVolumeWhenCodeAligned(t *testing.T) {
 		}
 	})
 
-	t.Run("failed_reload_after_landing_reports_the_landed_bootstrap", func(t *testing.T) {
+	t.Run("failure_after_landing_reports_the_landed_bootstrap", func(t *testing.T) {
+		root := buildAlignedCodeWithAcceptedSQLiteEvidenceRepo(t, config.AutomationModeAuto)
+		prev := afterMaintainAutoBootstrap
+		afterMaintainAutoBootstrap = func(r string) {
+			// A later step fails after this call's Bootstrap wrote the Volume.
+			if err := os.WriteFile(filepath.Join(r, "aoci.meta.txt"), []byte("not a meta volume\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { afterMaintainAutoBootstrap = prev })
+		result := handleMaintainInput(root, "test", maintainIn{}, nil)
+		afterMaintainAutoBootstrap = prev
+		if !result.IsError {
+			t.Fatalf("a broken Meta after Bootstrap must fail the call: %#v", result.StructuredContent)
+		}
+		structured, _ := result.StructuredContent.(map[string]any)
+		landed, _ := structured["database_bootstrap"].(*databasebootstrap.Result)
+		if structured["formal_writes_started"] != true || landed == nil || landed.Status != databasebootstrap.StatusApplied {
+			t.Fatalf("the error must keep the landed bootstrap: %#v", result.StructuredContent)
+		}
+		var text strings.Builder
+		for _, c := range result.Content {
+			if tc, ok := c.(*mcp.TextContent); ok {
+				text.WriteString(tc.Text)
+			}
+		}
+		if !strings.Contains(text.String(), `"formal_writes_started":true`) || !strings.Contains(text.String(), landed.TransactionID) {
+			t.Fatalf("a text-only Host must see the landed bootstrap: %s", text.String())
+		}
+		if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); err != nil {
+			t.Fatalf("the Volume landed before the failure: %v", err)
+		}
+	})
+
+	t.Run("landed_bootstrap_leaves_successes_and_unrelated_failures_alone", func(t *testing.T) {
 		landed := &databasebootstrap.Result{Status: databasebootstrap.StatusApplied, TransactionID: "t"}
-		failure := withLandedDatabaseBootstrap(errResult(errInternal, "x", ""), landed)
-		structured, _ := failure.StructuredContent.(map[string]any)
-		if structured["formal_writes_started"] != true || structured["database_bootstrap"] != landed {
-			t.Fatalf("failed reload must keep the landed bootstrap: %#v", failure.StructuredContent)
+		ok := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "{}"}}}
+		if withLandedDatabaseBootstrap(ok, landed).StructuredContent != nil || len(ok.Content) != 1 {
+			t.Fatal("a successful result must stay untouched")
 		}
 		plain := errResult(errInternal, "x", "")
-		if withLandedDatabaseBootstrap(plain, nil).StructuredContent != nil {
+		if withLandedDatabaseBootstrap(plain, nil).StructuredContent != nil || len(plain.Content) != 1 {
 			t.Fatal("no landed bootstrap must leave the failure untouched")
 		}
 	})

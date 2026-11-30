@@ -179,11 +179,12 @@ When the Database Volume is absent, Maintain returns
 and issues Code authoring first while Code is not yet aligned. In auto mode,
 explicit Evidence acceptance runs the independent Database Cognition Bootstrap
 once Code is already aligned; if Code aligns later, the next auto-mode Maintain
-whose scope includes `database` runs that same Bootstrap automatically, attaches
+with no scope or `scope="all"` runs that same Bootstrap automatically, attaches
 `database_bootstrap`, and returns the first Database authoring batch directly
 (if Bootstrap cannot complete, Maintain stops with the redacted
 `database_bootstrap_stopped` diagnostic and keeps the manual bootstrap command
-in `next_commands`). In non-auto modes (`review`, `off`, or Legacy), Maintain
+in `next_commands`). In non-auto modes (`review`, `off`, or Legacy), and for an
+explicit `scope="database"` request, which reads saved Evidence only, Maintain
 remains read-only and returns `bootstrap_database_cognition` with the CLI
 bootstrap command. Bootstrap adds only the Database descriptor, marker-only
 Volume, and Baseline binding; Code is not rewritten, and model-authored table

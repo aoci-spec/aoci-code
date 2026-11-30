@@ -19,8 +19,8 @@ before Code), which completed without the rc6 deadlock:
   lock or write failure as `database_evidence_write_failed`; only a real
   `--snapshot-sha` mismatch is `database_snapshot_binding_mismatch`.
 - Under `automation.mode=auto`, when accepted Database Evidence is waiting on
-  Bootstrap after Code aligns, `aoci_maintain` (whose requested scope includes
-  `database`) now runs the shared Database Cognition Bootstrap automatically,
+  Bootstrap after Code aligns, `aoci_maintain` (with no scope or
+  `scope="all"`) now runs the shared Database Cognition Bootstrap automatically,
   reloads the new Database Volume, attaches `database_bootstrap`, and returns
   the first Database authoring batch directly. If Bootstrap cannot complete,
   Maintain stops with the redacted `database_bootstrap_stopped` diagnostic and
@@ -29,7 +29,8 @@ before Code), which completed without the rc6 deadlock:
   reloads and returns the same Database batch with no `database_bootstrap` of
   its own; a reload that fails after this call's own Bootstrap still reports
   `database_bootstrap` and `formal_writes_started=true`.
-  Non-auto modes (`review`, `off`, Legacy) remain read-only.
+  Non-auto modes (`review`, `off`, Legacy) and an explicit `scope="database"`
+  request remain read-only.
 - The Guide no longer says acceptance always bootstraps the Database Volume
   under auto: it does once Code is aligned, otherwise Bootstrap waits until
   Code finishes aligning (auto-mode `aoci_maintain` then runs Bootstrap and
