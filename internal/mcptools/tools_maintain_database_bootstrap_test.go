@@ -1,0 +1,320 @@
+package mcptools
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/aoci-spec/aoci-code/internal/baseline"
+	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/databasebootstrap"
+	"github.com/aoci-spec/aoci-code/internal/dbevidence"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
+)
+
+// buildAlignedCodeWithAcceptedSQLiteEvidenceRepo constructs a Volumes v1
+// Code-only repository whose Code cognition is aligned, whose SQLite source
+// has an accepted canonical snapshot in .aoci/database-baseline.json, and
+// whose Database Volume (aoci.database.txt) has not been bootstrapped yet.
+func buildAlignedCodeWithAcceptedSQLiteEvidenceRepo(t *testing.T, automationMode string) string {
+	t.Helper()
+	root := t.TempDir()
+	cfg := legacyTestConfig()
+	cfg.IndexPath = "aoci.txt"
+	if err := cfg.SetAutomationMode(automationMode); err != nil {
+		t.Fatal(err)
+	}
+	cfg.DatabaseSources = []dbevidence.SourceConfig{{
+		SourceID:   "local",
+		Engine:     dbevidence.EngineSQLite,
+		Path:       "data/app.db",
+		Namespaces: []string{"main"},
+		Enabled:    true,
+	}}
+	if err := config.Save(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("aoci.txt", cognition.RootManifestMarker+"\n#Format-Version: cognition-volumes/v1\n#Locale: zh-CN\n#Project: MCP bootstrap fixture\n#Global-Invariants: deterministic test-only bytes\n#Volume: id=meta kind=meta path=aoci.meta.txt format=meta-v1 depends=- state=enabled\n#Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=meta state=enabled\n")
+	write("aoci.meta.txt", cognition.MetaVolumeMarker+"\n#Object-Protocol: repository-cognition-object/v2\n#FRAS-Discipline: 2\n#FRAS-v2-Limits-Authority: machine-contract\n#S-Admission: non-inferable-and-error-preventing\n#Object-Kinds: code=file database=table\n#[Tag dictionary: code]\n#A Layer: C Code\n#B Module: D Domain\n#C Importance: 9 8 7 5 3 1\n#E Scale: L M S T\n#[Tag dictionary: database]\n#A Layer: D Database\n#B Module: B Business\n#C Importance: 9 8 7 5 3 1\n#E Scale: L M S T\n")
+	write("main.go", "package main\n")
+	write("aoci.code.txt", cognition.CodeVolumeMarker+"\n===Go sources/"+filepath.ToSlash(root)+"/===\nmain.go[CD9S]: F:run the fixture | R:aoci.meta.txt | A:main | S:Keep execution deterministic\n")
+
+	snapFiles, _, err := baseline.Snapshot(root, cfg.WalkOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := baseline.Save(root, baseline.NewBaseline(snapFiles)); err != nil {
+		t.Fatal(err)
+	}
+
+	manifest := dbevidence.SourceManifest{
+		Version:           dbevidence.SourceManifestVersion,
+		SourceID:          "local",
+		Engine:            dbevidence.EngineSQLite,
+		Database:          "data/app.db",
+		Namespaces:        []string{"main"},
+		IncludeNamespaces: []string{},
+		ExcludeNamespaces: []string{},
+		IncludeTables:     []string{},
+		ExcludeTables:     []string{},
+		CaseSemantics:     dbevidence.CaseSemantics{IdentifierCase: "preserve_ascii_case_insensitive"},
+		BusinessDataRead:  false,
+	}
+	table := dbevidence.TableEvidence{
+		Version:           dbevidence.EvidenceVersion,
+		ObjectRef:         "database://local/main/items",
+		Engine:            dbevidence.EngineSQLite,
+		SourceID:          "local",
+		Database:          "data/app.db",
+		Namespace:         "main",
+		Name:              "items",
+		Kind:              "base_table",
+		Columns:           []dbevidence.Column{{Ordinal: 1, Name: "id", NativeType: "INTEGER", CanonicalType: "integer", Nullable: false}},
+		PrimaryKey:        &dbevidence.KeyConstraint{Name: "sqlite_primary_key", Columns: []string{"id"}},
+		UniqueConstraints: []dbevidence.KeyConstraint{},
+		ForeignKeys:       []dbevidence.ForeignKey{},
+		Checks:            []dbevidence.CheckConstraint{},
+		Indexes:           []dbevidence.Index{},
+	}
+	snapshot, files, err := dbevidence.BuildSnapshot(manifest, []dbevidence.TableEvidence{table})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbevidence.AcceptSnapshot(root, snapshot, snapshot.SourceSnapshotSHA256); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestMaintainAutoBootstrapsDatabaseVolumeWhenCodeAligned(t *testing.T) {
+	t.Run("auto_mode_bootstraps_and_returns_database_candidates", func(t *testing.T) {
+		root := buildAlignedCodeWithAcceptedSQLiteEvidenceRepo(t, config.AutomationModeAuto)
+		if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); !os.IsNotExist(err) {
+			t.Fatalf("fixture must start without aoci.database.txt: %v", err)
+		}
+
+		raw := resText(t, handleMaintainInput(root, "test", maintainIn{}, nil))
+		var got volumeMaintainResult
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatalf("unmarshal maintain result: %v\n%s", err, raw)
+		}
+		if got.Status != autoStatusRepairRequired || got.Result != volumegovernance.ResultAuthoringRequired || got.Aligned {
+			t.Fatalf("auto maintain must return database authoring batch directly: status=%s result=%s aligned=%t next=%s stopped=%+v",
+				got.Status, got.Result, got.Aligned, got.NextAction, got.DatabaseBootstrapStopped)
+		}
+		if len(got.Candidates) != 1 || got.Candidates[0].Domain != cognition.ScopeDatabase ||
+			got.Candidates[0].ObjectRef != "database://local/main/items" {
+			t.Fatalf("expected 1 database candidate after auto bootstrap, got %+v", got.Candidates)
+		}
+		if got.DatabasePlan == nil || got.DatabasePlan.BatchID == "" {
+			t.Fatalf("expected database_plan after auto bootstrap: %#v", got.DatabasePlan)
+		}
+		if got.DatabaseBootstrap == nil || got.DatabaseBootstrap.Status != databasebootstrap.StatusApplied ||
+			!got.DatabaseBootstrap.DatabaseReady || got.DatabaseBootstrap.DatabaseEntryCount != 0 ||
+			got.DatabaseBootstrap.TransactionID == "" || got.DatabaseBootstrap.RootSHA256 == "" ||
+			got.DatabaseBootstrap.BaselineSHA256 == "" {
+			t.Fatalf("expected database_bootstrap result matching CLI accept shape, got %#v", got.DatabaseBootstrap)
+		}
+		if got.DatabaseBootstrapStopped != nil {
+			t.Fatalf("successful auto bootstrap must omit database_bootstrap_stopped: %#v", got.DatabaseBootstrapStopped)
+		}
+
+		if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); err != nil {
+			t.Fatalf("expected aoci.database.txt on disk after auto bootstrap: %v", err)
+		}
+		rootText := volumeFileText(t, root, "aoci.txt")
+		if !strings.Contains(rootText, "id=database") {
+			t.Fatalf("Root aoci.txt was not updated with database descriptor:\n%s", rootText)
+		}
+		base, exists, err := baseline.Load(root)
+		if err != nil || !exists || base == nil {
+			t.Fatalf("baseline load after auto bootstrap: exists=%t err=%v", exists, err)
+		}
+		if _, ok := base.Files["aoci.database.txt"]; !ok {
+			t.Fatal("baseline.json does not bind aoci.database.txt after auto bootstrap")
+		}
+	})
+
+	t.Run("review_mode_stays_stopped_with_manual_command_and_zero_writes", func(t *testing.T) {
+		for _, mode := range []string{config.AutomationModeReview, config.AutomationModeOff} {
+			t.Run(mode, func(t *testing.T) {
+				root := buildAlignedCodeWithAcceptedSQLiteEvidenceRepo(t, mode)
+				rootBefore := volumeFileText(t, root, "aoci.txt")
+				baselineBefore := volumeFileText(t, root, ".aoci/baseline.json")
+				bootCalled := false
+				prev := beforeMaintainAutoBootstrap
+				beforeMaintainAutoBootstrap = func(string) { bootCalled = true }
+				t.Cleanup(func() { beforeMaintainAutoBootstrap = prev })
+
+				raw := resText(t, handleMaintainInput(root, "test", maintainIn{}, nil))
+				beforeMaintainAutoBootstrap = prev
+				if bootCalled {
+					t.Fatalf("%s mode must not attempt AutoBootstrap", mode)
+				}
+				var got volumeMaintainResult
+				if err := json.Unmarshal([]byte(raw), &got); err != nil {
+					t.Fatalf("unmarshal maintain result: %v\n%s", err, raw)
+				}
+				if got.Status != autoStatusStopped || got.Result != volumegovernance.ResultEvidenceRequired ||
+					got.Aligned || got.NextAction != machinecontract.DatabaseCognitionActionBootstrapVolume {
+					t.Fatalf("%s mode must stop at bootstrap_database_cognition: status=%s result=%s next=%s",
+						mode, got.Status, got.Result, got.NextAction)
+				}
+				if len(got.Candidates) != 0 || got.DatabaseBootstrap != nil || got.DatabaseBootstrapStopped != nil {
+					t.Fatalf("%s mode must not bootstrap or emit candidates: candidates=%d boot=%#v stopped=%#v",
+						mode, len(got.Candidates), got.DatabaseBootstrap, got.DatabaseBootstrapStopped)
+				}
+				if !strings.Contains(strings.Join(got.NextCommands, "\n"), machinecontract.RemediationCommandDatabaseBootstrap) {
+					t.Fatalf("%s mode must name manual bootstrap command in next_commands: %v", mode, got.NextCommands)
+				}
+				if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); !os.IsNotExist(err) {
+					t.Fatalf("%s mode must not create aoci.database.txt: %v", mode, err)
+				}
+				if volumeFileText(t, root, "aoci.txt") != rootBefore || volumeFileText(t, root, ".aoci/baseline.json") != baselineBefore {
+					t.Fatalf("%s mode mutated Root or Baseline", mode)
+				}
+			})
+		}
+	})
+
+	t.Run("scope_code_excludes_database_bootstrap", func(t *testing.T) {
+		root := buildAlignedCodeWithAcceptedSQLiteEvidenceRepo(t, config.AutomationModeAuto)
+		raw := resText(t, handleMaintainInput(root, "test", maintainIn{Scope: cognition.ScopeCode}, nil))
+		var got volumeMaintainResult
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatalf("unmarshal maintain result: %v\n%s", err, raw)
+		}
+		if got.DatabaseBootstrap != nil || got.Status != autoStatusStopped ||
+			got.NextAction != machinecontract.DatabaseCognitionActionBootstrapVolume {
+			t.Fatalf("scope=code must not auto-bootstrap Database Volume: status=%s next=%s boot=%#v",
+				got.Status, got.NextAction, got.DatabaseBootstrap)
+		}
+		if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); !os.IsNotExist(err) {
+			t.Fatalf("scope=code created aoci.database.txt: %v", err)
+		}
+	})
+
+	t.Run("bootstrap_failure_reports_whitelisted_diagnostic_and_manual_fallback", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			skip   func(*testing.T)
+			inject func(*testing.T, string)
+		}{
+			{
+				name: "symlink_evidence_baseline",
+				skip: func(t *testing.T) {
+					if runtime.GOOS == "windows" {
+						t.Skip("POSIX symlink test")
+					}
+				},
+				inject: func(t *testing.T, root string) {
+					baselinePath := dbevidence.BaselinePath(root)
+					raw, err := os.ReadFile(baselinePath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(baselinePath+".real", raw, 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Remove(baselinePath); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(filepath.Base(baselinePath)+".real", baselinePath); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "corrupt_evidence_baseline",
+				inject: func(t *testing.T, root string) {
+					if err := os.WriteFile(dbevidence.BaselinePath(root), []byte("{corrupt"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "ambiguous_pending_bootstrap_receipts",
+				inject: func(t *testing.T, root string) {
+					dir := filepath.Join(root, ".aoci", "transactions")
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					for _, name := range []string{"database-bootstrap-111111111111111111111111.json", "database-bootstrap-222222222222222222222222.json"} {
+						if err := os.WriteFile(filepath.Join(dir, name), []byte("{}\n"), 0o644); err != nil {
+							t.Fatal(err)
+						}
+					}
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.skip != nil {
+					tc.skip(t)
+				}
+				root := buildAlignedCodeWithAcceptedSQLiteEvidenceRepo(t, config.AutomationModeAuto)
+				prev := beforeMaintainAutoBootstrap
+				beforeMaintainAutoBootstrap = func(r string) { tc.inject(t, r) }
+				t.Cleanup(func() { beforeMaintainAutoBootstrap = prev })
+
+				raw := resText(t, handleMaintainInput(root, "test", maintainIn{}, nil))
+				beforeMaintainAutoBootstrap = prev
+
+				var got volumeMaintainResult
+				if err := json.Unmarshal([]byte(raw), &got); err != nil {
+					t.Fatalf("unmarshal maintain result: %v\n%s", err, raw)
+				}
+				if got.Status != autoStatusStopped || got.Aligned || got.Result != volumegovernance.ResultEvidenceRequired ||
+					got.NextAction != machinecontract.DatabaseCognitionActionBootstrapVolume {
+					t.Fatalf("failed auto bootstrap must keep stopped bootstrap verdict: status=%s result=%s next=%s",
+						got.Status, got.Result, got.NextAction)
+				}
+				if got.DatabaseBootstrap != nil || got.DatabaseBootstrapStopped == nil ||
+					got.DatabaseBootstrapStopped.CauseCode == "" || got.DatabaseBootstrapStopped.SafeNextAction == "" {
+					t.Fatalf("expected whitelisted database_bootstrap_stopped diagnostic: boot=%#v stopped=%#v",
+						got.DatabaseBootstrap, got.DatabaseBootstrapStopped)
+				}
+				// Verify database_bootstrap_stopped contains ONLY Diagnostic's whitelisted keys.
+				var wire map[string]any
+				if err := json.Unmarshal([]byte(raw), &wire); err != nil {
+					t.Fatal(err)
+				}
+				stoppedMap, ok := wire["database_bootstrap_stopped"].(map[string]any)
+				if !ok || len(stoppedMap) != 2 {
+					t.Fatalf("database_bootstrap_stopped must carry only cause_code and safe_next_action: %#v", wire["database_bootstrap_stopped"])
+				}
+				if _, ok := stoppedMap["cause_code"]; !ok {
+					t.Fatalf("missing cause_code: %#v", stoppedMap)
+				}
+				if _, ok := stoppedMap["safe_next_action"]; !ok {
+					t.Fatalf("missing safe_next_action: %#v", stoppedMap)
+				}
+				if strings.Contains(got.DatabaseBootstrapStopped.CauseCode, root) ||
+					strings.Contains(got.DatabaseBootstrapStopped.SafeNextAction, root) {
+					t.Fatalf("diagnostic must not leak repository paths: %#v", got.DatabaseBootstrapStopped)
+				}
+				if !strings.Contains(strings.Join(got.NextCommands, "\n"), machinecontract.RemediationCommandDatabaseBootstrap) {
+					t.Fatalf("failed auto bootstrap must keep manual bootstrap fallback command: %v", got.NextCommands)
+				}
+				if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); !os.IsNotExist(err) {
+					t.Fatalf("failed auto bootstrap must not create aoci.database.txt: %v", err)
+				}
+			})
+		}
+	})
+}
