@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
@@ -206,6 +207,49 @@ func TestMaintainAutoBootstrapsDatabaseVolumeWhenCodeAligned(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); !os.IsNotExist(err) {
 			t.Fatalf("scope=code created aoci.database.txt: %v", err)
+		}
+	})
+
+	t.Run("concurrent_landing_reloads_to_database_batch", func(t *testing.T) {
+		root := buildAlignedCodeWithAcceptedSQLiteEvidenceRepo(t, config.AutomationModeAuto)
+		prev := beforeMaintainAutoBootstrap
+		beforeMaintainAutoBootstrap = func(r string) {
+			// Another host's Maintain wins and lands the Volume first.
+			if result, _, err := databasebootstrap.AutoBootstrap(r, time.Now()); err != nil || result == nil {
+				t.Fatalf("concurrent bootstrap: result=%#v err=%v", result, err)
+			}
+		}
+		t.Cleanup(func() { beforeMaintainAutoBootstrap = prev })
+		raw := resText(t, handleMaintainInput(root, "test", maintainIn{}, nil))
+		beforeMaintainAutoBootstrap = prev
+		var got volumeMaintainResult
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatalf("unmarshal maintain result: %v\n%s", err, raw)
+		}
+		if got.Status != autoStatusRepairRequired || got.Result != volumegovernance.ResultAuthoringRequired ||
+			got.NextAction == machinecontract.DatabaseCognitionActionBootstrapVolume {
+			t.Fatalf("loser must reload onto the landed Volume, not report stale facts: status=%s result=%s next=%s stopped=%#v",
+				got.Status, got.Result, got.NextAction, got.DatabaseBootstrapStopped)
+		}
+		if got.DatabaseBootstrap != nil || got.DatabaseBootstrapStopped != nil {
+			t.Fatalf("loser wrote nothing and must not claim or deny a bootstrap: boot=%#v stopped=%#v",
+				got.DatabaseBootstrap, got.DatabaseBootstrapStopped)
+		}
+		if len(got.Candidates) != 1 || got.Candidates[0].Domain != cognition.ScopeDatabase {
+			t.Fatalf("loser must receive the database batch: %+v", got.Candidates)
+		}
+	})
+
+	t.Run("failed_reload_after_landing_reports_the_landed_bootstrap", func(t *testing.T) {
+		landed := &databasebootstrap.Result{Status: databasebootstrap.StatusApplied, TransactionID: "t"}
+		failure := withLandedDatabaseBootstrap(errResult(errInternal, "x", ""), landed)
+		structured, _ := failure.StructuredContent.(map[string]any)
+		if structured["formal_writes_started"] != true || structured["database_bootstrap"] != landed {
+			t.Fatalf("failed reload must keep the landed bootstrap: %#v", failure.StructuredContent)
+		}
+		plain := errResult(errInternal, "x", "")
+		if withLandedDatabaseBootstrap(plain, nil).StructuredContent != nil {
+			t.Fatal("no landed bootstrap must leave the failure untouched")
 		}
 	})
 

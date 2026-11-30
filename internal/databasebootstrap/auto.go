@@ -71,5 +71,24 @@ func AutoBootstrap(root string, now time.Time) (*Result, *Deferred, error) {
 		return nil, nil, err
 	}
 	result, err := Apply(root, preview)
-	return result, nil, err
+	return landedByConcurrentCaller(root, cfg, result, err)
+}
+
+// landedByConcurrentCaller turns Apply's locked-replay mismatch into "nothing
+// to do" when the Database Volume is present on disk afterwards: a concurrent
+// caller won the index lock and landed Bootstrap first, so the replay found it
+// no longer required. The mismatch fails before staging, so this caller wrote
+// nothing. Any other failure, including one after staging began, is returned
+// unchanged so Recovery stays visible.
+func landedByConcurrentCaller(root string, cfg *config.Config, result *Result, err error) (*Result, *Deferred, error) {
+	if err == nil {
+		return result, nil, nil
+	}
+	if err.Error() != errPreviewReplayMismatch {
+		return nil, nil, err
+	}
+	if set, loadErr := cognition.Load(root, cfg.IndexPath); loadErr == nil && set != nil && set.Volumes[cognition.ScopeDatabase] != nil {
+		return nil, nil, nil
+	}
+	return nil, nil, err
 }

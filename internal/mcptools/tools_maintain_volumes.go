@@ -191,6 +191,23 @@ type maintainAutoBootstrapState struct {
 
 var beforeMaintainAutoBootstrap = func(string) {}
 
+// withLandedDatabaseBootstrap keeps a failed reload honest after this call's
+// Bootstrap already wrote the Database Volume: the error still reports the
+// landed Result and that formal writes started.
+func withLandedDatabaseBootstrap(failure *mcp.CallToolResult, landed *databasebootstrap.Result) *mcp.CallToolResult {
+	if failure == nil || landed == nil {
+		return failure
+	}
+	structured, _ := failure.StructuredContent.(map[string]any)
+	if structured == nil {
+		structured = map[string]any{}
+	}
+	structured["formal_writes_started"] = true
+	structured["database_bootstrap"] = landed
+	failure.StructuredContent = structured
+	return failure
+}
+
 func handleVolumeMaintain(root, serviceVersion, requestedScope string, includeInstructions bool, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
 	return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, loaded, refreshSession, 1, maintainAutoBootstrapState{})
 }
@@ -206,7 +223,7 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 	reload := func() *mcp.CallToolResult {
 		reloaded, failure := reloadMaintainContext(root, attempt)
 		if failure != nil {
-			return failure
+			return withLandedDatabaseBootstrap(failure, autoBootstrap.result)
 		}
 		return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, reloaded, refreshSession, attempt+1, autoBootstrap)
 	}
@@ -270,6 +287,11 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 			databaseBootstrapStopped = &diagnostic
 		case bootResult != nil:
 			autoBootstrap.result = bootResult
+			return reload()
+		default:
+			// A concurrent caller created the Database Volume between this
+			// call's load and AutoBootstrap: the facts above are stale, so
+			// start over from the landed Volume instead of reporting them.
 			return reload()
 		}
 	}
