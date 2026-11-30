@@ -428,3 +428,43 @@ func mustRead(t *testing.T, path string) []byte {
 	}
 	return data
 }
+
+// A concurrent caller that won the index lock lands Bootstrap first: the
+// loser's locked replay mismatches before staging, and AutoBootstrap reports
+// nothing to do instead of a stopped diagnostic. A replay mismatch with no
+// landed Volume still fails.
+func TestAutoBootstrapTreatsConcurrentLandingAsNothingToDo(t *testing.T) {
+	root := codeOnlyFixture(t)
+	cfg, err := config.LoadReadOnly(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := landedByConcurrentCaller(root, cfg, nil, errors.New(errPreviewReplayMismatch)); err == nil ||
+		err.Error() != errPreviewReplayMismatch {
+		t.Fatalf("replay mismatch without a landed Volume must still fail: %v", err)
+	}
+	winner, err := Prepare(root, time.Unix(1_700_000_000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loser, err := Prepare(root, time.Unix(1_700_000_100, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(root, winner); err != nil {
+		t.Fatal(err)
+	}
+	_, applyErr := Apply(root, loser)
+	if applyErr == nil || applyErr.Error() != errPreviewReplayMismatch {
+		t.Fatalf("the loser's locked replay must mismatch before staging: %v", applyErr)
+	}
+	if result, deferred, err := landedByConcurrentCaller(root, cfg, nil, applyErr); result != nil || deferred != nil || err != nil {
+		t.Fatalf("concurrent landing must read as nothing to do: result=%#v deferred=%#v err=%v", result, deferred, err)
+	}
+	if result, deferred, err := AutoBootstrap(root, time.Unix(1_700_000_200, 0)); result != nil || deferred != nil || err != nil {
+		t.Fatalf("AutoBootstrap with a landed Volume must be nothing to do: result=%#v deferred=%#v err=%v", result, deferred, err)
+	}
+	if _, _, err := landedByConcurrentCaller(root, cfg, nil, errors.New("database_bootstrap_other")); err == nil {
+		t.Fatal("failures other than the replay mismatch must pass through")
+	}
+}

@@ -2,6 +2,54 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## v0.2.0-rc8
+
+The eighth 0.2.0 candidate follows a fourth real-host first build: a Claude
+Code session rebuilt RuoYi-Vue-Plus with its MySQL schema on rc7, accepting the
+database Evidence before any Code Entry, and finished without the rc6 deadlock.
+What it still found confusing is fixed here. Once Code is aligned, auto-mode
+Maintain bootstraps the Database Volume itself and hands out the first Database
+batch in the same call, so there is no manual command between the last Code
+batch and the first table. Evidence that is accepted but waiting on Bootstrap
+reads as current, and `database baseline accept` names the real cause of a
+failure instead of reporting every one as a snapshot mismatch.
+
+- With Evidence accepted and the Database Volume not yet bootstrapped,
+  `database_evidence` now reports `state=cognition_current` and
+  `baseline_current=true` instead of `evidence_required` beside
+  `accepted_sources=1`. The governance verdict and next action are unchanged.
+- A symlinked or otherwise non-regular `.aoci/database-baseline.json` is
+  invalid for assessment as it already was for Bootstrap, so governance no
+  longer routes to a Bootstrap that then refuses it.
+- `aoci database baseline accept` reports an unreadable Evidence Baseline as
+  `database_evidence_baseline_invalid` with the restore-or-remove step, and a
+  lock or write failure as `database_evidence_write_failed`; only a real
+  `--snapshot-sha` mismatch is `database_snapshot_binding_mismatch`.
+- Under `automation.mode=auto`, when accepted Database Evidence is waiting on
+  Bootstrap after Code aligns, `aoci_maintain` (with no scope or
+  `scope="all"`) now runs the shared Database Cognition Bootstrap automatically,
+  reloads the new Database Volume, attaches `database_bootstrap`, and returns
+  the first Database authoring batch directly. If Bootstrap cannot complete,
+  Maintain stops with the redacted `database_bootstrap_stopped` diagnostic and
+  keeps the manual `database cognition bootstrap` command in `next_commands`.
+  When two Maintain calls race, the one that finds the Volume already landed
+  reloads and returns the same Database batch with no `database_bootstrap` of
+  its own; a reload that fails after this call's own Bootstrap still reports
+  `database_bootstrap` and `formal_writes_started=true`.
+  Non-auto modes (`review`, `off`, Legacy) and an explicit `scope="database"`
+  request remain read-only.
+- The Guide no longer says acceptance always bootstraps the Database Volume
+  under auto: it does once Code is aligned, otherwise Bootstrap waits until
+  Code finishes aligning (auto-mode `aoci_maintain` then runs Bootstrap and
+  issues the Database batch directly; non-auto modes name the manual command).
+  README and the delivery doc state that `init --agent claude` writes
+  `chunk_tokens` 12000 when it creates the configuration.
+
+Upgrading from rc7 needs no step: no format, receipt, or Baseline shape
+changed. After downgrading to rc7, auto-mode Maintain again stops at
+`bootstrap_database_cognition`; run the `database cognition bootstrap` command
+it names. The rc7 known limitations below still apply.
+
 ## v0.2.0-rc7
 
 The seventh 0.2.0 candidate fixes what a third real-host first build exposed:

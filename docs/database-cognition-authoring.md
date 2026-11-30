@@ -174,12 +174,23 @@ Orphans stop for review and are never removed automatically; the explicit
 `aoci_remove_entry` orphan removal is the only way to remove one, and R
 references from other Entries do not block it. Missing or invalid
 Evidence stops authoring rather than being interpreted as an empty database.
-An absent Database Volume remains read-only during Maintain. It returns
+When the Database Volume is absent, Maintain returns
 `snapshot_or_repair_evidence` until every enabled source has accepted Evidence,
-then `bootstrap_database_cognition`. In auto mode, explicit Evidence acceptance
-uses the independent Database Cognition Bootstrap to add only the Database
-descriptor, marker-only Volume, and Baseline binding. Code is not rewritten;
-model-authored table FRAS continues through ordinary Database Maintain.
+and issues Code authoring first while Code is not yet aligned. In auto mode,
+explicit Evidence acceptance runs the independent Database Cognition Bootstrap
+once Code is already aligned; if Code aligns later, the next auto-mode Maintain
+with no scope or `scope="all"` runs that same Bootstrap automatically, attaches
+`database_bootstrap`, and returns the first Database authoring batch directly
+(if Bootstrap cannot complete, Maintain stops with the redacted
+`database_bootstrap_stopped` diagnostic and keeps the manual bootstrap command
+in `next_commands`). In non-auto modes (`review` or `off`) Maintain remains
+read-only and returns `bootstrap_database_cognition` with the CLI bootstrap
+command in `next_commands`; a Legacy layout gets the read-only migration stop.
+An explicit `scope="database"` request reads saved Evidence only, stays
+read-only, and returns `next_action` `bootstrap_database_cognition` without
+`next_commands`. Bootstrap adds only the Database descriptor, marker-only
+Volume, and Baseline binding; Code is not rewritten, and model-authored table
+FRAS continues through ordinary Maintain.
 The public command and write boundary is defined by the
 [`AOCI-CODE CLI Runtime Contract`](../spec/public/aoci-code-cli-runtime-v1.txt) and
 the live capability manifest. Internal lifecycle derivation is not part of the
@@ -220,7 +231,7 @@ Supported:
 
 Not supported:
 
-- Database Volume creation by Maintain or Database Entry Apply;
+- Database Volume creation by Database Entry Apply, or by Maintain outside the auto-mode Database Cognition Bootstrap;
 - Meta or Code writes during Database Bootstrap;
 - Legacy-to-Volumes migration;
 - View, trigger, procedure, function, or event cognition;

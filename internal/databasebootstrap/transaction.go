@@ -23,6 +23,10 @@ import (
 
 var transactionFault = func(string) error { return nil }
 
+// errPreviewReplayMismatch is the locked replay of Prepare disagreeing with
+// the Preview; it is raised before any staging write.
+const errPreviewReplayMismatch = "database_bootstrap_preview_replay_mismatch"
+
 func Pending(root string) ([]string, error) {
 	return cognitiontxn.PendingForOperation(root, Operation)
 }
@@ -76,7 +80,7 @@ func Apply(root string, preview *Preview) (*Result, error) {
 		}
 		replayed, err := prepare(absRoot, preparedAt)
 		if err != nil || !samePreview(replayed, preview) {
-			return nil, fmt.Errorf("database_bootstrap_preview_replay_mismatch")
+			return nil, errors.New(errPreviewReplayMismatch)
 		}
 		staging, err := cognitiontxn.Stage(absRoot, Operation, transactionID, []cognitiontxn.Postimage{
 			{Path: preview.DatabasePath, SHA: preview.DatabasePostimageSHA256, Data: []byte(preview.DatabasePostimage)},

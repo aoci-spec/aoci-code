@@ -1189,6 +1189,12 @@ func assessDeclaredSourcesWithoutVolume(facts *Facts, cfg *config.Config) {
 		}
 	}
 	if assessment.NextAction == machinecontract.DatabaseCognitionActionBootstrapVolume {
+		// Every collectable source is accepted and current; what is owed is
+		// the Volume, not Evidence. The subfield said evidence_required with
+		// accepted_sources=1 beside it, which the 2026-11-30 host build read
+		// as the accept not having taken (the verdict above is unchanged).
+		facts.DatabaseEvidence.State = machinecontract.DatabaseCognitionCurrent
+		facts.DatabaseEvidence.BaselineCurrent = true
 		facts.Findings = append(facts.Findings, Finding{Code: "database_evidence_bootstrap_required", Domain: cognition.ScopeDatabase})
 	}
 }

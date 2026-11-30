@@ -3,6 +3,7 @@ package volumegovernance
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
@@ -120,9 +121,43 @@ func TestDeclaredSourceWithoutVolumeRequiresEvidenceThenBootstrap(t *testing.T) 
 	}
 	facts = assess()
 	if facts.GovernanceAligned || facts.Result != ResultEvidenceRequired ||
-		facts.NextRequiredAction != machinecontract.DatabaseCognitionActionBootstrapVolume || facts.DatabaseEvidence.Accepted != 1 {
+		facts.NextRequiredAction != machinecontract.DatabaseCognitionActionBootstrapVolume || facts.DatabaseEvidence.Accepted != 1 ||
+		facts.DatabaseEvidence.State != machinecontract.DatabaseCognitionCurrent || !facts.DatabaseEvidence.BaselineCurrent {
 		t.Fatalf("accepted Evidence without a Volume did not route to bootstrap: result=%s next=%s evidence=%+v findings=%+v",
 			facts.Result, facts.NextRequiredAction, facts.DatabaseEvidence, facts.Findings)
+	}
+
+	// A symlinked Evidence Baseline is what Bootstrap refuses, so it is not
+	// current here either (rv99); the same bytes as a regular file are.
+	if runtime.GOOS != "windows" {
+		baselinePath := dbevidence.BaselinePath(root)
+		raw, err := os.ReadFile(baselinePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(baselinePath+".real", raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(baselinePath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Base(baselinePath)+".real", baselinePath); err != nil {
+			t.Fatal(err)
+		}
+		facts = assess()
+		if facts.NextRequiredAction == machinecontract.DatabaseCognitionActionBootstrapVolume || facts.DatabaseEvidence.BaselineCurrent ||
+			facts.DatabaseEvidence.State == machinecontract.DatabaseCognitionCurrent {
+			t.Fatalf("a symlinked Evidence Baseline routed to bootstrap: next=%s evidence=%+v", facts.NextRequiredAction, facts.DatabaseEvidence)
+		}
+		if err := os.Remove(baselinePath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(baselinePath+".real", baselinePath); err != nil {
+			t.Fatal(err)
+		}
+		if facts = assess(); facts.NextRequiredAction != machinecontract.DatabaseCognitionActionBootstrapVolume || !facts.DatabaseEvidence.BaselineCurrent {
+			t.Fatalf("the restored regular Evidence Baseline did not route to bootstrap: next=%s evidence=%+v", facts.NextRequiredAction, facts.DatabaseEvidence)
+		}
 	}
 
 	// A disabled source governs nothing before a Volume exists.
