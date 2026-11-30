@@ -132,9 +132,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc7",
-    "date": "2026-11-29",
-    "evidence": ".aoci/dev-tools/axis-released-020rc7.txt (released 0.2.0-rc7 over v0.2.0-rc6,v0.2.0-rc7: 160 passed, 0 failed)"
+    "version": "v0.2.0-rc8",
+    "date": "2026-11-30",
+    "evidence": ".aoci/dev-tools/axis-released-020rc8.txt (released 0.2.0-rc8 over v0.2.0-rc7,v0.2.0-rc8: 160 passed, 0 failed)"
    }
   },
   {
