@@ -183,10 +183,12 @@ with no scope or `scope="all"` runs that same Bootstrap automatically, attaches
 `database_bootstrap`, and returns the first Database authoring batch directly
 (if Bootstrap cannot complete, Maintain stops with the redacted
 `database_bootstrap_stopped` diagnostic and keeps the manual bootstrap command
-in `next_commands`). In non-auto modes (`review`, `off`, or Legacy), and for an
-explicit `scope="database"` request, which reads saved Evidence only, Maintain
-remains read-only and returns `bootstrap_database_cognition` with the CLI
-bootstrap command. Bootstrap adds only the Database descriptor, marker-only
+in `next_commands`). In non-auto modes (`review` or `off`) Maintain remains
+read-only and returns `bootstrap_database_cognition` with the CLI bootstrap
+command in `next_commands`; a Legacy layout gets the read-only migration stop.
+An explicit `scope="database"` request reads saved Evidence only, stays
+read-only, and returns `next_action` `bootstrap_database_cognition` without
+`next_commands`. Bootstrap adds only the Database descriptor, marker-only
 Volume, and Baseline binding; Code is not rewritten, and model-authored table
 FRAS continues through ordinary Maintain.
 The public command and write boundary is defined by the

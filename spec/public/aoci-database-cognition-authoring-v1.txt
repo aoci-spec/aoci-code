@@ -65,10 +65,11 @@ automatically, reloads the new Volume, attaches the resulting database_bootstrap
 record, and returns the first Database authoring batch directly (if Bootstrap
 cannot complete, Maintain stays stopped with the redacted
 database_bootstrap_stopped diagnostic and keeps the manual bootstrap command in
-next_commands). In non-auto modes (review, off, or Legacy), and for an
-explicit scope database request, which reads saved Evidence only, Maintain
-remains read-only and returns bootstrap_database_cognition with its CLI command
-in next_commands. Bootstrap creates
+next_commands). In non-auto modes (review or off) Maintain remains read-only
+and returns bootstrap_database_cognition with its CLI command in next_commands;
+a Legacy layout gets the read-only migration stop. An explicit scope database
+request reads saved Evidence only, stays read-only, and returns next_action
+bootstrap_database_cognition without next_commands. Bootstrap creates
 the Database descriptor and marker-only Volume under the Database Cognition
 Bootstrap contract. D1 Database Entry Apply itself does not create, delete, or
 declare a Volume; write Root or Meta; migrate a Legacy repository; infer a
@@ -157,8 +158,9 @@ Volume routes to snapshot_or_repair_evidence when Evidence is missing. With
 accepted Evidence, required Observe review and Code authoring stay ahead of
 bootstrap_database_cognition; once Code is aligned, auto-mode Maintain with no
 scope or scope all runs Database Cognition Bootstrap and returns the Database
-authoring batch directly, while non-auto modes and an explicit scope database
-request still return bootstrap_database_cognition with its CLI command. A current state needs no
+authoring batch directly, while non-auto modes still return
+bootstrap_database_cognition with its CLI command and an explicit scope
+database request returns that next_action alone. A current state needs no
 action.
 
 The Evidence Bundle version remains database-evidence-bundle/v1 and includes
