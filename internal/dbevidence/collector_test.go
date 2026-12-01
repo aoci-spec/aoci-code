@@ -517,7 +517,7 @@ func mockMySQLResult(query string) ([]string, [][]driver.Value) {
 	case mysqlForeignKeysSQL:
 		return []string{"schema", "table", "name", "ordinal", "column", "ref_schema", "ref_table", "ref_column", "update", "delete"}, nil
 	case mysqlChecksSQL:
-		return []string{"schema", "table", "name", "check"}, nil
+		return []string{"schema", "table", "name", "check", "enforced"}, nil
 	case mysqlIndexesSQL, mysqlIndexesPre8013SQL:
 		return []string{"schema", "table", "name", "non_unique", "position", "column", "expression", "prefix", "collation", "method", "visible"}, [][]driver.Value{{"aoci_test", "Order Items", "name_prefix", int64(1), int64(1), "select", nil, int64(12), "A", "BTREE", "NO"}}
 	case mysqlIndexesPre80SQL:

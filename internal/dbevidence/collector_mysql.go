@@ -217,11 +217,14 @@ func mysqlChecks(ctx context.Context, tx *sql.Tx, _ SourceConfig, tables map[str
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var namespace, tableName, name, expression string
-		if err := rows.Scan(&namespace, &tableName, &name, &expression); err != nil {
+		var namespace, tableName, name, expression, enforced string
+		if err := rows.Scan(&namespace, &tableName, &name, &expression, &enforced); err != nil {
 			return err
 		}
 		if table := tables[tableKey(namespace, tableName)]; table != nil {
+			if enforced != "YES" {
+				return &unsupportedCatalogFeature{feature: "mysql_check_not_enforced", object: tableName}
+			}
 			table.Checks = append(table.Checks, CheckConstraint{Name: name, Expression: expression})
 		}
 	}
