@@ -1,8 +1,8 @@
 package dbevidence
 
 const (
-	// Fix name qualification before the catalog deparsers run. The setting
-	// lasts only for this collection transaction.
+	// Using set_config in FROM fixes name qualification for later catalog
+	// queries in this transaction without adding a round trip.
 	postgresFactsSQL = `SELECT pg_catalog.current_setting('server_version')
 FROM pg_catalog.set_config('search_path', 'pg_catalog', true)`
 	postgresTablesSQL = `
