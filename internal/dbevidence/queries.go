@@ -1,7 +1,7 @@
 package dbevidence
 
 const (
-	postgresFactsSQL  = `SELECT current_setting('server_version')`
+	postgresFactsSQL  = `SELECT pg_catalog.current_setting('server_version'), pg_catalog.current_database()`
 	postgresTablesSQL = `
 SELECT table_schema, table_name
 FROM information_schema.tables

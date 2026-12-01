@@ -144,6 +144,24 @@ func TestCollectorUsesReadOnlyTransactionAndOnlyCatalogQueries(t *testing.T) {
 	}
 }
 
+func TestPostgreSQLInspectRejectsMismatchedDatabaseBeforeReadingTables(t *testing.T) {
+	registerMockCatalogDriver.Do(func() { sql.Register("aoci_mock_catalog", mockCatalogDriver{}) })
+	state := &mockCatalogState{engine: EnginePostgreSQL}
+	activeMockCatalogState = state
+	collector := newCollectorForTest(func(string) string { return "test-only" }, func(string, string) (*sql.DB, error) {
+		return sql.Open("aoci_mock_catalog", "test-only")
+	})
+	source := SourceConfig{SourceID: "primary", Engine: EnginePostgreSQL, Database: "App", CredentialEnv: "AOCI_DB_PRIMARY_DSN", Enabled: true}
+	_, err := collector.Inspect(context.Background(), source)
+	var sourceErr *SourceError
+	if !errors.As(err, &sourceErr) || sourceErr.Code != "unsupported_catalog_feature" || sourceErr.Op != "catalog_query_facts_database_identity" {
+		t.Fatalf("expected a database identity refusal, got %v", err)
+	}
+	if len(state.queries) != 1 || state.queries[0] != postgresFactsSQL {
+		t.Fatalf("expected only the PostgreSQL facts query, got %v", state.queries)
+	}
+}
+
 func TestConnectionFailureIsRedacted(t *testing.T) {
 	registerMockCatalogDriver.Do(func() { sql.Register("aoci_mock_catalog", mockCatalogDriver{}) })
 	state := &mockCatalogState{engine: EnginePostgreSQL, pingErr: errors.New("dial user:credential_sentinel@secret-host failed")}
@@ -427,7 +445,7 @@ func mockCatalogResult(engine Engine, query string) ([]string, [][]driver.Value)
 	}
 	switch query {
 	case postgresFactsSQL:
-		return []string{"server_version"}, [][]driver.Value{{"18.1"}}
+		return []string{"server_version", "current_database"}, [][]driver.Value{{"18.1", "app"}}
 	case postgresTablesSQL:
 		return []string{"table_schema", "table_name"}, [][]driver.Value{{"public", "users"}, {"pg_catalog", "pg_class"}}
 	case postgresColumnsSQL:
