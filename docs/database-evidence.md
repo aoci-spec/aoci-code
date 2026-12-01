@@ -167,10 +167,12 @@ Human output is compact. JSON outputs include source identity, visible table
 count or drift counts, Snapshot SHA, stable error code when applicable, and
 `business_data_read: false`.
 
-When accepted Evidence is ready for a Database Volume, the Guide binds
-`commands.database_bootstrap` to the current executable and repository.
-The status page uses that command for bootstrap and suggests snapshots
-for sources whose Evidence is missing or invalid.
+When accepted Evidence is ready for a Database Volume in `auto` mode, the
+next no-argument `aoci_maintain` creates the Volume itself, so the Guide and
+the status page point at that call. In other modes the Guide binds
+`commands.database_bootstrap` to the current executable and repository, and
+the status page uses that command for bootstrap. Either way the status page
+suggests snapshots for sources whose Evidence is missing or invalid.
 
 ## SQLite collector
 
