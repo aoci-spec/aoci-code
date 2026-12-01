@@ -249,6 +249,10 @@ func suggestions(locale string, facts *volumegovernance.Facts, guide any) []Sugg
 			list = append(list, Suggestion{Label: message(locale, "ui.suggest.blocked"), Note: stop["safe_next_action"]})
 		}
 	case facts.Result == volumegovernance.ResultEvidenceRequired:
+		if facts.AutoBootstrapDatabaseOnMaintain() {
+			list = append(list, Suggestion{Label: message(locale, "ui.suggest.build_index"), Prompt: message(locale, "ui.prompt.build_index")})
+			break
+		}
 		bootstrap, sources := facts.DatabaseEvidenceRemediation()
 		if bootstrap {
 			command := commands["database_bootstrap"]

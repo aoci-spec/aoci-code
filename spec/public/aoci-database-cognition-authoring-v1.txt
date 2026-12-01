@@ -52,7 +52,12 @@ existing Database Volume.
 When the Volume is absent, without accepted Evidence Maintain remains read-only
 and returns snapshot_or_repair_evidence. With accepted Evidence and outstanding
 Code authoring, it issues the Code work first. Once Code governance is ready,
-the shared next action is bootstrap_database_cognition. Bootstrap requires
+governance remains unaligned (evidence_required) and the shared next action is
+call_no_argument_aoci_maintain_for_current_machine_batch in auto mode — with no
+CLI bootstrap command in next_commands, Guide, Verify/Check, or status-page
+suggestions because the next no-argument Maintain runs Bootstrap itself — and
+bootstrap_database_cognition with its CLI command in non-auto modes (review,
+off, or legacy). Bootstrap requires
 the Code Volume to match its Baseline and required Observe review to be complete.
 In auto mode, baseline accept creates the Volume when governance prerequisites
 are met. Otherwise successful acceptance reports database_bootstrap_deferred
@@ -64,12 +69,15 @@ scope or scope all runs that same Database Cognition Bootstrap
 automatically, reloads the new Volume, attaches the resulting database_bootstrap
 record, and returns the first Database authoring batch directly (if Bootstrap
 cannot complete, Maintain stays stopped with the redacted
-database_bootstrap_stopped diagnostic and keeps the manual bootstrap command in
+database_bootstrap_stopped diagnostic and falls back to
+bootstrap_database_cognition with the manual bootstrap command in
 next_commands). In non-auto modes (review or off) Maintain remains read-only
 and returns bootstrap_database_cognition with its CLI command in next_commands;
 a Legacy layout gets the read-only migration stop. An explicit scope database
-request reads saved Evidence only, stays read-only, and returns next_action
-bootstrap_database_cognition without next_commands. Bootstrap creates
+request reads saved Evidence only, stays read-only, and returns the shared
+next_action (call_no_argument_aoci_maintain_for_current_machine_batch in auto
+mode, bootstrap_database_cognition in non-auto modes) without next_commands.
+Bootstrap creates
 the Database descriptor and marker-only Volume under the Database Cognition
 Bootstrap contract. D1 Database Entry Apply itself does not create, delete, or
 declare a Volume; write Root or Meta; migrate a Legacy repository; infer a
@@ -154,14 +162,15 @@ F/R/A/S rules, canonical database:// relation identity rules, and one complete
 legal Database Entry validated by the formal parser and validator. It does not
 require an earlier scope=database call. It returns no target-specific proposed
 tag or FRAS field. Orphan and unreliable Evidence stop for review. An absent
-Volume routes to snapshot_or_repair_evidence when Evidence is missing. With
-accepted Evidence, required Observe review and Code authoring stay ahead of
-bootstrap_database_cognition; once Code is aligned, auto-mode Maintain with no
-scope or scope all runs Database Cognition Bootstrap and returns the Database
-authoring batch directly, while non-auto modes still return
-bootstrap_database_cognition with its CLI command and an explicit scope
-database request returns that next_action alone. A current state needs no
-action.
+Volume routes to snapshot_or_repair_evidence when Evidence is missing. With accepted Evidence, required Observe review and Code authoring stay ahead of
+Database Cognition Bootstrap; once Code is aligned, governance stays
+evidence_required and auto mode routes every outlet to
+call_no_argument_aoci_maintain_for_current_machine_batch without a CLI
+bootstrap command so the next Maintain call with no scope or scope all runs
+Database Cognition Bootstrap and returns the Database authoring batch directly,
+while non-auto modes still return bootstrap_database_cognition with its CLI
+command and an explicit scope database request returns the shared next_action
+alone. A current state needs no action.
 
 The Evidence Bundle version remains database-evidence-bundle/v1 and includes
 business_data_read=false and semantic_candidate_included=false. Its next_action

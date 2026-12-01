@@ -318,6 +318,7 @@ type DatabaseEvidenceFacts struct {
 
 type Facts struct {
 	BaselineSHA256          string                 `json:"-"` // Exact Baseline bytes used by this assessment.
+	AutomationMode          string                 `json:"-"` // Assessed team automation mode; drives AutoBootstrapDatabaseOnMaintain.
 	Version                 string                 `json:"version"`
 	Layout                  string                 `json:"layout"`
 	EnabledDomains          []string               `json:"enabled_domains"`
@@ -384,10 +385,30 @@ func (facts *Facts) DatabaseCognitionReport() dbcognition.Assessment {
 	return report
 }
 
-// DatabaseEvidenceRemediation describes the next operation for an Evidence
-// stop. Only sources with missing or invalid Evidence need a snapshot.
+// AutoBootstrapDatabaseOnMaintain reports whether the next no-argument
+// aoci_maintain will run Database Cognition Bootstrap automatically instead of
+// requiring the operator to run the CLI bootstrap command. Every governance
+// outlet (finalize, DatabaseEvidenceRemediation, TerminalProof, next_commands,
+// Guide, CLI render, UI, and Maintain itself) reads this one predicate.
+func (facts *Facts) AutoBootstrapDatabaseOnMaintain() bool {
+	if facts == nil {
+		return false
+	}
+	return facts.AutomationMode == config.AutomationModeAuto &&
+		facts.Layout == cognition.LayoutVolumesV1 &&
+		facts.Result == ResultEvidenceRequired &&
+		!facts.Database.Enabled &&
+		(facts.Database.AssetState == "" || facts.Database.AssetState == cognition.AssetAbsent) &&
+		facts.DatabaseCognition.NextAction == machinecontract.DatabaseCognitionActionBootstrapVolume &&
+		facts.CodeReadyForDatabaseBootstrap()
+}
+
+// DatabaseEvidenceRemediation describes the next CLI operation for an Evidence
+// stop. Only sources with missing or invalid Evidence need a snapshot. When
+// AutoBootstrapDatabaseOnMaintain holds, no CLI command is owed because the
+// next no-argument Maintain runs Bootstrap itself.
 func (facts *Facts) DatabaseEvidenceRemediation() (bootstrap bool, snapshotSources []string) {
-	if facts.Result != ResultEvidenceRequired {
+	if facts == nil || facts.Result != ResultEvidenceRequired || facts.AutoBootstrapDatabaseOnMaintain() {
 		return false, nil
 	}
 	if facts.NextRequiredAction == machinecontract.DatabaseCognitionActionBootstrapVolume {
@@ -574,7 +595,8 @@ func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **mana
 		return nil, fmt.Errorf("volumes_governance_input_invalid")
 	}
 	facts := &Facts{
-		Version: Version, Layout: set.LayoutMode, StructureValid: len(set.Errors) == 0,
+		AutomationMode: cfg.EffectiveAutomationMode(),
+		Version:        Version, Layout: set.LayoutMode, StructureValid: len(set.Errors) == 0,
 		CompositeIdentity: set.CompositeIdentity, EnabledDomains: []string{},
 		CodeDrift: emptyDrift(), RelationFindings: append([]cognition.Finding{}, set.Warnings...),
 		Findings: []Finding{}, AffectedDomains: []string{}, NetworkAccessed: false,
@@ -1425,9 +1447,13 @@ func finalize(facts *Facts) {
 	case evidence && !(facts.DatabaseCognition.NextAction == machinecontract.DatabaseCognitionActionBootstrapVolume &&
 		authoring && !facts.CodeReadyForDatabaseBootstrap()):
 		facts.Result = ResultEvidenceRequired
-		facts.NextRequiredAction = facts.DatabaseCognition.NextAction
-		if facts.NextRequiredAction == "" || facts.NextRequiredAction == machinecontract.DatabaseCognitionActionNoActionRequired {
-			facts.NextRequiredAction = machinecontract.DatabaseCognitionActionSnapshotOrRepair
+		if facts.AutoBootstrapDatabaseOnMaintain() {
+			facts.NextRequiredAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
+		} else {
+			facts.NextRequiredAction = facts.DatabaseCognition.NextAction
+			if facts.NextRequiredAction == "" || facts.NextRequiredAction == machinecontract.DatabaseCognitionActionNoActionRequired {
+				facts.NextRequiredAction = machinecontract.DatabaseCognitionActionSnapshotOrRepair
+			}
 		}
 	case authoring:
 		facts.Result, facts.NextRequiredAction = ResultAuthoringRequired, machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch

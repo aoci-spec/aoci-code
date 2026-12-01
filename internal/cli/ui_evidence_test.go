@@ -28,13 +28,27 @@ import (
 
 func TestUIEvidenceSuggestionsUseGuideActions(t *testing.T) {
 	pinDefaultLocale(t)
-	for _, mixed := range []bool{false, true} {
-		name := "bootstrap"
-		if mixed {
-			name = "only_sources_owing_evidence"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mode  string
+		mixed bool
+	}{
+		{name: "bootstrap_review", mode: config.AutomationModeReview},
+		{name: "bootstrap_auto", mode: config.AutomationModeAuto},
+		{name: "only_sources_owing_evidence", mode: config.AutomationModeAuto, mixed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			root := scopeActivationFixture(t)
+			cfg, err := config.LoadBase(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cfg.SetAutomationMode(tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := config.Save(root, cfg); err != nil {
+				t.Fatal(err)
+			}
 			configureDatabaseCLISource(t, root)
 			manifest, snapshot, files := databaseCLIFixtureSnapshot(t)
 			if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
@@ -43,7 +57,7 @@ func TestUIEvidenceSuggestionsUseGuideActions(t *testing.T) {
 			if err := dbevidence.AcceptSnapshot(root, snapshot, snapshot.SourceSnapshotSHA256); err != nil {
 				t.Fatal(err)
 			}
-			if mixed {
+			if tc.mixed {
 				cfg, err := config.LoadBase(root)
 				if err != nil {
 					t.Fatal(err)
@@ -60,16 +74,18 @@ func TestUIEvidenceSuggestionsUseGuideActions(t *testing.T) {
 				testkit.WriteFile(t, dbevidence.RuntimeEvidenceRoot(root), "invalid/source.json", "{broken")
 			}
 			state := fetchUIEvidenceState(t, root)
-			if state.Facts == nil || state.Facts.Result != "evidence_required" {
-				t.Fatalf("expected evidence_required, got error=%s facts=%v", state.Error, state.Facts)
+			if state.Facts == nil || state.Facts.Result != "evidence_required" || state.Facts.GovernanceAligned {
+				t.Fatalf("expected unaligned evidence_required, got error=%s facts=%v", state.Error, state.Facts)
 			}
 			var guide struct {
-				Commands map[string]string `json:"commands"`
+				NextAction   string            `json:"next_action"`
+				Commands     map[string]string `json:"commands"`
+				Instructions []string          `json:"instructions"`
 			}
 			if err := json.Unmarshal(state.Guide, &guide); err != nil {
 				t.Fatal(err)
 			}
-			if mixed {
+			if tc.mixed {
 				wantStates := map[string]string{
 					"primary":  machinecontract.DatabaseCognitionCurrent,
 					"missing":  machinecontract.DatabaseCognitionEvidenceUnavailable,
@@ -90,16 +106,40 @@ func TestUIEvidenceSuggestionsUseGuideActions(t *testing.T) {
 			}
 			for _, locale := range []string{"en-US", "zh-CN"} {
 				var commands []string
+				var prompts []string
 				for _, suggestion := range state.Suggestions[locale] {
 					if suggestion.Command != "" {
 						commands = append(commands, suggestion.Command)
 					}
+					if suggestion.Prompt != "" {
+						prompts = append(prompts, suggestion.Prompt)
+					}
 				}
-				if !mixed {
+				if !tc.mixed && tc.mode == config.AutomationModeAuto {
+					if state.Facts.NextRequiredAction != machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch ||
+						guide.NextAction != machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch ||
+						guide.Commands["database_bootstrap"] != "" || len(commands) != 0 {
+						t.Errorf("%s auto-mode bootstrap must point to Maintain with no CLI command: facts=%s guide=%+v commands=%v",
+							locale, state.Facts.NextRequiredAction, guide, commands)
+					}
+					if !strings.Contains(strings.Join(guide.Instructions, "\n"), "aoci_maintain") {
+						t.Errorf("%s auto-mode bootstrap Guide must instruct calling aoci_maintain: %v", locale, guide.Instructions)
+					}
+					wantPrompt := "build the AOCI index"
+					if locale == "zh-CN" {
+						wantPrompt = "建立 AOCI 索引"
+					}
+					if !strings.Contains(strings.Join(prompts, "\n"), wantPrompt) {
+						t.Errorf("%s auto-mode bootstrap UI must suggest agent prompt: %v", locale, prompts)
+					}
+					continue
+				}
+				if !tc.mixed {
 					if state.Facts.NextRequiredAction != machinecontract.DatabaseCognitionActionBootstrapVolume ||
+						guide.NextAction != machinecontract.DatabaseCognitionActionBootstrapVolume ||
 						len(commands) != 1 || !strings.Contains(commands[0], "database cognition bootstrap") ||
 						commands[0] != guide.Commands["database_bootstrap"] || strings.HasPrefix(commands[0], "aoci ") {
-						t.Errorf("%s bootstrap did not use its bound Guide command: %v", locale, commands)
+						t.Errorf("%s review-mode bootstrap did not use its bound Guide command: %v", locale, commands)
 					}
 					continue
 				}

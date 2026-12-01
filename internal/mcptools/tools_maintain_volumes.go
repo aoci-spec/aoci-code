@@ -296,9 +296,8 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 	// stops, never on bootstrap_database_cognition.
 	if !autoBootstrap.attempted &&
 		assessment.baselineSHA256 == "" &&
-		facts.NextRequiredAction == machinecontract.DatabaseCognitionActionBootstrapVolume &&
-		requested[cognition.ScopeDatabase] &&
-		loaded.cfg.EffectiveAutomationMode() == config.AutomationModeAuto {
+		facts.AutoBootstrapDatabaseOnMaintain() &&
+		requested[cognition.ScopeDatabase] {
 		autoBootstrap.attempted = true
 		beforeMaintainAutoBootstrap(root)
 		bootResult, deferred, bootErr := databasebootstrap.AutoBootstrap(root, time.Now())
@@ -557,7 +556,12 @@ func finishVolumeMaintainResult(root string, loaded *cognitionRepoCtx, result *v
 		result.Batch.NextAction = result.NextAction
 	case facts.Result == volumegovernance.ResultEvidenceRequired:
 		result.Status, result.Aligned = autoStatusStopped, false
-		result.NextCommands = evidenceNextCommands(root, facts)
+		if result.DatabaseBootstrapStopped != nil {
+			result.NextAction = machinecontract.DatabaseCognitionActionBootstrapVolume
+			result.NextCommands = composeNextCommands(nextCommandPrefixFor(root), machinecontract.RemediationCommandDatabaseBootstrap)
+		} else {
+			result.NextCommands = evidenceNextCommands(root, facts)
+		}
 	case observeRides && len(result.Candidates) > 0:
 		// Observe evidence waits beside authoring work and the posture lets the
 		// model confirm it: the listing rides with the batch and the batch

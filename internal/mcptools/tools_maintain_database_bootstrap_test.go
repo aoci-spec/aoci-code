@@ -202,9 +202,12 @@ func TestMaintainAutoBootstrapsDatabaseVolumeWhenCodeAligned(t *testing.T) {
 			t.Fatalf("unmarshal maintain result: %v\n%s", err, raw)
 		}
 		if got.DatabaseBootstrap != nil || got.Status != autoStatusStopped ||
-			got.NextAction != machinecontract.DatabaseCognitionActionBootstrapVolume {
-			t.Fatalf("scope=code must not auto-bootstrap Database Volume: status=%s next=%s boot=%#v",
+			got.NextAction != machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch {
+			t.Fatalf("scope=code must not auto-bootstrap Database Volume and must direct to no-argument Maintain: status=%s next=%s boot=%#v",
 				got.Status, got.NextAction, got.DatabaseBootstrap)
+		}
+		if len(got.NextCommands) != 0 {
+			t.Fatalf("scope=code in auto mode must not emit CLI bootstrap commands: %v", got.NextCommands)
 		}
 		if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); !os.IsNotExist(err) {
 			t.Fatalf("scope=code created aoci.database.txt: %v", err)
@@ -395,4 +398,127 @@ func TestMaintainAutoBootstrapsDatabaseVolumeWhenCodeAligned(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestFinalCodeBatchApplyGuidanceForDatabaseBootstrap(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		mode               string
+		wantNextAction     string
+		wantBootstrapCmd   bool
+		wantScopeDBNext    string
+		wantNextMaintainDB bool
+	}{
+		{
+			name:               "auto_mode_points_to_maintain_without_cli_bootstrap",
+			mode:               config.AutomationModeAuto,
+			wantNextAction:     machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch,
+			wantBootstrapCmd:   false,
+			wantScopeDBNext:    machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch,
+			wantNextMaintainDB: true,
+		},
+		{
+			name:               "review_mode_keeps_cli_bootstrap_guidance",
+			mode:               config.AutomationModeReview,
+			wantNextAction:     machinecontract.DatabaseCognitionActionBootstrapVolume,
+			wantBootstrapCmd:   true,
+			wantScopeDBNext:    machinecontract.DatabaseCognitionActionBootstrapVolume,
+			wantNextMaintainDB: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := buildAlignedCodeWithAcceptedSQLiteEvidenceRepo(t, tc.mode)
+			// Modify main.go so one final Code batch is required before Code aligns.
+			if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			maintainRaw := resText(t, handleMaintainInput(root, "test", maintainIn{}, nil))
+			var codeBatch volumeMaintainResult
+			if err := json.Unmarshal([]byte(maintainRaw), &codeBatch); err != nil {
+				t.Fatalf("unmarshal code maintain: %v\n%s", err, maintainRaw)
+			}
+			if codeBatch.Status != autoStatusRepairRequired || len(codeBatch.Candidates) != 1 ||
+				codeBatch.Candidates[0].Domain != cognition.ScopeCode || codeBatch.CodePlan == nil {
+				t.Fatalf("expected 1 code candidate batch, got status=%s candidates=%+v", codeBatch.Status, codeBatch.Candidates)
+			}
+
+			applyInput := updateEntryIn{
+				CodeBatchID: codeBatch.CodePlan.BatchID,
+				Entries: []updateEntryItemIn{{
+					Path:           codeBatch.Candidates[0].Path,
+					SourceSHA256:   codeBatch.Candidates[0].SourceSHA256,
+					CandidateID:    codeBatch.Candidates[0].CandidateID,
+					NewEntry:       "main.go[CD9S]: F:run the fixture entrypoint | R:aoci.meta.txt | A:main | S:Keep execution deterministic",
+					sourceGiven:    true,
+					candidateGiven: true,
+				}},
+			}
+			applyItems := withVolumeBatchIDs(applyInput.Entries, applyInput.CodeBatchID, "")
+			applyRaw := resText(t, handleMCPUpdateBatchReviewed(root, "test", applyItems, &applyInput, nil))
+			var applied struct {
+				Status        string         `json:"status"`
+				Aligned       bool           `json:"aligned"`
+				NextAction    string         `json:"next_action"`
+				NextCommands  []string       `json:"next_commands"`
+				TerminalProof *TerminalProof `json:"terminal_proof"`
+			}
+			if err := json.Unmarshal([]byte(applyRaw), &applied); err != nil {
+				t.Fatalf("unmarshal apply result: %v\n%s", err, applyRaw)
+			}
+			if applied.Status != autoStatusApplied || applied.Aligned {
+				t.Fatalf("final Code batch apply must be applied and unaligned until Database completes: %+v", applied)
+			}
+			if applied.TerminalProof == nil {
+				t.Fatalf("final Code batch apply must carry terminal_proof: %s", applyRaw)
+			}
+			proof := applied.TerminalProof
+			if proof.Aligned || proof.CheckPassed || proof.GuideComplete ||
+				proof.GovernanceResult != volumegovernance.ResultEvidenceRequired ||
+				proof.GuideNextAction != tc.wantNextAction {
+				t.Fatalf("unexpected terminal_proof: %+v, want guide_next_action=%s", proof, tc.wantNextAction)
+			}
+			hasBootstrapCmd := strings.Contains(strings.Join(applied.NextCommands, "\n"), machinecontract.RemediationCommandDatabaseBootstrap)
+			if hasBootstrapCmd != tc.wantBootstrapCmd {
+				t.Fatalf("next_commands bootstrap presence=%t, want %t; next_commands=%v", hasBootstrapCmd, tc.wantBootstrapCmd, applied.NextCommands)
+			}
+			if !tc.wantBootstrapCmd && len(applied.NextCommands) != 0 {
+				t.Fatalf("auto mode final Code batch must omit next_commands, got %v", applied.NextCommands)
+			}
+
+			// Explicit scope=database stays read-only and echoes the shared next_action.
+			dbScopeRaw := resText(t, handleMaintainInput(root, "test", maintainIn{Scope: cognition.ScopeDatabase}, nil))
+			var dbScope databaseMaintainResult
+			if err := json.Unmarshal([]byte(dbScopeRaw), &dbScope); err != nil {
+				t.Fatalf("unmarshal scope=database maintain: %v\n%s", err, dbScopeRaw)
+			}
+			if dbScope.Aligned || dbScope.NextAction != tc.wantScopeDBNext {
+				t.Fatalf("scope=database next_action=%s aligned=%t, want %s", dbScope.NextAction, dbScope.Aligned, tc.wantScopeDBNext)
+			}
+			if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); !os.IsNotExist(err) {
+				t.Fatalf("scope=database must stay read-only: %v", err)
+			}
+
+			// Next no-argument Maintain bootstraps in auto mode and stays stopped in review mode.
+			nextRaw := resText(t, handleMaintainInput(root, "test", maintainIn{}, nil))
+			var next volumeMaintainResult
+			if err := json.Unmarshal([]byte(nextRaw), &next); err != nil {
+				t.Fatalf("unmarshal follow-up maintain: %v\n%s", err, nextRaw)
+			}
+			if tc.wantNextMaintainDB {
+				if next.DatabaseBootstrap == nil || next.DatabaseBootstrap.Status != databasebootstrap.StatusApplied ||
+					len(next.Candidates) != 1 || next.Candidates[0].Domain != cognition.ScopeDatabase {
+					t.Fatalf("auto follow-up maintain must bootstrap and issue database batch: boot=%#v candidates=%+v",
+						next.DatabaseBootstrap, next.Candidates)
+				}
+			} else {
+				if next.DatabaseBootstrap != nil || next.Status != autoStatusStopped ||
+					next.NextAction != machinecontract.DatabaseCognitionActionBootstrapVolume ||
+					!strings.Contains(strings.Join(next.NextCommands, "\n"), machinecontract.RemediationCommandDatabaseBootstrap) {
+					t.Fatalf("review follow-up maintain must keep manual bootstrap stop: status=%s next=%s cmds=%v",
+						next.Status, next.NextAction, next.NextCommands)
+				}
+			}
+		})
+	}
 }

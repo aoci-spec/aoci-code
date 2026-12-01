@@ -158,6 +158,9 @@ func volumeGovernanceNextStep(facts *volumegovernance.Facts) string {
 	case facts.Result == volumegovernance.ResultBlocked:
 		return cliMessage("governance.next.blocked")
 	case facts.Result == volumegovernance.ResultEvidenceRequired:
+		if facts.AutoBootstrapDatabaseOnMaintain() {
+			return cliMessage("governance.next.authoring_required")
+		}
 		if bootstrap, _ := facts.DatabaseEvidenceRemediation(); bootstrap {
 			return cliMessage("governance.next.bootstrap_database_cognition")
 		}

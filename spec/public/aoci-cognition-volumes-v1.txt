@@ -210,13 +210,16 @@ Evidence and current bindings; AOCI never connects to obtain them.
 
 For an enabled, collectable source with accepted Evidence and no Database
 Volume, the shared decision keeps Code authoring and required Observe review
-ahead of bootstrap_database_cognition. Auto acceptance and Database Cognition
+ahead of Database Cognition Bootstrap. Auto acceptance and Database Cognition
 status project the shared next action for pending work, including missing Code
 Baseline, missing Evidence for another source, and formal asset restoration.
 A disabled source contributes a blocker only for formal table Entries that
 depend on it. Outstanding Code siblings still
-complete through their issued batches. Closing Code reports Bootstrap as the
-next step and keeps governance unaligned until Database authoring completes.
+complete through their issued batches. Closing Code keeps governance unaligned
+(evidence_required) until Database authoring completes: in auto mode the shared
+next action is call_no_argument_aoci_maintain_for_current_machine_batch with no
+CLI bootstrap command (the next no-argument Maintain runs Bootstrap itself),
+while non-auto modes report bootstrap_database_cognition with its CLI command.
 
 Volume Verify distinguishes structure_valid from governance_aligned and never
 advances Baseline, Binding, or Evidence. Volume Check returns ok=true and

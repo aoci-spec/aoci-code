@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/dbcognition"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -93,6 +96,19 @@ func TestNextCommandsCarryTheSharedSpellings(t *testing.T) {
 		t.Fatalf("accepted Evidence needs only Bootstrap: %v", bootstrap)
 	}
 	bound(bootstrap)
+	autoBootstrapFacts := &volumegovernance.Facts{
+		AutomationMode:     config.AutomationModeAuto,
+		Layout:             cognition.LayoutVolumesV1,
+		Result:             volumegovernance.ResultEvidenceRequired,
+		StructureValid:     true,
+		Code:               volumegovernance.AssetState{AssetState: cognition.AssetPresent},
+		ManagedScope:       volumegovernance.ManagedScopeFacts{Aligned: true},
+		DatabaseCognition:  dbcognition.Assessment{NextAction: machinecontract.DatabaseCognitionActionBootstrapVolume},
+		NextRequiredAction: machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch,
+	}
+	if commands := evidenceNextCommands(root, autoBootstrapFacts); commands != nil {
+		t.Fatalf("auto-mode bootstrap on next Maintain must omit CLI bootstrap command, got %v", commands)
+	}
 	bound(legacyMigrationNextCommands(root))
 
 	// A root the shell cannot be handed safely yields no command at all: an

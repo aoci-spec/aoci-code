@@ -131,6 +131,9 @@ func blockedNextCommands(root string, facts *volumegovernance.Facts, databaseOrp
 
 // evidenceNextCommands renders the CLI continuation selected by governance.
 func evidenceNextCommands(root string, facts *volumegovernance.Facts) []string {
+	if facts == nil || facts.AutoBootstrapDatabaseOnMaintain() {
+		return nil
+	}
 	if facts.NextRequiredAction == machinecontract.DatabaseCognitionActionBootstrapVolume {
 		return composeNextCommands(nextCommandPrefixFor(root), machinecontract.RemediationCommandDatabaseBootstrap)
 	}

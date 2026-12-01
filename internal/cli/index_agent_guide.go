@@ -230,7 +230,9 @@ func buildVolumeAgentGuide(root string, cfg *config.Config, set *cognition.Set, 
 		guide.Instructions = append(instructions, guide.Instructions...)
 		applyVolumeBlockedRemediation(&guide, facts, root)
 	}
-	if bootstrap, sources := facts.DatabaseEvidenceRemediation(); bootstrap {
+	if facts.AutoBootstrapDatabaseOnMaintain() {
+		guide.Instructions = append(guide.Instructions, cliMessage("guide.volumes_instruction_maintain"))
+	} else if bootstrap, sources := facts.DatabaseEvidenceRemediation(); bootstrap {
 		guide.Commands.DatabaseBootstrap = "aoci " + machinecontract.RemediationCommandDatabaseBootstrap
 		guide.Instructions = append(guide.Instructions, cliMessage("governance.next.bootstrap_database_cognition"))
 	} else if len(sources) > 0 {

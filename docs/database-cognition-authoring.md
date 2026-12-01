@@ -178,17 +178,25 @@ When the Database Volume is absent, Maintain returns
 `snapshot_or_repair_evidence` until every enabled source has accepted Evidence,
 and issues Code authoring first while Code is not yet aligned. In auto mode,
 explicit Evidence acceptance runs the independent Database Cognition Bootstrap
-once Code is already aligned; if Code aligns later, the next auto-mode Maintain
-with no scope or `scope="all"` runs that same Bootstrap automatically, attaches
+once Code is already aligned; if Code aligns later, governance stays
+`evidence_required` (unaligned) while every outlet — Apply `terminal_proof`,
+`next_commands`, Guide, Verify/Check, status-page suggestions, and
+`database cognition status` — points to
+`call_no_argument_aoci_maintain_for_current_machine_batch` without emitting the
+CLI bootstrap command, and the next auto-mode Maintain with no scope or
+`scope="all"` runs that same Bootstrap automatically, attaches
 `database_bootstrap`, and returns the first Database authoring batch directly
 (if Bootstrap cannot complete, Maintain stops with the redacted
-`database_bootstrap_stopped` diagnostic and keeps the manual bootstrap command
-in `next_commands`). In non-auto modes (`review` or `off`) Maintain remains
-read-only and returns `bootstrap_database_cognition` with the CLI bootstrap
-command in `next_commands`; a Legacy layout gets the read-only migration stop.
-An explicit `scope="database"` request reads saved Evidence only, stays
-read-only, and returns `next_action` `bootstrap_database_cognition` without
-`next_commands`. Bootstrap adds only the Database descriptor, marker-only
+`database_bootstrap_stopped` diagnostic and falls back to
+`bootstrap_database_cognition` with the manual bootstrap command in
+`next_commands`). In non-auto modes (`review` or `off`) governance and Maintain
+remain read-only and return `bootstrap_database_cognition` with the CLI
+bootstrap command in `next_commands`; a Legacy layout gets the read-only
+migration stop. An explicit `scope="database"` request reads saved Evidence
+only, stays read-only, and returns the shared `next_action`
+(`call_no_argument_aoci_maintain_for_current_machine_batch` in auto mode,
+`bootstrap_database_cognition` in non-auto modes) without `next_commands`.
+Bootstrap adds only the Database descriptor, marker-only
 Volume, and Baseline binding; Code is not rewritten, and model-authored table
 FRAS continues through ordinary Maintain.
 The public command and write boundary is defined by the
