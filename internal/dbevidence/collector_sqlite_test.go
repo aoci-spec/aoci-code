@@ -121,6 +121,54 @@ INSERT INTO child(note) VALUES ('business_row_sentinel');`)
 	}
 }
 
+func TestSQLiteDefaultLiteralLineEndings(t *testing.T) {
+	snapshotFor := func(literal, layout string) Snapshot {
+		t.Helper()
+		// Both comments contain a quote. Only the newline inside the string is data.
+		expr := "'a''b" + literal + "c' || /* '" + layout + "*/ -- '" + layout + "'d'"
+		root, source := sqliteFixture(t, "CREATE TABLE item(msg TEXT DEFAULT ("+expr+"))")
+		manifest, snapshot, files, err := NewCollectorAtRoot(root).Snapshot(context.Background(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteSnapshot(root, manifest, snapshot, files); err != nil {
+			t.Fatal(err)
+		}
+		_, saved, exists, err := LoadSnapshot(root, source.SourceID)
+		if err != nil || !exists {
+			t.Fatalf("could not reload SQLite snapshot: exists=%t, err=%v", exists, err)
+		}
+		return saved
+	}
+
+	crlf := snapshotFor("\r\n", "\r\n")
+	lf := snapshotFor("\n", "\r\n")
+	// rc8 wrote this digest for both inputs after folding every CRLF to LF.
+	const rc8Digest = "f21440511c7b6c2e66e7b3cbdcdb33ec7769589f3f7717cabcac0422de9e1dc3"
+	if got := lf.Tables[0].TableEvidenceSHA256; got != rc8Digest {
+		t.Fatalf("existing LF evidence digest changed: got %s, want %s", got, rc8Digest)
+	}
+	if crlf.SourceSnapshotSHA256 == lf.SourceSnapshotSHA256 || crlf.Tables[0].TableEvidenceSHA256 == lf.Tables[0].TableEvidenceSHA256 {
+		t.Fatal("distinct default strings produced the same fingerprint")
+	}
+	if got := changedComponents(crlf.Tables[0].ComponentHashes, lf.Tables[0].ComponentHashes); !reflect.DeepEqual(got, []string{"columns"}) {
+		t.Fatalf("literal change affected components %v, want only columns", got)
+	}
+	if other := snapshotFor("\r\n", "\n"); other.SourceSnapshotSHA256 != crlf.SourceSnapshotSHA256 {
+		t.Fatal("changing only SQL and comment line endings changed the fingerprint")
+	}
+}
+
+func TestSQLiteDefaultPreservesQuotedTokens(t *testing.T) {
+	for _, quoted := range []string{"'a''--\r\r\nb'", "\"a\"\"/*\r\nb\"", "`a``\r\nb`", "[a'\r\nb]"} {
+		value := "  " + quoted + "\r\r\n|| 'x'  "
+		want := quoted + "\n|| 'x'"
+		if got := normalizeSQLiteDefault(value); got != want || normalizeSQLiteDefault(got) != want {
+			t.Errorf("normalizeSQLiteDefault(%q) = %q, want stable %q", value, got, want)
+		}
+	}
+}
+
 func TestSQLiteConnectionDeniesBusinessReadsAndWrites(t *testing.T) {
 	root, source := sqliteFixture(t, `CREATE TABLE private_rows (id INTEGER); INSERT INTO private_rows VALUES (42);`)
 	if err := NormalizeSource(&source); err != nil {

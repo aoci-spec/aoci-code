@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -383,31 +384,6 @@ func sqliteDDLTokens(ddl string) map[string]bool {
 		switch {
 		case strings.HasPrefix(ddl[i:], "\uFEFF"):
 			i += len("\uFEFF") // SQLite treats a token-leading UTF-8 BOM as whitespace.
-		case ddl[i] == '\'' || ddl[i] == '"' || ddl[i] == '`' || ddl[i] == '[':
-			end := ddl[i]
-			if end == '[' {
-				end = ']'
-			}
-			i++
-			for i < len(ddl) {
-				if ddl[i] == end {
-					i++
-					if i >= len(ddl) || ddl[i] != end || end == ']' {
-						break
-					}
-				}
-				i++
-			}
-		case strings.HasPrefix(ddl[i:], "--"):
-			for i < len(ddl) && ddl[i] != '\n' {
-				i++
-			}
-		case strings.HasPrefix(ddl[i:], "/*"):
-			if end := strings.Index(ddl[i+2:], "*/"); end >= 0 {
-				i += end + 4
-			} else {
-				i = len(ddl)
-			}
 		case ddl[i] >= 'a' && ddl[i] <= 'z' || ddl[i] >= 'A' && ddl[i] <= 'Z' || ddl[i] == '_' || ddl[i] >= 128:
 			start := i
 			for i < len(ddl) && (ddl[i] >= 'a' && ddl[i] <= 'z' || ddl[i] >= 'A' && ddl[i] <= 'Z' || ddl[i] >= '0' && ddl[i] <= '9' || ddl[i] == '_' || ddl[i] == '$' || ddl[i] >= 128) {
@@ -415,8 +391,67 @@ func sqliteDDLTokens(ddl string) map[string]bool {
 			}
 			tokens[sqliteFold(ddl[start:i])] = true
 		default:
-			i++
+			i, _ = sqliteQuotedOrCommentEnd(ddl, i)
 		}
 	}
 	return tokens
+}
+
+// Return the end of a quoted token, a comment, or one ordinary byte.
+// Only quoted tokens can contain newlines that are part of a value or name.
+func sqliteQuotedOrCommentEnd(sql string, start int) (end int, quoted bool) {
+	switch sql[start] {
+	case '\'', '"', '`', '[':
+		closeQuote := sql[start]
+		if closeQuote == '[' {
+			closeQuote = ']'
+		}
+		for i := start + 1; i < len(sql); i++ {
+			if sql[i] == closeQuote {
+				if closeQuote == ']' || i+1 == len(sql) || sql[i+1] != closeQuote {
+					return i + 1, true
+				}
+				i++ // A doubled delimiter is part of the quoted token.
+			}
+		}
+		return len(sql), true
+	case '-':
+		if strings.HasPrefix(sql[start:], "--") {
+			if n := strings.IndexByte(sql[start+2:], '\n'); n >= 0 {
+				return start + 2 + n, false
+			}
+			return len(sql), false
+		}
+	case '/':
+		if strings.HasPrefix(sql[start:], "/*") {
+			if n := strings.Index(sql[start+2:], "*/"); n >= 0 {
+				return start + 4 + n, false
+			}
+			return len(sql), false
+		}
+	}
+	return start + 1, false
+}
+
+// Fold the whole CR run so reading stored Evidence a second time is idempotent.
+var sqliteLayoutCRLF = regexp.MustCompile(`\r+\n`)
+
+func normalizeSQLiteDefault(value string) string {
+	value = strings.TrimSpace(value)
+	if !strings.Contains(value, "\r\n") {
+		return value
+	}
+	var out strings.Builder
+	start := 0
+	for i := 0; i < len(value); {
+		end, quoted := sqliteQuotedOrCommentEnd(value, i)
+		if quoted {
+			out.WriteString(sqliteLayoutCRLF.ReplaceAllString(value[start:i], "\n"))
+			out.WriteString(value[i:end])
+			start = end
+		}
+		i = end
+	}
+	out.WriteString(sqliteLayoutCRLF.ReplaceAllString(value[start:], "\n"))
+	return out.String()
 }
