@@ -213,7 +213,8 @@ Two limits matter:
 - If the selected root is itself a Git repository, Git is the inventory
   authority. Git does not enumerate the contents of submodules, so initialize
   each submodule separately. A parent repository cannot use this non-Git bridge
-  to absorb them.
+  to absorb them. For a Git workspace with ignored child repositories, see
+  [the Codex multi-repository example](agent-integrations.md#codex-with-a-git-workspace-and-nested-repositories).
 
 To start with only part of a large container, add one `exclude` rule per
 deferred module, and one for the host configuration, before the first `scan`:
