@@ -83,6 +83,7 @@ func TestPostgreSQLRealCatalogCollectionAndDrift(t *testing.T) {
 		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='aoci_d0_reader') THEN CREATE ROLE aoci_d0_reader LOGIN PASSWORD '` + credentialSentinel + `'; ELSE ALTER ROLE aoci_d0_reader PASSWORD '` + credentialSentinel + `'; END IF; END $$`,
 		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='aoci_d0_partial') THEN CREATE ROLE aoci_d0_partial LOGIN PASSWORD '` + credentialSentinel + `'; ELSE ALTER ROLE aoci_d0_partial PASSWORD '` + credentialSentinel + `'; END IF; END $$`,
 		`GRANT CONNECT ON DATABASE postgres TO aoci_d0_reader`,
+		`ALTER ROLE aoci_d0_reader IN DATABASE postgres SET search_path TO pg_catalog`,
 		`GRANT CONNECT ON DATABASE postgres TO aoci_d0_partial`,
 		`GRANT USAGE ON SCHEMA aoci_d0, "Quoted Schema" TO aoci_d0_reader`,
 		`GRANT SELECT ON ALL TABLES IN SCHEMA aoci_d0, "Quoted Schema" TO aoci_d0_reader`,
@@ -105,6 +106,8 @@ func TestPostgreSQLRealCatalogCollectionAndDrift(t *testing.T) {
 		`orders_account_fk`, `accounts_id_status_key`, `orders_active_idx`,
 		`"predicate":`, `"partitioned": true`, `"included": true`, `lower(email)`, `jsonb`)
 	assertSystemNamespacesExcluded(t, first, "pg_catalog", "information_schema", "pg_toast")
+	// The same serial sequence is now visible by its unqualified name.
+	execIntegrationSQL(t, admin, []string{`ALTER ROLE aoci_d0_reader IN DATABASE postgres SET search_path TO "Quoted Schema", pg_catalog`})
 	_, repeated, repeatedFiles, err := collector.Snapshot(context.Background(), source)
 	if err != nil {
 		t.Fatal(err)
