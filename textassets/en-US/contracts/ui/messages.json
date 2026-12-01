@@ -345,7 +345,7 @@
   "database.access.summary": "Database access for %s: status=%s provider=%s reference=%s next_action=%s; no connection was opened.",
   "database.baseline.accepted": "Accepted database evidence for %s: %d tables, source_snapshot_sha256=%s.",
   "database.bootstrap.completed": "Database Cognition is ready for automatic authoring.",
-  "database.bootstrap.deferred_code": "Evidence is accepted. Run aoci_maintain to align Code, then continue with aoci database cognition bootstrap.",
+  "database.bootstrap.deferred_code": "Evidence is accepted. Continue calling no-argument aoci_maintain to align Code; in auto mode, once Code is aligned it creates the Database Volume automatically and issues the Database authoring batch (no manual bootstrap needed; non-auto modes name the bootstrap command after Code).",
   "database.bootstrap.deferred_scan": "Evidence is accepted. Run aoci scan to establish the Code Baseline, then continue with aoci_maintain.",
   "database.bootstrap.deferred_evidence": "Evidence is accepted. Run aoci database snapshot for %s, then run the baseline accept commands it prints.",
   "database.bootstrap.deferred_action": "Evidence is accepted. Bootstrap is deferred. Follow the current governance action (%s) shown by aoci_maintain.",

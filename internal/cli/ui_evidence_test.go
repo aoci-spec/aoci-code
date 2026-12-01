@@ -23,6 +23,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/testkit"
 	"github.com/aoci-spec/aoci-code/internal/ui"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 func TestUIEvidenceSuggestionsUseGuideActions(t *testing.T) {
@@ -123,8 +124,25 @@ func TestAcceptedEvidenceBeforeCodeRoutesStatusPageToAuthoring(t *testing.T) {
 	// The fixture has an Entry already, but its source has changed.
 	testkit.WriteFile(t, root, "main.go", "package main\n\nfunc main() {}\n")
 	out := mustCLI(t, root, "database", "baseline", "accept", "--source", "primary", "--snapshot-sha", snapshot.SourceSnapshotSHA256)
-	if !strings.Contains(out, "Run aoci_maintain to align Code, then continue with aoci database cognition bootstrap") {
-		t.Fatalf("accept did not explain deferral: %s", out)
+	if !strings.Contains(out, "no-argument aoci_maintain") || !strings.Contains(out, "Database Volume") || strings.Contains(out, "cognition bootstrap") {
+		t.Fatalf("accept did not explain auto-mode Maintain deferral without manual cognition bootstrap: %s", out)
+	}
+	for locale, wantSubstrings := range map[string][]string{
+		"en-US": {"no-argument aoci_maintain", "Database Volume", "automatically"},
+		"zh-CN": {"无参 aoci_maintain", "Database Volume", "自动"},
+	} {
+		msg, err := textassets.Message(locale, "database.bootstrap.deferred_code")
+		if err != nil {
+			t.Fatalf("load %s database.bootstrap.deferred_code: %v", locale, err)
+		}
+		if strings.Contains(msg, "cognition bootstrap") {
+			t.Errorf("%s database.bootstrap.deferred_code must not instruct manual cognition bootstrap: %q", locale, msg)
+		}
+		for _, want := range wantSubstrings {
+			if !strings.Contains(msg, want) {
+				t.Errorf("%s database.bootstrap.deferred_code missing %q: %q", locale, want, msg)
+			}
+		}
 	}
 	state := fetchUIEvidenceState(t, root)
 	if state.Facts == nil || state.Facts.NextRequiredAction != machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch {
