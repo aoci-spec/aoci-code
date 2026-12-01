@@ -345,7 +345,7 @@
   "database.access.summary": "数据库访问%s：status=%s provider=%s reference=%s next_action=%s；未建立数据库连接。",
   "database.baseline.accepted": "已接受%s的数据库证据：%d张表，source_snapshot_sha256=%s。",
   "database.bootstrap.completed": "Database Cognition 已就绪，将由自动创作流程继续完成。",
-  "database.bootstrap.deferred_code": "Evidence 已接受。请继续调用无参 aoci_maintain 完成 Code 对齐；在 auto 模式下，Code 对齐后它会自动建立 Database Volume 并直接下发数据库作者批次，无需手动 bootstrap（非 auto 模式会在 Code 对齐后给出手动 bootstrap 命令）。",
+  "database.bootstrap.deferred_code": "Evidence 已接受。继续调用无参 aoci_maintain：代码对齐后它会自己建立 Database 卷并下发第一批数据库条目，无需手动 bootstrap。",
   "database.bootstrap.deferred_scan": "Evidence 已接受。请运行 aoci scan 建立 Code Baseline，再调用 aoci_maintain 继续。",
   "database.bootstrap.deferred_evidence": "Evidence 已接受。请为 %s 运行 aoci database snapshot，再执行它提示的 baseline accept 命令。",
   "database.bootstrap.deferred_action": "Evidence 已接受，Bootstrap 已延后。请按 aoci_maintain 给出的当前治理动作（%s）继续。",

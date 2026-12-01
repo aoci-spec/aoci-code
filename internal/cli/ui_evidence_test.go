@@ -127,18 +127,29 @@ func TestAcceptedEvidenceBeforeCodeRoutesStatusPageToAuthoring(t *testing.T) {
 	if !strings.Contains(out, "no-argument aoci_maintain") || !strings.Contains(out, "Database Volume") || strings.Contains(out, "cognition bootstrap") {
 		t.Fatalf("accept did not explain auto-mode Maintain deferral without manual cognition bootstrap: %s", out)
 	}
-	for locale, wantSubstrings := range map[string][]string{
-		"en-US": {"no-argument aoci_maintain", "Database Volume", "automatically"},
-		"zh-CN": {"无参 aoci_maintain", "Database Volume", "自动"},
+	for locale, checks := range map[string]struct {
+		want   []string
+		forbid []string
+	}{
+		"en-US": {
+			want:   []string{"no-argument aoci_maintain", "Database Volume", "first Database batch"},
+			forbid: []string{"cognition bootstrap", "in auto mode", "non-auto"},
+		},
+		"zh-CN": {
+			want:   []string{"无参 aoci_maintain", "Database 卷", "第一批数据库条目"},
+			forbid: []string{"cognition bootstrap", "auto 模式", "非 auto", "作者批次"},
+		},
 	} {
 		msg, err := textassets.Message(locale, "database.bootstrap.deferred_code")
 		if err != nil {
 			t.Fatalf("load %s database.bootstrap.deferred_code: %v", locale, err)
 		}
-		if strings.Contains(msg, "cognition bootstrap") {
-			t.Errorf("%s database.bootstrap.deferred_code must not instruct manual cognition bootstrap: %q", locale, msg)
+		for _, bad := range checks.forbid {
+			if strings.Contains(msg, bad) {
+				t.Errorf("%s database.bootstrap.deferred_code must not contain %q: %q", locale, bad, msg)
+			}
 		}
-		for _, want := range wantSubstrings {
+		for _, want := range checks.want {
 			if !strings.Contains(msg, want) {
 				t.Errorf("%s database.bootstrap.deferred_code missing %q: %q", locale, want, msg)
 			}
