@@ -2,10 +2,32 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
-## Unreleased
+## v0.2.0-rc9
 
-Changes:
+The ninth 0.2.0 candidate follows the rc8 real-host rebuild of RuoYi-Vue-Plus
+with its MySQL schema. That run confirmed that auto-mode Maintain builds the
+Database Volume on its own once Code is aligned. Two places still pointed at
+the manual Bootstrap command, and both are fixed here. The rest of the release
+is contributor work: stricter Database Evidence on all three server engines,
+submodule recursion for Git superprojects, a section-root fact in the Overview,
+and dependency updates.
 
+- Under `automation.mode=auto`, every pointer past the last Code batch now
+  names no-argument `aoci_maintain`, which runs the Bootstrap itself. That
+  covers the last Code Apply's `next_commands`,
+  `terminal_proof.guide_next_action`, the Guide, the status page, and the
+  `database.bootstrap.deferred_code` message that `database baseline accept`
+  prints while Code is still aligning. Non-auto modes still name
+  `database cognition bootstrap`.
+- PostgreSQL Evidence refuses a connection whose `current_database()` is not
+  the declared database (#225). Catalog fact queries pin `search_path` to
+  `pg_catalog`, so the Evidence no longer depends on the reading role's search
+  path (#227). An existing PostgreSQL Evidence Baseline may report its tables
+  as changed once after the upgrade. Take a new snapshot and accept it.
+- MySQL Evidence fails closed on a selected table with a `NOT ENFORCED` CHECK
+  constraint instead of recording it as enforced (#228).
+- SQLite Evidence keeps the bytes of a quoted default literal, line endings
+  included. CRLF is folded only outside quotes (#230).
 - `recurse_submodules` (#107): a team-owned switch that reads each
   initialized git submodule below a Git root through its own Git, with the
   hardened command and boundary checks a container child gets (#54). Its
@@ -22,6 +44,25 @@ Changes:
   as orphans; and a submodule a user `exclude` directory rule removes whole
   is one exclusion line instead of a listing of every file (a workspace with
   25 of 26 submodules deferred: `aoci status` 6.3 s to 0.9 s).
+- A complete Volumes Overview with at least one Code directory section reports
+  `section_root` in the single response or the first Chunk: `neutral` when
+  every Code section heading uses `/<repository>`, `recorded` otherwise. Delta,
+  attestation, continuation, and meta-only responses omit it (#219, #168 item
+  6).
+- Documentation: a Codex MCP setup for a Git workspace with nested
+  repositories (#231), how to hand the first Code build's sibling batches to
+  subagents (#232), and a troubleshooting example that lowers the Overview
+  chunk budget to the 4000 minimum instead of raising it (#221).
+- Dependencies: `github.com/go-sql-driver/mysql` 1.10.2 (#216),
+  `github.com/ncruces/go-sqlite3` 0.38.0 with its Wasm translation v6.7.35401
+  (#218), and `actions/setup-go` 7.1.0 in every workflow (#217). The release
+  matrix stays at 26 modules.
+
+Upgrading from rc8 needs no step: no format, receipt, or Baseline shape
+changed, and `recurse_submodules` is absent, so the rules identity is
+unchanged. Before downgrading to rc8, set `recurse_submodules` back to false
+through the governed Scope Change, because rc8 does not read the key. The rc7
+known limitations still apply.
 
 ## v0.2.0-rc8
 
