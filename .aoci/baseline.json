@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-02T21:09:02Z",
+  "updated_at": "2026-12-02T21:11:36Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "d19e76168921670e9b98dce6c45097846f9b5fa007f7542e661da23512479af0",
-      "size": 247994,
-      "normalized_sha256": "d19e76168921670e9b98dce6c45097846f9b5fa007f7542e661da23512479af0"
+      "sha256": "e211984059a82934409a0d3ea6621aedd39e0006e34585104810d57089658fd4",
+      "size": 247998,
+      "normalized_sha256": "e211984059a82934409a0d3ea6621aedd39e0006e34585104810d57089658fd4"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -7826,9 +7826,9 @@
     },
     "scripts/blackbox/README.md": {
       "role": "index",
-      "sha256": "d41013c2b65e2aa4b2b9634f94da565fc799ff2f444db7b50d83b0c411eadcf2",
-      "size": 41769,
-      "normalized_sha256": "d41013c2b65e2aa4b2b9634f94da565fc799ff2f444db7b50d83b0c411eadcf2"
+      "sha256": "9f3f806102ea7e02508007f5ccb2483dcdd0ca945bdf1030ca2df3e7f18ce9f9",
+      "size": 41998,
+      "normalized_sha256": "9f3f806102ea7e02508007f5ccb2483dcdd0ca945bdf1030ca2df3e7f18ce9f9"
     },
     "scripts/blackbox/generate_repo_c.py": {
       "role": "index",
@@ -7838,9 +7838,9 @@
     },
     "scripts/blackbox/hosttest.py": {
       "role": "index",
-      "sha256": "98ab797d973960dd3b21b9ea5eb24a870b9f3ca9ddd3f44da1de7c4b4beb3937",
-      "size": 151666,
-      "normalized_sha256": "98ab797d973960dd3b21b9ea5eb24a870b9f3ca9ddd3f44da1de7c4b4beb3937"
+      "sha256": "c5ad43e6604b6835a44288b96422c6892479fda10fb4be27b4d7e8c4c86b546b",
+      "size": 153544,
+      "normalized_sha256": "c5ad43e6604b6835a44288b96422c6892479fda10fb4be27b4d7e8c4c86b546b"
     },
     "scripts/blackbox/ladder.json": {
       "role": "index",
@@ -7956,9 +7956,9 @@
     },
     "scripts/blackbox/test_hosttest.py": {
       "role": "observe",
-      "sha256": "2e2dd21b22f06a41e3e2228c6433ae93d7c1b5b913fdaa29686f293531f7065a",
-      "size": 90160,
-      "normalized_sha256": "2e2dd21b22f06a41e3e2228c6433ae93d7c1b5b913fdaa29686f293531f7065a"
+      "sha256": "d033b4db028800ddcabd2e2c92b6dd9175dc6df27bd63db5de696e99be1d965c",
+      "size": 92971,
+      "normalized_sha256": "d033b4db028800ddcabd2e2c92b6dd9175dc6df27bd63db5de696e99be1d965c"
     },
     "scripts/blackbox/test_ledger_timings.py": {
       "role": "observe",
