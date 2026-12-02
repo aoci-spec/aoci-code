@@ -1,7 +1,10 @@
 package dbevidence
 
 const (
-	postgresFactsSQL  = `SELECT pg_catalog.current_setting('server_version'), pg_catalog.current_database()`
+	// Using set_config in FROM fixes name qualification for later catalog
+	// queries in this transaction without adding a round trip.
+	postgresFactsSQL = `SELECT pg_catalog.current_setting('server_version'), pg_catalog.current_database()
+FROM pg_catalog.set_config('search_path', 'pg_catalog', true)`
 	postgresTablesSQL = `
 SELECT table_schema, table_name
 FROM information_schema.tables

@@ -266,6 +266,12 @@ sample values, and last-update times never enter canonical evidence.
 
 6. Fingerprints and Snapshot
 
+PostgreSQL uses a transaction-local search_path of pg_catalog when rendering
+types and expressions. A reader's search_path therefore does not change the
+table or source fingerprint. Earlier Evidence can contain unqualified names.
+Live verify may report those tables as changed until the operator reviews and
+accepts the new Snapshot.
+
 table_evidence_sha256 is lower-case SHA-256 over the exact canonical Table
 Evidence bytes, including the trailing LF. Seven component SHA-256 values bind
 columns, primary_key, unique_constraints, foreign_keys, checks, indexes, and

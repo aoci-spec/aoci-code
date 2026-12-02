@@ -237,6 +237,13 @@ Queries use `information_schema` and the necessary `pg_catalog` functions and
 tables. `information_schema`, `pg_catalog`, `pg_toast*`, and `pg_temp_*` are
 always excluded as object namespaces.
 
+After upgrading, `aoci database verify` may report a table as `changed` even
+when its schema is unchanged. The collector now qualifies names that the
+reader's `search_path` previously left unqualified, such as a sequence in a
+`SERIAL` default or a user-defined enum, domain, or function. Review the
+saved Snapshot. If name qualification accounts for the change, accept it once
+with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
+
 Partition links are checked when either table is selected. Evidence for the
 selected table still names its parent or child when the other table is
 outside the selection.
