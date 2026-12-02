@@ -286,8 +286,10 @@ func TestMaintainDatabaseAndObserveShareTransportBudget(t *testing.T) {
 		return len(result.Text), len(response.Candidates), len(response.Observe.Evidence), response.Batch.Exceeded, response.Observe.Confirm != nil
 	}
 	bytes, candidates, listed, exceeded, confirm := read()
-	if bytes <= scan.TransportBudgetBytes || candidates <= 1 || listed != 0 || exceeded || confirm {
-		t.Fatalf("pure Database plan should retain its independent Evidence limit, got %d bytes, %d candidates, %d review items, exceeded=%t confirm=%t", bytes, candidates, listed, exceeded, confirm)
+	// Since rc7 a pure Database plan is cut to the team transport budget as
+	// well as its Evidence limit (ENG-RC7-002).
+	if bytes > scan.TransportBudgetBytes || candidates < 1 || listed != 0 || exceeded || confirm {
+		t.Fatalf("pure Database plan should fit the transport budget, got %d bytes, %d candidates, %d review items, exceeded=%t confirm=%t", bytes, candidates, listed, exceeded, confirm)
 	}
 	for i := range 3 {
 		testkit.WriteFile(t, root, fmt.Sprintf("%sitem%02d_test.go", directory, i), "package fixture\n// observed change\n")

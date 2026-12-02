@@ -170,6 +170,26 @@ func saveAtomicBatchRecovery(root string, recovery atomicBatchRecovery) error {
 	return afs.AtomicWrite(path, append(data, '\n'))
 }
 
+// saveValidatedAtomicBatchRecovery verifies that a planned recovery receipt
+// round-trips through decodeAtomicBatchRecovery before writing it or starting
+// any formal Volume write, guaranteeing the planner can never persist an
+// unreadable active receipt.
+func saveValidatedAtomicBatchRecovery(root string, recovery atomicBatchRecovery) error {
+	data, err := json.MarshalIndent(recovery, "", "  ")
+	if err != nil {
+		return err
+	}
+	payload := append(data, '\n')
+	if _, err := decodeAtomicBatchRecovery(payload, recovery.BatchKey); err != nil {
+		return err
+	}
+	path := atomicBatchRecoveryPath(root, recovery.BatchKey)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return afs.AtomicWrite(path, payload)
+}
+
 func loadAtomicBatchRecovery(root, batchKey string) (*atomicBatchRecovery, error) {
 	data, err := os.ReadFile(atomicBatchRecoveryPath(root, batchKey))
 	if err != nil {
@@ -233,11 +253,12 @@ func decodeAtomicBatchRecovery(data []byte, batchKey string) (*atomicBatchRecove
 		seen[asset.Path] = true
 		seenVolumes[asset.VolumeID] = true
 	}
+	guardVolumes := map[string]bool{}
 	if recovery.Version == 4 {
 		if len(recovery.Guards) < 2 || len(recovery.Guards) > 4 {
 			return nil, fmt.Errorf("entries_batch_recovery_receipt_invalid")
 		}
-		guardVolumes, guardPaths := map[string]bool{}, map[string]bool{}
+		guardPaths := map[string]bool{}
 		previousVolume := ""
 		for _, guard := range recovery.Guards {
 			normalizedPath, pathErr := afs.NormalizeRelPath(guard.Path)
@@ -253,7 +274,14 @@ func decodeAtomicBatchRecovery(data []byte, batchKey string) (*atomicBatchRecove
 			return nil, fmt.Errorf("entries_batch_recovery_receipt_invalid")
 		}
 	}
-	if recovery.CodeBatchID != "" && (!validRecoverySHA256(recovery.CodeBatchID) || !seenVolumes["code"]) {
+	// A mixed v4 batch can change one Volume's bytes while the other Volume's
+	// Entries stay byte-identical and only its Baseline advances: that unchanged
+	// Volume is guarded rather than listed in Assets (and pre-fix rc6 receipts
+	// omitted it from Guards while naming both batch IDs alongside the written
+	// sibling Volume).
+	codeVolumeCovered := seenVolumes["code"] ||
+		(recovery.Version == 4 && (guardVolumes["code"] || (recovery.DatabaseBatchID != "" && seenVolumes["database"])))
+	if recovery.CodeBatchID != "" && (!validRecoverySHA256(recovery.CodeBatchID) || !codeVolumeCovered) {
 		return nil, fmt.Errorf("entries_batch_recovery_receipt_invalid")
 	}
 	if recovery.Version == 2 || (recovery.Version == 4 && recovery.DatabaseBatchID == "") {
@@ -262,7 +290,9 @@ func decodeAtomicBatchRecovery(data []byte, batchKey string) (*atomicBatchRecove
 		}
 		return &recovery, nil
 	}
-	if !validRecoverySHA256(recovery.DatabaseBatchID) || !seenVolumes["database"] ||
+	databaseVolumeCovered := seenVolumes["database"] ||
+		(recovery.Version == 4 && (guardVolumes["database"] || (recovery.CodeBatchID != "" && seenVolumes["code"])))
+	if !validRecoverySHA256(recovery.DatabaseBatchID) || !databaseVolumeCovered ||
 		len(recovery.DatabaseBindings) == 0 || len(recovery.DatabaseBindings) > machinecontract.EntriesBatchMaxItems {
 		return nil, fmt.Errorf("entries_batch_recovery_receipt_invalid")
 	}

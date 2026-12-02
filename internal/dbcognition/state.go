@@ -42,7 +42,6 @@ func Assess(root string, sources []dbevidence.SourceConfig, set *cognition.Set, 
 		}
 		if !source.Enabled {
 			sourceStatus[source.SourceID] = machinecontract.DatabaseCognitionSourceDisabled
-			blockingSources++
 			result.Sources = append(result.Sources, SourceState{SourceID: source.SourceID, State: machinecontract.DatabaseCognitionSourceDisabled})
 			continue
 		}
@@ -114,6 +113,7 @@ func Assess(root string, sources []dbevidence.SourceConfig, set *cognition.Set, 
 		}
 	}
 	sort.Strings(refs)
+	disabledWithEntries := map[string]bool{}
 	for _, ref := range refs {
 		item, hasEvidence := evidence[ref]
 		object, hasEntry := objects[ref]
@@ -134,6 +134,7 @@ func Assess(root string, sources []dbevidence.SourceConfig, set *cognition.Set, 
 				item.State = machinecontract.DatabaseCognitionEvidenceInvalid
 			case machinecontract.DatabaseCognitionSourceDisabled:
 				item.State = machinecontract.DatabaseCognitionSourceDisabled
+				disabledWithEntries[sourceID] = true
 			default:
 				item.State = machinecontract.DatabaseCognitionEvidenceUnavailable
 			}
@@ -162,6 +163,7 @@ func Assess(root string, sources []dbevidence.SourceConfig, set *cognition.Set, 
 		addSummary(&result.Summary, item.State)
 		result.Items = append(result.Items, item)
 	}
+	blockingSources += len(disabledWithEntries)
 	result.BlockingSourceCount = blockingSources
 	result.CognitionCurrent = blockingSources == 0 && result.Summary.Missing == 0 && result.Summary.Stale == 0 && result.Summary.Unbaselined == 0 && result.Summary.Orphan == 0 && result.Summary.EvidenceUnavailable == 0 && result.Summary.EvidenceInvalid == 0 && result.Summary.SourceDisabled == 0
 	if len(sources) == 0 {

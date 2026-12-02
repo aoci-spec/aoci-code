@@ -110,16 +110,29 @@ timeouts are deliberately not part of selection identity.
 
 ## Batching and atomicity
 
-Targets sort by canonical `object_ref`. A page is bounded by object count and
-the complete canonical Evidence-byte sum. Machine defaults and bounds live only
-in `internal/machinecontract`; optional team keys
-`database_cognition_batch_objects` and
-`database_cognition_batch_evidence_bytes` may tune large projects, while local
-configuration cannot override them. The byte default (64 KiB) is the
-operative gate at real table sizes: a few KB per canonical table keeps a page
-inside a Host tool-result window while narrow tables still reach the object
-count. One oversized table is returned alone; Evidence is never truncated and
-no token predictor is used.
+Targets sort by canonical `object_ref`. A page is bounded by object count, the
+complete canonical Evidence-byte sum, and the team transport budget
+(`maintain_transport_budget_bytes`, measured over the complete serialized
+Maintain response including its trailing newline). Machine defaults and bounds
+live only in `internal/machinecontract`; optional team keys
+`database_cognition_batch_objects`, `database_cognition_batch_evidence_bytes`,
+and `maintain_transport_budget_bytes` may tune large projects, while local
+configuration cannot override them. `database_cognition_batch_evidence_bytes`
+(default 64 KiB) remains the upper bound on cumulative raw Table Evidence for
+multi-table pages, while `maintain_transport_budget_bytes` (default 24 KiB;
+40 KiB under Claude Code `init`) keeps the complete Maintain response —
+including aligned or blocked responses with zero candidates — inside the Host
+tool-result window by folding `cognition_current` items out of
+`database_cognition.items` and capping advisory lists with `list_truncation`
+totals while preserving complete `summary` counts and complete current-page
+Evidence. A single table whose own canonical Table Evidence exceeds
+`database_cognition_batch_evidence_bytes` is still allowed through alone as the
+page's first target without truncation, and when that single-table Maintain
+response also exceeds `maintain_transport_budget_bytes` it ships complete with
+`transport_budget_exceeded: true` (omitted when within budget). A response
+with no candidates whose fixed fields still exceed the budget after the
+advisory lists are cut to their totals ships the same way, with the same
+marker. Evidence is never truncated and no token predictor is used.
 
 Every target must appear exactly once. Candidate order is irrelevant, but a
 missing, duplicate, additional, invalid, or stale item rejects the whole page.
@@ -161,12 +174,23 @@ Orphans stop for review and are never removed automatically; the explicit
 `aoci_remove_entry` orphan removal is the only way to remove one, and R
 references from other Entries do not block it. Missing or invalid
 Evidence stops authoring rather than being interpreted as an empty database.
-An absent Database Volume remains read-only during Maintain. It returns
+When the Database Volume is absent, Maintain returns
 `snapshot_or_repair_evidence` until every enabled source has accepted Evidence,
-then `bootstrap_database_cognition`. In auto mode, explicit Evidence acceptance
-uses the independent Database Cognition Bootstrap to add only the Database
-descriptor, marker-only Volume, and Baseline binding. Code is not rewritten;
-model-authored table FRAS continues through ordinary Database Maintain.
+and issues Code authoring first while Code is not yet aligned. In auto mode,
+explicit Evidence acceptance runs the independent Database Cognition Bootstrap
+once Code is already aligned; if Code aligns later, the next auto-mode Maintain
+with no scope or `scope="all"` runs that same Bootstrap automatically, attaches
+`database_bootstrap`, and returns the first Database authoring batch directly
+(if Bootstrap cannot complete, Maintain stops with the redacted
+`database_bootstrap_stopped` diagnostic and keeps the manual bootstrap command
+in `next_commands`). In non-auto modes (`review` or `off`) Maintain remains
+read-only and returns `bootstrap_database_cognition` with the CLI bootstrap
+command in `next_commands`; a Legacy layout gets the read-only migration stop.
+An explicit `scope="database"` request reads saved Evidence only, stays
+read-only, and returns `next_action` `bootstrap_database_cognition` without
+`next_commands`. Bootstrap adds only the Database descriptor, marker-only
+Volume, and Baseline binding; Code is not rewritten, and model-authored table
+FRAS continues through ordinary Maintain.
 The public command and write boundary is defined by the
 [`AOCI-CODE CLI Runtime Contract`](../spec/public/aoci-code-cli-runtime-v1.txt) and
 the live capability manifest. Internal lifecycle derivation is not part of the
@@ -207,7 +231,7 @@ Supported:
 
 Not supported:
 
-- Database Volume creation by Maintain or Database Entry Apply;
+- Database Volume creation by Database Entry Apply, or by Maintain outside the auto-mode Database Cognition Bootstrap;
 - Meta or Code writes during Database Bootstrap;
 - Legacy-to-Volumes migration;
 - View, trigger, procedure, function, or event cognition;

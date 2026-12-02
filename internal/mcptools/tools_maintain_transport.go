@@ -19,9 +19,6 @@ func maintainPayload(result volumeMaintainResult, cfg *config.Config) (data []by
 		limit = maintainCandidateSampleLimit
 	}
 	budget := maintainTransportBudget(cfg)
-	// The independent Evidence limit applies only to Database-only deliveries.
-	databaseOnly := result.CodePlan == nil && result.DatabasePlan != nil &&
-		len(result.OrphanRemovals) == 0 && result.ObserveReview == nil
 	for {
 		wire := result
 		boundMaintainTransport(&wire, limit)
@@ -29,7 +26,7 @@ func maintainPayload(result volumeMaintainResult, cfg *config.Config) (data []by
 		if err != nil {
 			return nil, false, err
 		}
-		if len(data)+1 <= budget || databaseOnly {
+		if len(data)+1 <= budget {
 			return data, true, nil
 		}
 		if limit > 0 {
