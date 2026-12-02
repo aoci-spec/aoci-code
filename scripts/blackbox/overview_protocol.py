@@ -86,8 +86,12 @@ def parse_ordinals(raw):
 
 
 def _section_abs_path(header_line):
-    """Extract the directory path from a ===...=== heading, or None for separators."""
+    """Extract the directory or database:// namespace from a ===...=== heading."""
     inner = header_line.strip("=").strip()
+    if "database://" in inner:
+        m = re.search(r"(database://[^\r\n]*?)\s*$", inner)
+        if m:
+            return m.group(1).rstrip("/")
     if "/" not in inner:
         return None
     # Strip any human prefix before the leading absolute/neutral path (e.g. "===段 /path/===").
@@ -100,7 +104,8 @@ def parse_entry_sequence(body):
     delivered Overview body (never reading files on disk).
 
     Section roots are historical coordinates: neutral roots start with
-    /<repository>; recorded roots strip the shortest directory heading prefix.
+    /<repository>; recorded roots strip the shortest directory heading prefix;
+    Database Volume sections preserve canonical database://<source>/<ns>/<table>.
     """
     raw_entries = []
     dir_paths = []
@@ -128,7 +133,7 @@ def parse_entry_sequence(body):
 
     hist_root = None
     for p in dir_paths:
-        if p == NEUTRAL_ROOT or p.startswith(NEUTRAL_ROOT + "/"):
+        if p == NEUTRAL_ROOT or p.startswith(NEUTRAL_ROOT + "/") or p.startswith("database://"):
             continue
         if hist_root is None or len(p) < len(hist_root):
             hist_root = p
@@ -136,6 +141,10 @@ def parse_entry_sequence(body):
     seq = []
     for cur_dir, name, tag, core_f in raw_entries:
         norm = cur_dir.replace("\\", "/")
+        if norm.startswith("database://"):
+            rel_path = f"{norm.rstrip('/')}/{name}"
+            seq.append((rel_path, tag, core_f))
+            continue
         if norm == NEUTRAL_ROOT or norm.startswith(NEUTRAL_ROOT + "/"):
             rel_dir = norm[len(NEUTRAL_ROOT):].strip("/")
         elif hist_root and norm.startswith(hist_root.replace("\\", "/")):

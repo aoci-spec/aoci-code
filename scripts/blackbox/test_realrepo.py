@@ -19,6 +19,7 @@ if HERE not in sys.path:
 
 import overview_protocol as OV
 import realrepo
+import realrepo_db as DB
 import realrepo_sources as SRC
 
 
@@ -274,10 +275,12 @@ class RealRepoMatrixTests(unittest.TestCase):
 
             opts = realrepo.parse_args(["--matrix=release", sys.executable, "--label=rc10", f"--evidence={evidence}"])
             with redirect_stdout(io.StringIO()):
-                summary, summary_path, code = realrepo.run_matrix(opts, runner=fake_runner)
+                summary, summary_path, code = realrepo.run_matrix(opts, runner=fake_runner, docker_check=lambda: False)
 
             self.assertEqual(code, 1)
             self.assertFalse(summary["passed"])
+            self.assertFalse(summary["docker_available"])
+            self.assertEqual(summary["database_legs_skipped"], ["ruoyi-db-evidence-first", "ruoyi-db-code-first"])
             self.assertEqual(len(seen), 4)
             self.assertEqual(
                 seen,
@@ -293,6 +296,39 @@ class RealRepoMatrixTests(unittest.TestCase):
             self.assertEqual(len(written["runs"]), 4)
             self.assertEqual(len(written["failures"]), 1)
             self.assertIn("excalidraw-alone", written["failures"][0])
+
+    def test_release_matrix_appends_database_legs_when_docker_available(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp, "evidence")
+            seen = []
+
+            def fake_runner(**kwargs):
+                seen.append((kwargs["name_or_path"], kwargs["label"], kwargs.get("database"), kwargs.get("database_order")))
+                rep = sample_report(
+                    repo=kwargs["name_or_path"],
+                    label=kwargs["label"],
+                    play=kwargs["play"],
+                    delay=kwargs["author_delay"],
+                )
+                rpath = Path(kwargs["evidence_dir"], f"{kwargs['name_or_path']}-{kwargs['label']}.json")
+                rpath.write_text(json.dumps(rep), encoding="utf-8")
+                return rep, str(rpath), []
+
+            opts = realrepo.parse_args(["--matrix=release", sys.executable, "--label=rc10", f"--evidence={evidence}"])
+            with redirect_stdout(io.StringIO()):
+                summary, _, code = realrepo.run_matrix(opts, runner=fake_runner, docker_check=lambda: True)
+
+            self.assertEqual(code, 0)
+            self.assertTrue(summary["docker_available"])
+            self.assertEqual(summary["database_legs_skipped"], [])
+            self.assertEqual(len(seen), 6)
+            self.assertEqual(
+                seen[4:],
+                [
+                    ("RuoYi", "rc10-db-evidence-first", "mysql", "evidence-first"),
+                    ("RuoYi", "rc10-db-code-first", "mysql", "code-first"),
+                ],
+            )
 
     def test_overview_and_pinning_flags_parse(self):
         defaults = realrepo.parse_args(["RuoYi", "/tmp/aoci"])
@@ -605,6 +641,219 @@ class RealRepoSourcePinningTests(unittest.TestCase):
             entry = manifest[repo]
             self.assertTrue(entry["url"].startswith("https://"))
             self.assertEqual(len(entry["commit"]), 40)
+
+
+class RealRepoDatabaseTests(unittest.TestCase):
+    def test_database_option_validation(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+            realrepo.parse_args(["RuoYi", "/tmp/aoci", "--database-order=code-first"])
+        self.assertEqual(ctx.exception.code, 2)
+
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx2:
+            realrepo.parse_args(["RuoYi", "/tmp/aoci", "--database-sql=sql/*.sql"])
+        self.assertEqual(ctx2.exception.code, 2)
+
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx3:
+            realrepo.parse_args(["--matrix=release", "/tmp/aoci", "--database=mysql"])
+        self.assertEqual(ctx3.exception.code, 2)
+
+        defaults = realrepo.parse_args(["RuoYi", "/tmp/aoci", "--database=mysql"])
+        self.assertEqual(defaults.database, "mysql")
+        self.assertEqual(defaults.database_order, "evidence-first")
+        self.assertEqual(defaults.database_sql, ["sql/*.sql"])
+        self.assertEqual(defaults.mysql_image, "mysql:8.4")
+
+        custom = realrepo.parse_args([
+            "RuoYi", "/tmp/aoci", "--database=mysql", "--mysql-image=mysql:8.0",
+            "--database-order=code-first", "--database-sql=sql/a.sql", "--database-sql=sql/b.sql",
+        ])
+        self.assertEqual(custom.database_order, "code-first")
+        self.assertEqual(custom.mysql_image, "mysql:8.0")
+        self.assertEqual(custom.database_sql, ["sql/a.sql", "sql/b.sql"])
+
+    def test_missing_docker_skips_cleanly_with_skip_exit_code(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            out = io.StringIO()
+            with patch.object(DB, "docker_available", return_value=False), redirect_stdout(out):
+                code = realrepo.main([
+                    "RuoYi", sys.executable, "--label=nodocker",
+                    "--database=mysql", "--database-order=evidence-first",
+                    f"--work={tmp}", f"--evidence={tmp}",
+                ])
+            self.assertEqual(code, realrepo.SKIP_EXIT_CODE)
+            self.assertIn("SKIP:", out.getvalue())
+            report_path = Path(tmp, "RuoYi-nodocker.json")
+            self.assertTrue(report_path.is_file())
+            doc = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(doc["status"], "skipped")
+            self.assertTrue(doc["database"]["skipped"])
+            self.assertEqual(doc["database"]["reason"], "docker unavailable")
+
+    def test_credentials_never_appear_in_reports_or_logs(self):
+        secret_pw = "super_secret_random_pw_998877"
+        secret_dsn = f"aoci_reader:{secret_pw}@tcp(127.0.0.1:33060)/aoci_realrepo"
+        secrets_list = [secret_pw, secret_dsn]
+
+        class LeakySession:
+            def call(self, tool, args=None):
+                return json.dumps({
+                    "status": "stopped",
+                    "result": "blocked",
+                    "next_action": "fix_db",
+                    "message": f"failed using {secret_dsn} and password {secret_pw}",
+                })
+
+        res = DB.author_database_rounds(LeakySession(), "RuoYi", 24576, secret_values=secrets_list)
+        blob = json.dumps(res)
+        self.assertIsNotNone(res["stopped"])
+        self.assertNotIn(secret_pw, blob)
+        self.assertNotIn(secret_dsn, blob)
+        self.assertIn("[REDACTED]", blob)
+
+        fake_upgrade = SimpleNamespace(
+            run=lambda *a, **kw: SimpleNamespace(
+                returncode=1, stdout="", stderr=f"connection refused for {secret_dsn}"
+            )
+        )
+        ev = DB.setup_database_evidence(fake_upgrade, "/tmp/aoci", "/tmp/w", "primary", "db", "ENV", secrets_list)
+        ev_blob = json.dumps(ev)
+        self.assertNotIn(secret_pw, ev_blob)
+        self.assertNotIn(secret_dsn, ev_blob)
+        self.assertIn("[REDACTED]", ev_blob)
+
+    def test_author_database_rounds_handles_bootstrap_orphans_and_detects_manual_bootstrap(self):
+        # 1. Manual bootstrap command must fail immediately.
+        class ManualBootSession:
+            def call(self, tool, args=None):
+                return json.dumps({
+                    "status": "repair_required",
+                    "next_action": "database_bootstrap",
+                    "next_commands": ["aoci database cognition bootstrap"],
+                })
+
+        bad = DB.author_database_rounds(ManualBootSession(), "RuoYi", 24576)
+        self.assertIsNotNone(bad["stopped"])
+        self.assertIn("manual database cognition bootstrap", bad["stopped"]["reason"])
+
+        # 2. Happy path: stopped orphan handoff -> remove_entry -> auto database_bootstrap -> table batch -> aligned.
+        step = [0]
+        seen = []
+
+        class HappySession:
+            def call(self, tool, args=None):
+                seen.append((tool, args))
+                if tool == "aoci_maintain":
+                    step[0] += 1
+                    if step[0] == 1:
+                        return json.dumps({
+                            "status": "stopped",
+                            "result": "blocked",
+                            "next_action": "explicit_orphan_remove_or_resolve_blocker",
+                            "candidates": [],
+                            "orphan_remove_candidates": ["database://primary/aoci_realrepo/old_table"],
+                        })
+                    if step[0] == 2:
+                        return json.dumps({
+                            "status": "repair_required",
+                            "database_bootstrap": {"status": "applied", "database_ready": True},
+                            "database_plan": {"batch_id": "db-b1"},
+                            "candidates": [
+                                {"domain": "database", "object_ref": "database://primary/aoci_realrepo/sys_user", "candidate_id": "c1", "batch_id": "db-b1"},
+                            ],
+                        })
+                    return json.dumps({"status": "applied", "aligned": True})
+                if tool == "aoci_update_entry":
+                    return json.dumps({"status": "applied", "applied": 1, "aligned": False})
+                if tool == "aoci_remove_entry":
+                    return json.dumps({"status": "applied", "removed": 1})
+                raise AssertionError(tool)
+
+        ok = DB.author_database_rounds(HappySession(), "RuoYi", 24576)
+        self.assertIsNone(ok["stopped"])
+        self.assertEqual(ok["entries_written"], 1)
+        self.assertEqual(ok["entries_removed"], 1)
+        self.assertEqual(ok["database_bootstrap"]["database_ready"], True)
+        self.assertEqual(ok["authored_tables"], ["sys_user"])
+        self.assertEqual(ok["removed_refs"], ["database://primary/aoci_realrepo/old_table"])
+        # Maintain calls must be strictly no-argument.
+        for tool, args in seen:
+            if tool == "aoci_maintain":
+                self.assertIsNone(args)
+
+        # 3. Repeated orphan after removal must fail as an interlock.
+        class StuckOrphanSession:
+            def call(self, tool, args=None):
+                if tool == "aoci_maintain":
+                    return json.dumps({
+                        "status": "stopped",
+                        "result": "blocked",
+                        "next_action": "explicit_orphan_remove_or_resolve_blocker",
+                        "candidates": [],
+                        "orphan_remove_candidates": ["database://primary/aoci_realrepo/stuck_table"],
+                    })
+                return json.dumps({"status": "applied", "removed": 1})
+
+        stuck = DB.author_database_rounds(StuckOrphanSession(), "RuoYi", 24576)
+        self.assertIsNotNone(stuck["stopped"])
+        self.assertIn("interlock", stuck["stopped"]["reason"])
+
+    def test_database_compare_strict_counts_and_advisory_bytes_timings(self):
+        def with_db(doc, rounds=2, written=32, removed=1, bmax=20000, secs=1.2):
+            doc["database"] = {
+                "skipped": False,
+                "engine": "mysql",
+                "order": "evidence-first",
+                "initial_build": {
+                    "rounds": rounds, "entries_written": written, "entries_removed": 0,
+                    "over_budget_rounds": 0, "maintain_bytes_max": bmax, "maintain_bytes_avg": 15000, "seconds": secs,
+                },
+                "drift_wave": {
+                    "rounds": 1, "entries_written": 2, "entries_removed": removed,
+                    "over_budget_rounds": 0, "maintain_bytes_max": 10000, "maintain_bytes_avg": 10000, "seconds": 0.4,
+                },
+            }
+            return doc
+
+        # Missing database in older baseline is skipped cleanly.
+        comp_skip = realrepo.compare_reports(with_db(sample_report(label="tb3")), sample_report(label="rc9"), "/tmp/base.json")
+        self.assertTrue(comp_skip["passed"])
+        self.assertIn("database: missing in baseline", comp_skip["skipped"])
+
+        # Higher bytes and seconds alone never fail.
+        comp_adv = realrepo.compare_reports(
+            with_db(sample_report(label="tb3"), bmax=24000, secs=5.0),
+            with_db(sample_report(label="tb2"), bmax=20000, secs=1.2),
+            "/tmp/base.json",
+        )
+        self.assertTrue(comp_adv["passed"])
+
+        # Higher rounds or changed table counts fail.
+        comp_fail = realrepo.compare_reports(
+            with_db(sample_report(label="tb3"), rounds=3, written=31),
+            with_db(sample_report(label="tb2"), rounds=2, written=32),
+            "/tmp/base.json",
+        )
+        self.assertFalse(comp_fail["passed"])
+        self.assertTrue(any("database.initial_build.rounds: 2 -> 3 (+1)" in r for r in comp_fail["regressions"]))
+        self.assertTrue(any("database.initial_build.entries_written: 32 -> 31 (-1)" in r for r in comp_fail["regressions"]))
+
+    def test_overview_parser_preserves_database_canonical_identities(self):
+        body = (
+            "<<<AOCI_OVERVIEW_BODY_BEGIN/v1 scope=all>>>\n"
+            "===/<repository>===\n"
+            "README.md[CD3T]: F:Project readme | R:- | A:- | S:-\n"
+            "===Primary tables/database://primary/aoci_realrepo/===\n"
+            "sys_user[EB5T]: F:Stores sys user records | R:- | A:- | S:-\n"
+            "<<<AOCI_OVERVIEW_BODY_END/v1 scope=all>>>\n"
+        )
+        self.assertEqual(
+            OV.parse_entry_sequence(body),
+            [
+                ("README.md", "CD3T", "Project readme"),
+                ("database://primary/aoci_realrepo/sys_user", "EB5T", "Stores sys user records"),
+            ],
+        )
 
 
 if __name__ == "__main__":

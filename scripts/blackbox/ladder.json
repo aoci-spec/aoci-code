@@ -165,9 +165,10 @@
    "id": "realrepo",
    "cadence": "release",
    "command": "python3 scripts/blackbox/realrepo.py --matrix=release build/aoci-<label> --label=<label> --evidence=.aoci/dev-tools/gates-<label>/realrepo --compare=.aoci/dev-tools/gates-<prev>/realrepo",
-   "proves": "Release matrix (RuoYi fetch, excalidraw fetch/alone/concurrent) in one command writing per-run reports and summary.json into --evidence: separate init, optional config, and scan timings, effective maintain_transport_budget_bytes compliance, first-build rounds and calls_to_closing, update wave, optimization, hook, and deterministic count regression checks against the previous release record via --compare (with optional --accept-regression reason; timings advisory only)",
+   "proves": "Release matrix (RuoYi fetch, excalidraw fetch/alone/concurrent, plus ruoyi-db-evidence-first and ruoyi-db-code-first when Docker is available) in one command writing per-run reports and summary.json into --evidence: pinned source verification, separate init/config/scan timings, effective maintain_transport_budget_bytes compliance, first-build rounds and calls_to_closing, persistent-session Overview delivery/probe/delta/compaction, update wave, MySQL evidence-first and code-first database onboarding + schema drift wave, optimization, hook, and deterministic regression checks via --compare",
    "preconditions": [
-    "local clones under $AOCI_REALREPO_SOURCES (default ~/aoci-demo-cand)",
+    "local clones under $AOCI_REALREPO_SOURCES (default ~/aoci-demo-cand) matching scripts/blackbox/realrepo-sources.json (or pass --fetch)",
+    "Docker running with mysql:8.4 (or --mysql-image) for the ruoyi-db-evidence-first and ruoyi-db-code-first legs (skipped when Docker is absent)",
     "local binary from the positional argument, AOCI_BIN, or the platform build default (build/aoci.exe on Windows, build/aoci elsewhere)"
    ],
    "runs_in": [],

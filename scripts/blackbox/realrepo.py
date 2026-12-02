@@ -47,7 +47,10 @@ if HERE not in sys.path:
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
 
 import overview_protocol as OV
+import realrepo_db as DB
 import realrepo_sources as SRC
+
+SKIP_EXIT_CODE = 3
 
 NEUTRAL_ROOT = "/<repository>"
 
@@ -78,6 +81,28 @@ RELEASE_MATRIX = (
     {"id": "excalidraw-fetch", "repo": "excalidraw", "label_suffix": "", "play": "fetch", "author_delay": 0.0},
     {"id": "excalidraw-alone", "repo": "excalidraw", "label_suffix": "-alone", "play": "alone", "author_delay": 0.1},
     {"id": "excalidraw-concurrent", "repo": "excalidraw", "label_suffix": "-concurrent", "play": "concurrent", "author_delay": 0.1},
+)
+RELEASE_DB_MATRIX = (
+    {
+        "id": "ruoyi-db-evidence-first",
+        "repo": "RuoYi",
+        "label_suffix": "-db-evidence-first",
+        "play": "fetch",
+        "author_delay": 0.0,
+        "database": "mysql",
+        "database_order": "evidence-first",
+        "database_sql": ["sql/*.sql"],
+    },
+    {
+        "id": "ruoyi-db-code-first",
+        "repo": "RuoYi",
+        "label_suffix": "-db-code-first",
+        "play": "fetch",
+        "author_delay": 0.0,
+        "database": "mysql",
+        "database_order": "code-first",
+        "database_sql": ["sql/*.sql"],
+    },
 )
 
 
@@ -145,6 +170,29 @@ def build_parser():
     parser.add_argument("--no-overview", action="store_true", help="skip the Overview delivery/probe/delta/compaction phase")
     parser.add_argument("--fetch", action="store_true", help="shallow-clone missing pinned source repositories from realrepo-sources.json into --sources")
     parser.add_argument("--allow-unpinned", action="store_true", help="allow a source repository whose HEAD does not match realrepo-sources.json (marks unpinned=true)")
+    parser.add_argument(
+        "--database",
+        choices=("mysql",),
+        default=None,
+        help="enable the disposable-container database phase (mysql; requires Docker)",
+    )
+    parser.add_argument(
+        "--mysql-image",
+        default=DB.DEFAULT_MYSQL_IMAGE,
+        help=f"Docker image for --database=mysql (default: {DB.DEFAULT_MYSQL_IMAGE})",
+    )
+    parser.add_argument(
+        "--database-order",
+        choices=("evidence-first", "code-first"),
+        default=None,
+        help="order of database evidence acceptance vs code first_build (default when --database is set: evidence-first)",
+    )
+    parser.add_argument(
+        "--database-sql",
+        action="append",
+        default=None,
+        help="repeatable glob relative to the repo root for SQL schema files to load (default when --database is set: sql/*.sql)",
+    )
     return parser
 
 
@@ -165,6 +213,8 @@ def parse_args(argv=None):
             parser.error("--matrix accepts at most one positional argument (<binary>)")
         if pos and opts.binary:
             parser.error("specify the binary either positionally or with --binary, not both")
+        if opts.database is not None or opts.database_order is not None or opts.database_sql is not None:
+            parser.error("--database, --database-order, and --database-sql cannot be combined with --matrix=release")
         opts.name_or_path = None
         opts.binary = pos[0] if pos else (opts.binary or os.environ.get("AOCI_BIN") or default_binary())
     else:
@@ -174,6 +224,13 @@ def parse_args(argv=None):
             parser.error("expected at most two positional arguments: <name-or-path> [<binary>]")
         if len(pos) == 2 and opts.binary:
             parser.error("specify the binary either positionally or with --binary, not both")
+        if opts.database is None and (opts.database_order is not None or opts.database_sql is not None):
+            parser.error("--database-order and --database-sql require --database")
+        if opts.database is not None:
+            if opts.database_order is None:
+                opts.database_order = "evidence-first"
+            if opts.database_sql is None:
+                opts.database_sql = ["sql/*.sql"]
         opts.name_or_path = pos[0]
         opts.binary = pos[1] if len(pos) == 2 else (opts.binary or os.environ.get("AOCI_BIN") or default_binary())
 
@@ -345,6 +402,7 @@ def compare_reports(current, baseline, baseline_path, accept_regression=None):
         phases_out[phase] = phase_info
 
     overview_out = _compare_overview(current.get("overview"), baseline.get("overview"), regressions, skipped)
+    database_out = _compare_database(current.get("database"), baseline.get("database"), regressions, skipped)
 
     if regressions and accept_regression:
         status = "accepted_regression"
@@ -366,10 +424,85 @@ def compare_reports(current, baseline, baseline_path, accept_regression=None):
         "skipped": skipped,
         "phases": phases_out,
         "overview": overview_out,
+        "database": database_out,
     }
     if accept_regression:
         result["accepted_regression"] = accept_regression
     return result
+
+
+DATABASE_COMPARE_SECTIONS = ("initial_build", "drift_wave")
+DATABASE_STRICT_METRICS = (
+    ("rounds", "max"),
+    ("entries_written", "equal"),
+    ("entries_removed", "equal"),
+    ("over_budget_rounds", "max"),
+)
+DATABASE_ADVISORY_FIELDS = ("maintain_bytes_max", "maintain_bytes_avg", "seconds")
+
+
+def _compare_database(curr_db, base_db, regressions, skipped):
+    """Compare database rounds/table counts strictly and bytes/timings as advisory."""
+    out = {"sections": {}, "skipped": []}
+    if not isinstance(curr_db, dict) or curr_db.get("skipped") or not curr_db.get("engine"):
+        return out
+    if not isinstance(base_db, dict) or base_db.get("skipped") or not base_db.get("engine"):
+        note = "database: missing in baseline"
+        skipped.append(note)
+        out["skipped"].append(note)
+        return out
+
+    for sec in DATABASE_COMPARE_SECTIONS:
+        csec = curr_db.get(sec)
+        bsec = base_db.get(sec)
+        sinfo = {"metrics": {}, "advisory": {}, "skipped": []}
+        if not isinstance(csec, dict):
+            note = f"database.{sec}: missing in current report"
+            skipped.append(note)
+            sinfo["skipped"].append(note)
+            out["sections"][sec] = sinfo
+            continue
+        if not isinstance(bsec, dict):
+            note = f"database.{sec}: missing in baseline"
+            skipped.append(note)
+            sinfo["skipped"].append(note)
+            out["sections"][sec] = sinfo
+            continue
+        for field, rule in DATABASE_STRICT_METRICS:
+            if field not in bsec or bsec.get(field) is None:
+                note = f"database.{sec}.{field}: missing in baseline"
+                skipped.append(note)
+                sinfo["skipped"].append(note)
+                continue
+            if field not in csec or csec.get(field) is None:
+                note = f"database.{sec}.{field}: missing in current report"
+                skipped.append(note)
+                sinfo["skipped"].append(note)
+                continue
+            bval = bsec[field]
+            cval = csec[field]
+            delta = cval - bval
+            regressed = (cval > bval) if rule == "max" else (cval != bval)
+            sinfo["metrics"][field] = {
+                "baseline": bval,
+                "current": cval,
+                "delta": delta,
+                "status": "regression" if regressed else ("improved" if cval < bval else "equal"),
+            }
+            if regressed:
+                regressions.append(f"database.{sec}.{field}: {bval} -> {cval} ({delta:+d})")
+        for field in DATABASE_ADVISORY_FIELDS:
+            if field in bsec and bsec.get(field) is not None and csec.get(field) is not None:
+                bv = float(bsec[field])
+                cv = float(csec[field])
+                sinfo["advisory"][field] = {
+                    "baseline": bsec[field],
+                    "current": csec[field],
+                    "delta": round(cv - bv, 3) if isinstance(csec[field], float) else (csec[field] - bsec[field]),
+                    "pct_change": _pct_delta(bv, cv),
+                }
+        out["sections"][sec] = sinfo
+    return out
 
 
 OVERVIEW_STRICT_SECTIONS = ("full", "compaction_reload")
@@ -451,23 +584,27 @@ def _compare_overview(curr_ov, base_ov, regressions, skipped):
 
 def _report_key(doc):
     fb = doc.get("first_build") or {}
+    db = doc.get("database") or {}
+    db_active = isinstance(db, dict) and not db.get("skipped") and db.get("engine")
     return (
         doc.get("repo"),
         fb.get("play", "fetch"),
         round(float(fb.get("author_delay_per_entry", 0.0) or 0.0), 6),
+        db.get("engine") if db_active else None,
+        db.get("order") if db_active else None,
     )
 
 
 def _base_label(label):
     if not isinstance(label, str):
         return ""
-    for suffix in ("-alone", "-concurrent"):
+    for suffix in ("-alone", "-concurrent", "-db-evidence-first", "-db-code-first"):
         if label.endswith(suffix):
             return label[: -len(suffix)]
     return label
 
 
-def resolve_baseline_report(compare_path, repo, play, author_delay):
+def resolve_baseline_report(compare_path, repo, play, author_delay, database=None, database_order=None):
     """Locate and load the baseline report JSON from a file or evidence directory."""
     if os.path.isfile(compare_path):
         with open(compare_path, encoding="utf-8") as fh:
@@ -475,7 +612,7 @@ def resolve_baseline_report(compare_path, repo, play, author_delay):
     if not os.path.isdir(compare_path):
         raise RuntimeError(f"--compare target not found: {compare_path}")
 
-    wanted = (repo, play, round(float(author_delay), 6))
+    wanted = (repo, play, round(float(author_delay), 6), database, database_order if database else None)
 
     # 1. Prefer summary.json when comparing against an evidence directory produced by --matrix.
     summary_path = os.path.join(compare_path, "summary.json")
@@ -483,7 +620,15 @@ def resolve_baseline_report(compare_path, repo, play, author_delay):
         with open(summary_path, encoding="utf-8") as fh:
             summary = json.load(fh)
         for run in summary.get("runs") or []:
-            key = (run.get("repo"), run.get("play", "fetch"), round(float(run.get("author_delay", 0.0) or 0.0), 6))
+            rdb = run.get("database") or {}
+            rdb_active = isinstance(rdb, dict) and not rdb.get("skipped") and rdb.get("engine")
+            key = (
+                run.get("repo"),
+                run.get("play", "fetch"),
+                round(float(run.get("author_delay", 0.0) or 0.0), 6),
+                rdb.get("engine") if rdb_active else None,
+                rdb.get("order") if rdb_active else None,
+            )
             if key != wanted:
                 continue
             cand_path = run.get("report_path") or ""
@@ -515,6 +660,8 @@ def resolve_baseline_report(compare_path, repo, play, author_delay):
 
     matches = [(p, doc) for p, doc in all_reports if _report_key(doc) == wanted]
     if not matches:
+        if database:
+            return None, None
         raise RuntimeError(
             f"no baseline report in {compare_path} matching repo={repo!r} play={play!r} author_delay={author_delay}"
         )
@@ -609,6 +756,32 @@ def format_comparison(comp):
         lines.append(f"  overview note (advisory): {note}")
     for note in ov.get("skipped") or []:
         lines.append(f"  skipped: {note}")
+    db = comp.get("database") or {}
+    for sec in DATABASE_COMPARE_SECTIONS:
+        sinfo = (db.get("sections") or {}).get(sec) or {}
+        if sinfo.get("metrics"):
+            dparts = []
+            for field, _ in DATABASE_STRICT_METRICS:
+                if field not in sinfo["metrics"]:
+                    continue
+                m = sinfo["metrics"][field]
+                tag = "!" if m["status"] == "regression" else ""
+                dparts.append(f"{field}={m['baseline']}->{m['current']}({m['delta']:+d}){tag}")
+            if dparts:
+                lines.append(f"  database.{sec} counts: " + ", ".join(dparts))
+        if sinfo.get("advisory"):
+            aparts = []
+            for field in DATABASE_ADVISORY_FIELDS:
+                if field in sinfo["advisory"]:
+                    s = sinfo["advisory"][field]
+                    pct = f"{s['pct_change']:+.1f}%" if s["pct_change"] is not None else "n/a"
+                    aparts.append(f"{field}={s['baseline']}->{s['current']}({pct})")
+            if aparts:
+                lines.append(f"  database.{sec} (advisory): " + ", ".join(aparts))
+        for note in sinfo.get("skipped") or []:
+            lines.append(f"  skipped: {note}")
+    for note in db.get("skipped") or []:
+        lines.append(f"  skipped: {note}")
     if comp.get("accepted_regression") and comp.get("regressions"):
         lines.append(f"  ACCEPTED REGRESSION ({comp['accepted_regression']}): " + "; ".join(comp["regressions"]))
     return "\n".join(lines)
@@ -632,10 +805,45 @@ def run_single(
     no_overview=False,
     fetch=False,
     allow_unpinned=False,
+    database=None,
+    mysql_image=DB.DEFAULT_MYSQL_IMAGE,
+    database_order="evidence-first",
+    database_sql=None,
+    docker_check=None,
 ):
     if not os.path.isfile(binary):
         raise SystemExit(f"binary not found: {binary}")
     os.environ["AOCI_BIN"] = binary
+
+    work_dir_root = work_root or os.environ.get("AOCI_REALREPO_WORK") or os.path.join(tempfile.gettempdir(), "aoci-realrepo")
+    os.makedirs(work_dir_root, exist_ok=True)
+    report_dir = evidence_dir or work_dir_root
+    os.makedirs(report_dir, exist_ok=True)
+
+    if database == "mysql":
+        has_docker = (docker_check or DB.docker_available)()
+        if not has_docker:
+            repo_label = os.path.basename(os.path.abspath(name_or_path).rstrip("/\\")) if os.path.isdir(os.path.join(name_or_path, ".git")) else name_or_path
+            report = {
+                "repo": repo_label,
+                "binary": binary,
+                "label": label,
+                "status": "skipped",
+                "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "database": {
+                    "skipped": True,
+                    "reason": "docker unavailable",
+                    "engine": "mysql",
+                    "mysql_image": mysql_image,
+                    "order": database_order,
+                },
+            }
+            report_path = os.path.join(report_dir, f"{repo_label}-{label}.json")
+            with open(report_path, "w", encoding="utf-8") as fh:
+                json.dump(report, fh, indent=1)
+            print(f"SKIP: {repo_label}-{label} database phase skipped (docker unavailable); report={report_path}", flush=True)
+            return report, report_path, []
+
     import mcp_upgrade as U
 
     try:
@@ -649,11 +857,6 @@ def run_single(
         raise SystemExit(str(exc)) from exc
     name = src_info["name"]
     src = src_info["source"]
-
-    work_dir_root = work_root or os.environ.get("AOCI_REALREPO_WORK") or os.path.join(tempfile.gettempdir(), "aoci-realrepo")
-    os.makedirs(work_dir_root, exist_ok=True)
-    report_dir = evidence_dir or work_dir_root
-    os.makedirs(report_dir, exist_ok=True)
 
     work = os.path.join(work_dir_root, f"{name}-{label}")
     shutil.rmtree(work, ignore_errors=True)
@@ -763,7 +966,7 @@ def run_single(
         proc = U.run(binary, work, *cli_args)
         return {"seconds": round(time.time() - t, 2), "exit": proc.returncode}
 
-    def author_rounds(session, phase, budget, max_rounds=400):
+    def author_rounds(session, phase, budget, max_rounds=400, stop_on_database_ready=False):
         rounds, written, stopped, sizes, included, existing, deliveries = 0, 0, None, [], [], 0, 0
         # The two numbers the user waits on (2026-11-01): rounds to the first
         # aligned build, and MCP calls from the first Maintain to the proof that
@@ -831,6 +1034,17 @@ def run_single(
                     "findings": [f.get("code") for f in ((m.get("governance") or {}).get("findings") or [])][:8],
                 }
                 break
+            if stop_on_database_ready:
+                raw_cands = m.get("candidates") or []
+                if m.get("database_bootstrap") or (
+                    raw_cands and all(
+                        c.get("domain") == "database" or str(c.get("object_ref", "")).startswith("database://")
+                        for c in raw_cands
+                    )
+                ):
+                    rounds -= 1
+                    sizes.pop()
+                    break
             plan = m.get("code_plan") or {}
             # What rides beside the batch since 2026-11-01: the Observe review the
             # posture lets the model confirm, and the Code orphans to drop.
@@ -915,6 +1129,9 @@ def run_single(
             if proof and proof.get("aligned") is True and r.get("aligned") is True:
                 # The closing is proved by the Apply itself: no further call.
                 break
+            if stop_on_database_ready and proof and proof.get("governance_result") == "evidence_required":
+                # Code authoring finished while accepted database evidence awaits bootstrap.
+                break
             if rounds % 10 == 0:
                 print(f"{phase} round {rounds}: applied {written}, remaining {plan.get('remaining')}, max bytes {max(sizes)}", flush=True)
         for opened in workers:
@@ -950,202 +1167,309 @@ def run_single(
             },
         }
 
-    # phase 1: first build
-    # Read the effective transport budget inside the authoring phase so the
-    # pre-authoring scan timing sequence stays identical to historical baselines.
-    t1 = time.time()
-    with U.Session(binary, work) as s:
-        budget = read_transport_budget(U, binary, work)
-        report["transport_budget_bytes"] = budget
-        report["first_build"] = author_rounds(s, "build", budget)
-    report["first_build"]["seconds"] = round(time.time() - t1, 1)
-    # The CLI readers as a cross-check of the terminal proof the Apply carried;
-    # since 2026-11-01 they are no part of the closing a Host pays for.
-    report["first_build"]["cli_crosscheck_seconds"] = {
-        "verify": timed_cli("verify", "--json"),
-        "check": timed_cli("check", "--json"),
-        "guide": timed_cli("index", "agent", "guide", "--agent", "claude", "--json"),
-    }
-    v = U.verify_facts(binary, work)
-    report["first_build"]["verify_aligned"] = bool(v and v.get("aligned"))
-    report["first_build"]["code_objects"] = v and v.get("code_object_count")
-    print("first_build:", json.dumps(report["first_build"]), flush=True)
+    def _code_drift_count():
+        vp = U.run(binary, work, "verify", "--json", check=False)
+        try:
+            vdoc = json.loads(vp.stdout)
+        except ValueError:
+            return None
+        cd = ((vdoc.get("governance") or {}).get("code_drift") or {})
+        return sum(len(cd.get(k) or []) for k in ("missing", "orphan", "stale", "unbaselined"))
 
-    def _overview_leg(delivery, parsed_count, att=None, extra=None):
-        rec = {
-            "delivery_mode": delivery.get("delivery_mode"),
-            "scope_identity": delivery.get("scope_identity"),
-            "entry_count": delivery.get("entry_count"),
-            "parsed_entry_count": parsed_count,
-            "chunk_count": delivery.get("chunk_count"),
-            "chunk_bytes_max": delivery.get("chunk_bytes_max"),
-            "chunk_bytes_avg": delivery.get("chunk_bytes_avg"),
-            "chunk_seconds_max": delivery.get("chunk_seconds_max"),
-            "total_seconds": delivery.get("total_seconds"),
-            "body_utf8_bytes": delivery.get("body_utf8_bytes"),
-            "errors": list(delivery.get("errors") or []),
-        }
-        if att is not None:
-            rec.update(att)
-        if extra:
-            rec.update(extra)
-        return rec
+    db_report = None
+    db_secrets = []
 
-    def _run_full_and_attest(session, initial_args, extra=None):
-        delivery = OV.deliver_overview_chain(
-            session.call,
-            initial_args,
-            {"cognition_state_version": OV.COGNITION_STATE_V2},
-        )
-        entries = OV.parse_entry_sequence(delivery["body"] or "")
-        errs = list(delivery["errors"])
-        att = None
-        meta_last = delivery["meta_last"]
-        ords = OV.parse_ordinals(meta_last.get("challenge_ordinals"))
-        if not errs and ords and meta_last.get("challenge_digest"):
-            try:
-                answers = OV.answers_from_sequence(ords, entries)
-                att = OV.attest_overview(session.call, delivery, answers)
-            except Exception as exc:  # noqa: BLE001
-                errs.append(f"attestation error: {exc}")
-        elif not errs:
-            errs.append("overview response missing challenge_ordinals or challenge_digest")
-        delivery = dict(delivery, errors=errs)
-        return _overview_leg(delivery, len(entries), att=att, extra=extra), entries, delivery
+    with ExitStack() as db_stack:
+        db_box = None
+        sql_patterns = database_sql or ["sql/*.sql"]
+        sql_rel_files = []
+        if database == "mysql":
+            sql_paths = DB.resolve_sql_files(work, sql_patterns)
+            sql_rel_files = [os.path.relpath(p, work).replace("\\", "/") for p in sql_paths]
+            db_box = DB.MySQLRealRepoBox(image=mysql_image)
+            db_stack.callback(db_box.stop)
+            db_box.start()
+            for sp in sql_paths:
+                db_box.apply_sql_file(sp)
+            db_box.create_readonly_user()
+            db_secrets = db_box.secret_values()
+            prev_dsn = os.environ.get(DB.DEFAULT_CREDENTIAL_ENV)
 
-    overview = {"skipped": True}
-    full_entries = []
-    full_scope_identity = None
+            def _restore_dsn(old=prev_dsn):
+                if old is None:
+                    os.environ.pop(DB.DEFAULT_CREDENTIAL_ENV, None)
+                else:
+                    os.environ[DB.DEFAULT_CREDENTIAL_ENV] = old
 
-    with ExitStack() as ov_stack:
-        ov_session = None
-        if not no_overview:
-            # One persistent MCP session spans full Overview (before update_wave)
-            # through probe, delta_since, and compaction reload (after update_wave).
-            ov_session = ov_stack.enter_context(U.Session(binary, work))
-            full_rec, full_entries, full_delivery = _run_full_and_attest(
-                ov_session,
-                {"scope": "all", "cognition_state_version": OV.COGNITION_STATE_V2},
-            )
-            full_scope_identity = full_delivery.get("scope_identity")
-            overview = {"skipped": False, "full": full_rec}
-            print("overview.full:", json.dumps(full_rec), flush=True)
+            os.environ[DB.DEFAULT_CREDENTIAL_ENV] = db_box.reader_dsn()
+            db_stack.callback(_restore_dsn)
+            db_report = {
+                "skipped": False,
+                "engine": "mysql",
+                "mysql_image": mysql_image,
+                "server_version": db_box.server_version,
+                "order": database_order,
+                "source_id": DB.DEFAULT_SOURCE_ID,
+                "database_name": db_box.db,
+                "credential_env": DB.DEFAULT_CREDENTIAL_ENV,
+                "sql_files": sql_rel_files,
+            }
 
-        # phase 2: update wave over the first wave authored files (sorted path order == batch order)
-        authored = []
-        with open(os.path.join(work, "aoci.code.txt"), encoding="utf-8") as fh:
-            section = ""
-            for line in fh:
-                line = line.rstrip("\n")
-                if line.startswith("===") and line.endswith("==="):
-                    section = line.strip("=")
-                elif "[" in line and "]: F:" in line:
-                    authored.append((section, line.split("[", 1)[0]))
-        root_norm = work.replace("\\", "/")
-        wave_paths = []
-        for section, base in authored:
-            # A section root is a historical coordinate: an index written since the
-            # neutral root records /<repository>, an older one the authoring machine's
-            # path. The wave silently touched nothing on the first neutral-root
-            # binaries because only the machine path was stripped.
-            if section.startswith(root_norm):
-                rel_dir = section[len(root_norm):].strip("/")
-            elif section.startswith(NEUTRAL_ROOT):
-                rel_dir = section[len(NEUTRAL_ROOT):].strip("/")
-            else:
-                rel_dir = section.strip("/")
-            rel = f"{rel_dir}/{base}" if rel_dir else base
-            if os.path.isfile(os.path.join(work, rel)) and not rel.startswith("."):
-                wave_paths.append(rel)
-        if authored and not wave_paths:
-            raise SystemExit(f"no authored Entry maps onto a file under {work}: section roots {sorted({s for s, _ in authored})[:3]}")
-        wave_paths = sorted(set(wave_paths))[:wave]
-        for rel in wave_paths:
-            with open(os.path.join(work, rel), "a", encoding="utf-8") as fh:
-                fh.write("\n// harness update wave\n")
-        t2 = time.time()
+            if database_order == "evidence-first":
+                db_report["evidence_setup"] = DB.setup_database_evidence(
+                    U, binary, work, DB.DEFAULT_SOURCE_ID, db_box.db, DB.DEFAULT_CREDENTIAL_ENV, db_secrets
+                )
+                print("database.evidence_setup:", json.dumps(db_report["evidence_setup"]), flush=True)
+
+        # phase 1: first build
+        # Read the effective transport budget inside the authoring phase so the
+        # pre-authoring scan timing sequence stays identical to historical baselines.
+        t1 = time.time()
         with U.Session(binary, work) as s:
-            report["update_wave"] = author_rounds(s, "wave", budget)
-        report["update_wave"].update({"touched": len(wave_paths), "seconds": round(time.time() - t2, 1)})
+            budget = read_transport_budget(U, binary, work)
+            report["transport_budget_bytes"] = budget
+            report["first_build"] = author_rounds(
+                s, "build", budget, stop_on_database_ready=(database == "mysql" and database_order == "evidence-first")
+            )
+        report["first_build"]["seconds"] = round(time.time() - t1, 1)
+        # The CLI readers as a cross-check of the terminal proof the Apply carried;
+        # since 2026-11-01 they are no part of the closing a Host pays for.
+        report["first_build"]["cli_crosscheck_seconds"] = {
+            "verify": timed_cli("verify", "--json"),
+            "check": timed_cli("check", "--json"),
+            "guide": timed_cli("index", "agent", "guide", "--agent", "claude", "--json"),
+        }
         v = U.verify_facts(binary, work)
-        report["update_wave"]["verify_aligned"] = bool(v and v.get("aligned"))
-        print("update_wave:", json.dumps(report["update_wave"]), flush=True)
+        report["first_build"]["verify_aligned"] = bool(v and v.get("aligned"))
+        report["first_build"]["code_objects"] = v and v.get("code_object_count")
+        if database == "mysql" and database_order == "evidence-first":
+            report["first_build"]["code_aligned"] = (_code_drift_count() == 0)
+        print("first_build:", json.dumps(report["first_build"]), flush=True)
 
-        if ov_session is not None:
-            # Step 3: two-question probe answered strictly from remembered step-1
-            # delivered entries (never reading disk), then delta_since.
-            probe_rec = OV.run_probe(ov_session.call, full_entries)
-            overview["probe"] = probe_rec
+        if db_box is not None:
+            if database_order == "code-first":
+                db_report["evidence_setup"] = DB.setup_database_evidence(
+                    U, binary, work, DB.DEFAULT_SOURCE_ID, db_box.db, DB.DEFAULT_CREDENTIAL_ENV, db_secrets
+                )
+                print("database.evidence_setup:", json.dumps(db_report["evidence_setup"]), flush=True)
 
-            delta_args = {"cognition_state_version": OV.COGNITION_STATE_V2}
-            if full_scope_identity:
-                delta_args["delta_since"] = full_scope_identity
+            if not (db_report.get("evidence_setup") or {}).get("errors"):
+                with U.Session(binary, work) as dbs:
+                    db_init = DB.author_database_rounds(dbs, name, budget, secret_values=db_secrets)
+                v_db = U.verify_facts(binary, work)
+                db_init["verify_aligned"] = bool(v_db and v_db.get("aligned"))
+                db_report["initial_build"] = db_init
+                print("database.initial_build:", json.dumps(db_init), flush=True)
             else:
-                delta_args["scope"] = "all"
-            delta_delivery = OV.deliver_overview_chain(
-                ov_session.call,
-                delta_args,
+                db_report["initial_build"] = {"skipped": True, "reason": "evidence_setup failed", "verify_aligned": False}
+
+        def _overview_leg(delivery, parsed_count, att=None, extra=None):
+            rec = {
+                "delivery_mode": delivery.get("delivery_mode"),
+                "scope_identity": delivery.get("scope_identity"),
+                "entry_count": delivery.get("entry_count"),
+                "parsed_entry_count": parsed_count,
+                "chunk_count": delivery.get("chunk_count"),
+                "chunk_bytes_max": delivery.get("chunk_bytes_max"),
+                "chunk_bytes_avg": delivery.get("chunk_bytes_avg"),
+                "chunk_seconds_max": delivery.get("chunk_seconds_max"),
+                "total_seconds": delivery.get("total_seconds"),
+                "body_utf8_bytes": delivery.get("body_utf8_bytes"),
+                "errors": list(delivery.get("errors") or []),
+            }
+            if att is not None:
+                rec.update(att)
+            if extra:
+                rec.update(extra)
+            return rec
+
+        def _run_full_and_attest(session, initial_args, extra=None):
+            delivery = OV.deliver_overview_chain(
+                session.call,
+                initial_args,
                 {"cognition_state_version": OV.COGNITION_STATE_V2},
             )
-            d_meta0 = delta_delivery["meta0"]
-            d_meta_last = delta_delivery["meta_last"]
-            d_errs = list(delta_delivery["errors"])
-            d_body = delta_delivery["body"] or ""
-            d_entries = OV.parse_entry_sequence(d_body) if d_body else []
-            d_ords = OV.parse_ordinals(d_meta_last.get("challenge_ordinals"))
-            challenge_present = bool(d_ords and d_meta_last.get("challenge_digest"))
-            d_att = None
-            if not d_errs and challenge_present:
+            entries = OV.parse_entry_sequence(delivery["body"] or "")
+            errs = list(delivery["errors"])
+            att = None
+            meta_last = delivery["meta_last"]
+            ords = OV.parse_ordinals(meta_last.get("challenge_ordinals"))
+            if not errs and ords and meta_last.get("challenge_digest"):
                 try:
-                    if delta_delivery.get("delivery_mode") in ("full", "chunked_full"):
-                        d_answers = OV.answers_from_sequence(d_ords, d_entries)
-                    else:
-                        d_answers = OV.answers_from_delta(d_ords, d_body, d_meta0, prior_seq=full_entries)
-                    d_att = OV.attest_overview(ov_session.call, delta_delivery, d_answers)
+                    answers = OV.answers_from_sequence(ords, entries)
+                    att = OV.attest_overview(session.call, delivery, answers)
                 except Exception as exc:  # noqa: BLE001
-                    d_errs.append(f"delta attestation error: {exc}")
-            delta_rec = _overview_leg(
-                dict(delta_delivery, errors=d_errs),
-                len(d_entries),
-                att=d_att,
-                extra={
-                    "delta_object_count": d_meta0.get("delta_object_count"),
-                    "fallback_reason": d_meta0.get("fallback_reason"),
-                    "challenge_present": challenge_present,
-                    "cognition_state_v2": (
-                        (d_att or {}).get("cognition_state_v2")
-                        or OV.parse_cognition_state_v2(d_meta_last)
-                        or OV.parse_cognition_state_v2(d_meta0)
-                    ),
-                },
-            )
-            overview["delta"] = delta_rec
+                    errs.append(f"attestation error: {exc}")
+            elif not errs:
+                errs.append("overview response missing challenge_ordinals or challenge_digest")
+            delivery = dict(delivery, errors=errs)
+            return _overview_leg(delivery, len(entries), att=att, extra=extra), entries, delivery
 
-            # Step 4: compaction reload with fresh refresh_event_id (initial call only).
-            refresh_event_id = f"realrepo-compact-{int(time.time() * 1000)}"
-            reload_rec, _, _ = _run_full_and_attest(
-                ov_session,
-                {
-                    "scope": "all",
-                    "refresh_reasons": ["context_compaction"],
-                    "refresh_event_id": refresh_event_id,
-                    "cognition_state_version": OV.COGNITION_STATE_V2,
-                },
-                extra={"refresh_event_id": refresh_event_id},
-            )
-            overview["compaction_reload"] = reload_rec
-            print("overview.probe:", json.dumps(probe_rec), flush=True)
-            print("overview.delta:", json.dumps(delta_rec), flush=True)
-            print("overview.compaction_reload:", json.dumps(reload_rec), flush=True)
+        overview = {"skipped": True}
+        full_entries = []
+        full_scope_identity = None
 
-    report["overview"] = overview
+        with ExitStack() as ov_stack:
+            ov_session = None
+            if not no_overview:
+                # One persistent MCP session spans full Overview (before update_wave)
+                # through probe, delta_since, and compaction reload (after update_wave).
+                ov_session = ov_stack.enter_context(U.Session(binary, work))
+                full_rec, full_entries, full_delivery = _run_full_and_attest(
+                    ov_session,
+                    {"scope": "all", "cognition_state_version": OV.COGNITION_STATE_V2},
+                )
+                full_scope_identity = full_delivery.get("scope_identity")
+                overview = {"skipped": False, "full": full_rec}
+                print("overview.full:", json.dumps(full_rec), flush=True)
+
+            # phase 2: update wave over the first wave authored files (sorted path order == batch order)
+            authored = []
+            with open(os.path.join(work, "aoci.code.txt"), encoding="utf-8") as fh:
+                section = ""
+                for line in fh:
+                    line = line.rstrip("\n")
+                    if line.startswith("===") and line.endswith("==="):
+                        section = line.strip("=")
+                    elif "[" in line and "]: F:" in line:
+                        authored.append((section, line.split("[", 1)[0]))
+            root_norm = work.replace("\\", "/")
+            wave_paths = []
+            for section, base in authored:
+                # A section root is a historical coordinate: an index written since the
+                # neutral root records /<repository>, an older one the authoring machine's
+                # path. The wave silently touched nothing on the first neutral-root
+                # binaries because only the machine path was stripped.
+                if section.startswith(root_norm):
+                    rel_dir = section[len(root_norm):].strip("/")
+                elif section.startswith(NEUTRAL_ROOT):
+                    rel_dir = section[len(NEUTRAL_ROOT):].strip("/")
+                else:
+                    rel_dir = section.strip("/")
+                rel = f"{rel_dir}/{base}" if rel_dir else base
+                if os.path.isfile(os.path.join(work, rel)) and not rel.startswith("."):
+                    wave_paths.append(rel)
+            if authored and not wave_paths:
+                raise SystemExit(f"no authored Entry maps onto a file under {work}: section roots {sorted({s for s, _ in authored})[:3]}")
+            wave_paths = sorted(set(wave_paths))[:wave]
+            for rel in wave_paths:
+                with open(os.path.join(work, rel), "a", encoding="utf-8") as fh:
+                    fh.write("\n// harness update wave\n")
+            t2 = time.time()
+            with U.Session(binary, work) as s:
+                report["update_wave"] = author_rounds(s, "wave", budget)
+            report["update_wave"].update({"touched": len(wave_paths), "seconds": round(time.time() - t2, 1)})
+            v = U.verify_facts(binary, work)
+            report["update_wave"]["verify_aligned"] = bool(v and v.get("aligned"))
+            print("update_wave:", json.dumps(report["update_wave"]), flush=True)
+
+            if ov_session is not None:
+                # Step 3: two-question probe answered strictly from remembered step-1
+                # delivered entries (never reading disk), then delta_since.
+                probe_rec = OV.run_probe(ov_session.call, full_entries)
+                overview["probe"] = probe_rec
+
+                delta_args = {"cognition_state_version": OV.COGNITION_STATE_V2}
+                if full_scope_identity:
+                    delta_args["delta_since"] = full_scope_identity
+                else:
+                    delta_args["scope"] = "all"
+                delta_delivery = OV.deliver_overview_chain(
+                    ov_session.call,
+                    delta_args,
+                    {"cognition_state_version": OV.COGNITION_STATE_V2},
+                )
+                d_meta0 = delta_delivery["meta0"]
+                d_meta_last = delta_delivery["meta_last"]
+                d_errs = list(delta_delivery["errors"])
+                d_body = delta_delivery["body"] or ""
+                d_entries = OV.parse_entry_sequence(d_body) if d_body else []
+                d_ords = OV.parse_ordinals(d_meta_last.get("challenge_ordinals"))
+                challenge_present = bool(d_ords and d_meta_last.get("challenge_digest"))
+                d_att = None
+                if not d_errs and challenge_present:
+                    try:
+                        if delta_delivery.get("delivery_mode") in ("full", "chunked_full"):
+                            d_answers = OV.answers_from_sequence(d_ords, d_entries)
+                        else:
+                            d_answers = OV.answers_from_delta(d_ords, d_body, d_meta0, prior_seq=full_entries)
+                        d_att = OV.attest_overview(ov_session.call, delta_delivery, d_answers)
+                    except Exception as exc:  # noqa: BLE001
+                        d_errs.append(f"delta attestation error: {exc}")
+                delta_rec = _overview_leg(
+                    dict(delta_delivery, errors=d_errs),
+                    len(d_entries),
+                    att=d_att,
+                    extra={
+                        "delta_object_count": d_meta0.get("delta_object_count"),
+                        "fallback_reason": d_meta0.get("fallback_reason"),
+                        "challenge_present": challenge_present,
+                        "cognition_state_v2": (
+                            (d_att or {}).get("cognition_state_v2")
+                            or OV.parse_cognition_state_v2(d_meta_last)
+                            or OV.parse_cognition_state_v2(d_meta0)
+                        ),
+                    },
+                )
+                overview["delta"] = delta_rec
+
+                # Step 4: compaction reload with fresh refresh_event_id (initial call only).
+                refresh_event_id = f"realrepo-compact-{int(time.time() * 1000)}"
+                reload_rec, _, _ = _run_full_and_attest(
+                    ov_session,
+                    {
+                        "scope": "all",
+                        "refresh_reasons": ["context_compaction"],
+                        "refresh_event_id": refresh_event_id,
+                        "cognition_state_version": OV.COGNITION_STATE_V2,
+                    },
+                    extra={"refresh_event_id": refresh_event_id},
+                )
+                overview["compaction_reload"] = reload_rec
+                print("overview.probe:", json.dumps(probe_rec), flush=True)
+                print("overview.delta:", json.dumps(delta_rec), flush=True)
+                print("overview.compaction_reload:", json.dumps(reload_rec), flush=True)
+
+        report["overview"] = overview
+
+        # Schema drift wave: ALTER one table (+1 col), CREATE one table, DROP one authored table.
+        if db_box is not None:
+            init_tables = (db_report.get("initial_build") or {}).get("authored_tables") or []
+            if (db_report.get("initial_build") or {}).get("verify_aligned") and len(init_tables) >= 2:
+                alter_t, drop_t, added_t = db_box.choose_drift_tables(init_tables)
+                db_box.apply_drift_wave(alter_t, drop_t, added_t)
+                drift_ev = DB.refresh_database_evidence(U, binary, work, DB.DEFAULT_SOURCE_ID, db_secrets)
+                if not drift_ev.get("errors"):
+                    with U.Session(binary, work) as dbs:
+                        drift_res = DB.author_database_rounds(dbs, name, budget, secret_values=db_secrets)
+                    v_dr = U.verify_facts(binary, work)
+                    drift_res["verify_aligned"] = bool(v_dr and v_dr.get("aligned"))
+                else:
+                    drift_res = {"stopped": {"reason": "drift evidence refresh failed", "errors": drift_ev["errors"]}, "verify_aligned": False}
+                drift_res.update({
+                    "alter_table": alter_t,
+                    "added_table": added_t,
+                    "dropped_table": drop_t,
+                    "evidence_refresh": drift_ev,
+                })
+                db_report["drift_wave"] = drift_res
+                print("database.drift_wave:", json.dumps(drift_res), flush=True)
+            else:
+                db_report["drift_wave"] = {"skipped": True, "reason": "initial database build did not align", "verify_aligned": False}
+
+    if db_report is not None:
+        report["database"] = db_report
 
     # phase 3: one cognition_optimization batch beside the held sources (#90)
     opt = {"skipped": True}
     if wave_paths:
         target = "code:" + wave_paths[0]
         with U.Session(binary, work) as s:
-            m = json.loads(s.call("aoci_maintain", {"intent": "cognition_optimization", "object_refs": [target]}))
+            raw_opt = s.call("aoci_maintain", {"intent": "cognition_optimization", "object_refs": [target]})
+            try:
+                m = json.loads(raw_opt)
+            except ValueError:
+                m = {"status": "non_json", "raw": raw_opt[:200]}
             cands = m.get("candidates") or []
             if cands and m.get("code_plan"):
                 entries = [
@@ -1206,10 +1530,27 @@ def run_single(
             continue
         if result.get("stopped"):
             failures.append(f"{phase} stopped: {str(result.get('stopped'))[:120]}")
-        if not result.get("verify_aligned"):
+        if phase == "first_build" and database == "mysql" and database_order == "evidence-first":
+            if not result.get("code_aligned"):
+                failures.append("first_build (evidence-first) left code drift unaligned")
+        elif not result.get("verify_aligned"):
             failures.append(f"{phase} did not end aligned")
         if result.get("over_budget_rounds"):
             failures.append(f"{phase} sent {result['over_budget_rounds']} round(s) over the transport budget ({budget} bytes)")
+    if db_report and not db_report.get("skipped"):
+        ev_errs = (db_report.get("evidence_setup") or {}).get("errors") or []
+        if ev_errs:
+            failures.append(f"database.evidence_setup errors: {'; '.join(ev_errs[:2])}")
+        for dsec in ("initial_build", "drift_wave"):
+            dres = db_report.get(dsec) or {}
+            if dres.get("stopped"):
+                failures.append(f"database.{dsec} stopped: {str(dres.get('stopped'))[:160]}")
+            if not dres.get("verify_aligned"):
+                failures.append(f"database.{dsec} did not end aligned")
+            if dres.get("over_budget_rounds"):
+                failures.append(f"database.{dsec} sent {dres['over_budget_rounds']} round(s) over transport budget ({budget} bytes)")
+        if (db_report.get("drift_wave") or {}).get("entries_removed", 0) < 1:
+            failures.append("database.drift_wave did not remove the dropped table orphan Entry")
     if not opt.get("skipped") and not opt.get("verify_aligned_after"):
         failures.append("the optimization batch left the repository unaligned")
     if not hook.get("skipped") and (hook.get("exit") != 0 or not hook.get("has_entry")):
@@ -1228,33 +1569,45 @@ def run_single(
 
     if compare:
         try:
-            baseline_path, baseline_doc = resolve_baseline_report(compare, name, play, author_delay)
-            comp = compare_reports(report, baseline_doc, baseline_path, accept_regression=accept_regression)
-            report["comparison"] = comp
-            print(format_comparison(comp), flush=True)
-            if not comp["passed"]:
-                for reg in comp["regressions"]:
-                    failures.append(f"regression vs {os.path.basename(baseline_path)}: {reg}")
+            baseline_path, baseline_doc = resolve_baseline_report(
+                compare, name, play, author_delay, database=database, database_order=database_order
+            )
+            if baseline_path is None:
+                report["comparison"] = {
+                    "status": "skipped",
+                    "passed": True,
+                    "regressions": [],
+                    "skipped": [f"baseline missing in {compare} for database={database}/{database_order}"],
+                }
+                print(f"compare (skipped): no matching {database}/{database_order} baseline in {compare}", flush=True)
+            else:
+                comp = compare_reports(report, baseline_doc, baseline_path, accept_regression=accept_regression)
+                report["comparison"] = comp
+                print(format_comparison(comp), flush=True)
+                if not comp["passed"]:
+                    for reg in comp["regressions"]:
+                        failures.append(f"regression vs {os.path.basename(baseline_path)}: {reg}")
         except Exception as exc:  # noqa: BLE001
             report["comparison"] = {"status": "error", "passed": False, "error": str(exc)}
             failures.append(f"compare failed: {exc}")
 
     report_path = os.path.join(report_dir, f"{name}-{label}.json")
+    serialized = DB.redact_secrets(json.dumps(report, indent=1), db_secrets)
     with open(report_path, "w", encoding="utf-8") as fh:
-        json.dump(report, fh, indent=1)
+        fh.write(serialized)
     print("report:", report_path, flush=True)
     summary_keys = (
         "source_commit", "unpinned", "scan", "first_build", "update_wave",
-        "overview", "optimization", "hook", "drift", "total_seconds",
+        "database", "overview", "optimization", "hook", "drift", "total_seconds",
         "transport_budget_bytes", "comparison",
     )
-    print(json.dumps({k: report[k] for k in summary_keys if k in report}, indent=1))
+    print(DB.redact_secrets(json.dumps({k: report[k] for k in summary_keys if k in report}, indent=1), db_secrets))
     for failure in failures:
-        print("FAIL:", failure, flush=True)
+        print("FAIL:", DB.redact_secrets(failure, db_secrets), flush=True)
     return report, report_path, failures
 
 
-def run_matrix(opts, runner=None):
+def run_matrix(opts, runner=None, docker_check=None):
     """Run all legs of the requested matrix and write summary.json into --evidence."""
     if opts.matrix != "release":
         raise SystemExit(f"unsupported matrix: {opts.matrix!r}")
@@ -1267,6 +1620,7 @@ def run_matrix(opts, runner=None):
     evidence_dir = os.path.abspath(opts.evidence or work_dir_root)
     os.makedirs(evidence_dir, exist_ok=True)
     run_fn = runner or run_single
+    has_docker = (docker_check or DB.docker_available)()
 
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     t0 = time.time()
@@ -1283,13 +1637,28 @@ def run_matrix(opts, runner=None):
     except Exception as exc:  # noqa: BLE001
         binary_version = f"unavailable: {exc}"
 
+    active_legs = list(RELEASE_MATRIX)
+    skipped_db_legs = []
+    if has_docker:
+        active_legs.extend(RELEASE_DB_MATRIX)
+    else:
+        skipped_db_legs = [leg["id"] for leg in RELEASE_DB_MATRIX]
+        print(f"SKIP: Docker unavailable; skipping database matrix legs: {', '.join(skipped_db_legs)}", flush=True)
+
     runs = []
     all_failures = []
-    for leg in RELEASE_MATRIX:
+    for leg in active_legs:
         leg_label = f"{opts.label}{leg['label_suffix']}"
-        print(f"=== matrix leg {leg['id']} ({leg['repo']}, play={leg['play']}, author_delay={leg['author_delay']}) ===", flush=True)
+        leg_db = leg.get("database")
+        leg_db_order = leg.get("database_order")
+        print(
+            f"=== matrix leg {leg['id']} ({leg['repo']}, play={leg['play']}, author_delay={leg['author_delay']}"
+            + (f", database={leg_db}/{leg_db_order}" if leg_db else "")
+            + ") ===",
+            flush=True,
+        )
         try:
-            report, report_path, failures = run_fn(
+            call_kwargs = dict(
                 name_or_path=leg["repo"],
                 binary=opts.binary,
                 label=leg_label,
@@ -1308,6 +1677,14 @@ def run_matrix(opts, runner=None):
                 fetch=opts.fetch,
                 allow_unpinned=opts.allow_unpinned,
             )
+            if leg_db:
+                call_kwargs.update(
+                    database=leg_db,
+                    mysql_image=opts.mysql_image,
+                    database_order=leg_db_order,
+                    database_sql=leg.get("database_sql"),
+                )
+            report, report_path, failures = run_fn(**call_kwargs)
         except (Exception, SystemExit) as exc:
             report = None
             report_path = os.path.join(evidence_dir, f"{leg['repo']}-{leg_label}.json")
@@ -1317,6 +1694,7 @@ def run_matrix(opts, runner=None):
         fb = (report or {}).get("first_build") or {}
         uw = (report or {}).get("update_wave") or {}
         ov = (report or {}).get("overview") or {}
+        db_r = (report or {}).get("database")
         ov_summary = {"skipped": True} if ov.get("skipped", True) else {
             "skipped": False,
             "full": {k: (ov.get("full") or {}).get(k) for k in ("delivery_mode", "chunk_count", "chunk_bytes_max", "body_utf8_bytes", "total_seconds", "model_attestation", "cognition_level_state")},
@@ -1341,6 +1719,17 @@ def run_matrix(opts, runner=None):
             "update_wave": {k: uw.get(k) for k in ("rounds", "mcp_calls", "sibling_deliveries", "maintain_bytes_max", "over_budget_rounds", "entries_written", "seconds", "verify_aligned")},
             "overview": ov_summary,
         }
+        if isinstance(db_r, dict):
+            di = db_r.get("initial_build") or {}
+            dd = db_r.get("drift_wave") or {}
+            entry["database"] = {
+                "skipped": bool(db_r.get("skipped")),
+                "engine": db_r.get("engine"),
+                "order": db_r.get("order"),
+                "server_version": db_r.get("server_version"),
+                "initial_build": {k: di.get(k) for k in ("rounds", "entries_written", "maintain_bytes_max", "over_budget_rounds", "seconds", "verify_aligned")},
+                "drift_wave": {k: dd.get(k) for k in ("rounds", "entries_written", "entries_removed", "maintain_bytes_max", "over_budget_rounds", "seconds", "verify_aligned")},
+            }
         if report and "comparison" in report:
             entry["comparison"] = report["comparison"]
         runs.append(entry)
@@ -1355,6 +1744,8 @@ def run_matrix(opts, runner=None):
         "evidence_dir": evidence_dir,
         "compare": os.path.abspath(opts.compare) if opts.compare else None,
         "accept_regression": opts.accept_regression,
+        "docker_available": has_docker,
+        "database_legs_skipped": skipped_db_legs,
         "started": started,
         "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "total_seconds": round(time.time() - t0, 1),
@@ -1376,7 +1767,7 @@ def main(argv=None):
     if opts.matrix:
         _, _, code = run_matrix(opts)
         return code
-    _, _, failures = run_single(
+    report, _, failures = run_single(
         name_or_path=opts.name_or_path,
         binary=opts.binary,
         label=opts.label,
@@ -1394,7 +1785,13 @@ def main(argv=None):
         no_overview=opts.no_overview,
         fetch=opts.fetch,
         allow_unpinned=opts.allow_unpinned,
+        database=opts.database,
+        mysql_image=opts.mysql_image,
+        database_order=opts.database_order or "evidence-first",
+        database_sql=opts.database_sql,
     )
+    if report.get("status") == "skipped":
+        return SKIP_EXIT_CODE
     return 1 if failures else 0
 
 

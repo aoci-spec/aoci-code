@@ -378,7 +378,30 @@ and `compaction_reload` (with `delivery_mode`, `chunk_count`,
 `body_utf8_bytes`, `attest_seconds`, `model_attestation`, `challenge_passed`,
 `cognition_level_state`, `cognition_state_v2`, plus `delta_object_count` and
 `fallback_reason` on `delta`). An incomplete chain, duplicate/missing chunk, or
-non-`pass` attestation on `full` or `compaction_reload` fails the run.
+non-`pass` attestation on `full` or `compaction_reload` fails the run. In the
+release matrix, `RuoYi`'s update wave changes Entry text on several files
+(exercising a non-empty `delta_since` delivery) while `excalidraw`'s update
+wave leaves Entry text unchanged (exercising an empty `delta_since` delivery),
+so both delta paths are covered in every matrix run.
+
+Passing `--database=mysql [--mysql-image=mysql:8.4]
+--database-order=evidence-first|code-first [--database-sql=<glob>]` enables the
+real-schema database phase (requires Docker; when Docker is unavailable, single
+runs record `"status": "skipped"` and `"database": {"skipped": true, "reason":
+"docker unavailable"}` and exit with code `3` rather than passing). The harness
+starts a disposable MySQL container on a free loopback port with random
+passwords kept solely in process memory and child environment variables (never
+in argv, logs, reports, or files), loads the matched SQL schema files
+(defaulting to `sql/*.sql`), creates a read-only `SELECT`-only catalog user,
+and drives both onboarding orders (`evidence-first`: `source add -> snapshot ->
+baseline accept` before any Code Entry exists, then Code first-build, then
+no-argument `aoci_maintain` auto-bootstrapping the Database Volume to
+alignment; `code-first`: Code first-build first, then evidence setup, then
+no-argument `aoci_maintain`), followed by a schema drift wave (`ALTER TABLE`
+add column, `CREATE TABLE`, `DROP TABLE` -> `snapshot` -> `baseline accept` ->
+no-argument `aoci_maintain` including orphan table removal). Any `stopped`
+response, interlock, or request to run `database cognition bootstrap` manually
+fails the run with the redacted raw response saved in `report["database"]`.
 
 Source repositories are pinned in `scripts/blackbox/realrepo-sources.json`
 (`name -> {url, commit}`). Both `realrepo.py` and `perf_calls.py` record
@@ -388,27 +411,32 @@ is passed (which sets `unpinned: true`). Passing `--fetch` shallow-clones and
 checks out the pinned commit into `--sources` when the clone directory is
 absent (honoring ambient `https_proxy`).
 
-`--matrix=release` runs all four release legs in one command (`RuoYi` fetch,
-`excalidraw` fetch, `excalidraw` `--play=alone --author-delay=0.1`, and
-`excalidraw` `--play=concurrent --author-delay=0.1`), writing every per-run
-report JSON and one `summary.json` into `--evidence=DIR` and exiting non-zero
-if any leg fails. `--compare=<report.json or evidence-dir>` compares
-deterministic `first_build` and `update_wave` counts (`rounds`, `mcp_calls`,
-`sibling_deliveries`, `over_budget_rounds`, `entries_written`) plus strict
-`overview.full.chunk_count` and `overview.compaction_reload.chunk_count`
-against a previous release and fails on regression unless
-`--accept-regression="<reason>"` records the reason in the report;
-`maintain_bytes_max` and `maintain_bytes_avg` (where `over_budget_rounds` is
-the hard transport-budget gate), timings (`seconds`, `call_seconds`), Overview
-byte/timing stats, and `overview.delta` mode/fallback changes are advisory only
-and print deltas without failing, and fields or sections absent from an older
-baseline (such as `overview` in rc9 records) are skipped with a note.
+`--matrix=release` runs the four core release legs (`RuoYi` fetch, `excalidraw`
+fetch, `excalidraw` `--play=alone --author-delay=0.1`, and `excalidraw`
+`--play=concurrent --author-delay=0.1`) and, when Docker is available, appends
+`ruoyi-db-evidence-first` and `ruoyi-db-code-first` (otherwise recording them
+under `database_legs_skipped` in `summary.json`), writing every per-run report
+JSON and one `summary.json` into `--evidence=DIR` and exiting non-zero if any
+leg fails. `--compare=<report.json or evidence-dir>` compares deterministic
+`first_build` and `update_wave` counts (`rounds`, `mcp_calls`,
+`sibling_deliveries`, `over_budget_rounds`, `entries_written`), strict
+`overview.full.chunk_count` and `overview.compaction_reload.chunk_count`, and
+strict `database.{initial_build,drift_wave}` counts (`rounds`,
+`entries_written`, `entries_removed`, `over_budget_rounds`) against a previous
+release and fails on regression unless `--accept-regression="<reason>"` records
+the reason in the report; `maintain_bytes_max` and `maintain_bytes_avg` (where
+`over_budget_rounds` is the hard transport-budget gate), timings (`seconds`,
+`call_seconds`), Overview byte/timing stats, `overview.delta` mode/fallback
+changes, and database byte/timing stats are advisory only and print deltas
+without failing, and fields or sections absent from an older baseline (such as
+`overview` or `database` in rc9 records) are skipped with a note.
 
 ```bash
 export AOCI_REALREPO_SOURCES=~/aoci-demo-cand        # directory holding the clones
 python3 scripts/blackbox/realrepo.py --matrix=release build/aoci-<label> --label=<label> \
   --evidence=.aoci/dev-tools/gates-<label>/realrepo \
   --compare=.aoci/dev-tools/gates-<prev>/realrepo
+python3 scripts/blackbox/realrepo.py RuoYi build/aoci --label=rc10 --database=mysql --database-order=evidence-first --evidence=/tmp/ev
 python3 scripts/blackbox/realrepo.py RuoYi build/aoci --label=rc10 --fetch --evidence=/tmp/ev --compare=/path/to/RuoYi-rc9.json
 python3 scripts/blackbox/realrepo.py /path/to/any/clone build/aoci --label=rc10 --allow-unpinned
 ```
