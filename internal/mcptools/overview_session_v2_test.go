@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/index"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -123,6 +125,33 @@ func TestOverviewCodeSectionRootMetadata(t *testing.T) {
 	header, _, found := strings.Cut(resText(t, meta), "<<<AOCI_OVERVIEW_BODY_BEGIN/v1")
 	if meta.IsError || !found || strings.Contains(header, "\nsection_root:") {
 		t.Fatalf("meta delivery should omit section_root: %s", header)
+	}
+}
+
+func TestVolumeSectionMetadataJudgesEveryCodeSection(t *testing.T) {
+	view := func(paths ...string) cognition.ScopeView {
+		sections := []*index.Section{{Name: "header"}}
+		for _, path := range paths {
+			sections = append(sections, &index.Section{AbsPath: path})
+		}
+		return cognition.ScopeView{Assets: []*cognition.Asset{{}, {Document: &index.Document{Sections: sections}}}}
+	}
+	for _, test := range []struct {
+		name  string
+		paths []string
+		count int
+		want  string
+	}{
+		{"none", nil, 0, ""},
+		{"neutral", []string{"/<repository>", "/<repository>/internal/cli"}, 2, machinecontract.OverviewSectionRootNeutral},
+		{"recorded", []string{"/home/a/repo", "/home/a/repo/cmd"}, 2, machinecontract.OverviewSectionRootRecorded},
+		{"mixed", []string{"/<repository>", "/home/a/repo/cmd"}, 2, machinecontract.OverviewSectionRootRecorded},
+		{"lookalike", []string{"/<repository>x", "/<repository>x/cmd"}, 2, machinecontract.OverviewSectionRootRecorded},
+	} {
+		count, root := volumeSectionMetadata(view(test.paths...))
+		if count != test.count || root != test.want {
+			t.Errorf("%s: got (%d, %q), want (%d, %q)", test.name, count, root, test.count, test.want)
+		}
 	}
 }
 
