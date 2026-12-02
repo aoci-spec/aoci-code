@@ -9,6 +9,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/databasebootstrap"
 	"github.com/aoci-spec/aoci-code/internal/dbcognition"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 	"github.com/spf13/cobra"
 )
 
@@ -117,14 +118,20 @@ func newDatabaseCognitionStatusCmd() *cobra.Command {
 			if err != nil {
 				return &ExitError{Code: ExitInvalid, MachineCode: "database_cognition_invalid", Msg: cliMessage("database.error.cognition_invalid")}
 			}
-			state, exists, err := baseline.Load(root)
-			if err != nil {
-				return &ExitError{Code: ExitInvalid, MachineCode: "database_cognition_baseline_invalid", Msg: cliMessage("database.error.cognition_baseline_invalid")}
+			var report dbcognition.Assessment
+			if set != nil && set.LayoutMode == cognition.LayoutVolumesV1 {
+				facts, err := volumegovernance.Assess(root, cfg, set)
+				if err != nil {
+					return &ExitError{Code: ExitInvalid, MachineCode: "database_cognition_baseline_invalid", Msg: cliMessage("database.error.cognition_baseline_invalid")}
+				}
+				report = facts.DatabaseCognitionReport()
+			} else {
+				state, _, err := baseline.Load(root)
+				if err != nil {
+					return &ExitError{Code: ExitInvalid, MachineCode: "database_cognition_baseline_invalid", Msg: cliMessage("database.error.cognition_baseline_invalid")}
+				}
+				report = dbcognition.Assess(root, cfg.DatabaseSources, set, state)
 			}
-			if !exists || state == nil {
-				state = baseline.NewBaseline(nil)
-			}
-			report := dbcognition.Assess(root, cfg.DatabaseSources, set, state)
 			if flagJSON {
 				return writeDatabaseJSON(cmd, report)
 			}

@@ -2,6 +2,7 @@ package mcptools
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/codebatch"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/databasebootstrap"
 	"github.com/aoci-spec/aoci-code/internal/dbcognition"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/index"
@@ -105,6 +107,12 @@ type volumeMaintainResult struct {
 	// (maintain_contract.go); include_instructions brings them back.
 	InstructionsRef *maintainInstructionsRef `json:"instructions_ref,omitempty"`
 	NextCommands    []string                 `json:"next_commands,omitempty"`
+	// DatabaseBootstrap reports the completed auto-mode Database Volume
+	// Bootstrap performed during this Maintain call (same shape as CLI accept).
+	DatabaseBootstrap *databasebootstrap.Result `json:"database_bootstrap,omitempty"`
+	// DatabaseBootstrapStopped carries only the redacted Diagnostic whitelist
+	// when auto-mode Database Volume Bootstrap could not complete.
+	DatabaseBootstrapStopped *databasebootstrap.Diagnostic `json:"database_bootstrap_stopped,omitempty"`
 	// RootOverview invites the model to author the Root's two overview lines
 	// once the index is aligned and they are still unauthored; advisory.
 	RootOverview *rootOverviewInvite `json:"root_overview,omitempty"`
@@ -174,11 +182,51 @@ func reloadMaintainContext(root string, attempt int) (*cognitionRepoCtx, *mcp.Ca
 	return loaded, nil
 }
 
-func handleVolumeMaintain(root, serviceVersion, requestedScope string, includeInstructions bool, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
-	return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, loaded, refreshSession, 1)
+// maintainAutoBootstrapState tracks at most one auto-mode Database Volume
+// Bootstrap within a single Maintain call chain so reload never loops and the
+// successful Result travels onto the reloaded authoring response.
+type maintainAutoBootstrapState struct {
+	attempted bool
+	result    *databasebootstrap.Result
 }
 
-func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, includeInstructions bool, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, attempt int) *mcp.CallToolResult {
+var beforeMaintainAutoBootstrap = func(string) {}
+
+// afterMaintainAutoBootstrap runs once this call's own Bootstrap has landed,
+// before the reload; tests use it to fail a later step.
+var afterMaintainAutoBootstrap = func(string) {}
+
+// withLandedDatabaseBootstrap keeps an error honest after this call's own
+// Bootstrap already wrote the Database Volume: whichever later step failed,
+// the result still reports the landed Result and that formal writes started,
+// in the structured content and in the text a text-only Host reads.
+func withLandedDatabaseBootstrap(failure *mcp.CallToolResult, landed *databasebootstrap.Result) *mcp.CallToolResult {
+	if failure == nil || landed == nil || !failure.IsError {
+		return failure
+	}
+	structured, _ := failure.StructuredContent.(map[string]any)
+	if structured == nil {
+		structured = map[string]any{}
+	}
+	structured["formal_writes_started"] = true
+	structured["database_bootstrap"] = landed
+	failure.StructuredContent = structured
+	if wire, err := json.Marshal(map[string]any{"formal_writes_started": true, "database_bootstrap": landed}); err == nil {
+		failure.Content = append(failure.Content, &mcp.TextContent{Text: string(wire)})
+	}
+	return failure
+}
+
+func handleVolumeMaintain(root, serviceVersion, requestedScope string, includeInstructions bool, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
+	autoBootstrap := &maintainAutoBootstrapState{}
+	// Every error return after this call's own Bootstrap landed, however deep
+	// in the reload chain, passes through here and keeps the landed write.
+	return withLandedDatabaseBootstrap(
+		handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, loaded, refreshSession, 1, autoBootstrap),
+		autoBootstrap.result)
+}
+
+func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, includeInstructions bool, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, attempt int, autoBootstrap *maintainAutoBootstrapState) *mcp.CallToolResult {
 	start := time.Now()
 	if requestedScope != "" && requestedScope != cognition.ScopeCode && requestedScope != cognition.ScopeDatabase && requestedScope != cognition.ScopeAll {
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_scope_invalid"})
@@ -191,7 +239,17 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 		if failure != nil {
 			return failure
 		}
-		return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, reloaded, refreshSession, attempt+1)
+		return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, reloaded, refreshSession, attempt+1, autoBootstrap)
+	}
+	// Bootstrap is attempted at most once per call, so the reload that follows
+	// it is bounded on its own and not charged against maintainReloadAttempts,
+	// which counts siblings' Applies landing under this call.
+	reloadAfterBootstrap := func() *mcp.CallToolResult {
+		reloaded, failure := loadCognitionCtx(root)
+		if failure != nil {
+			return failResult(failure)
+		}
+		return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, reloaded, refreshSession, attempt, autoBootstrap)
 	}
 	// The snapshot the verdict was computed from binds the candidates: the
 	// digest a target had when it was judged missing or stale, with no second
@@ -226,11 +284,48 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 		}
 		return failResult(&Fail{Code: errInternal, Msg: "volumes_governance_facts_invalid"})
 	}
+	requested := map[string]bool{
+		cognition.ScopeCode:     requestedScope == "" || requestedScope == cognition.ScopeAll || requestedScope == cognition.ScopeCode,
+		cognition.ScopeDatabase: requestedScope == "" || requestedScope == cognition.ScopeAll || requestedScope == cognition.ScopeDatabase,
+	}
+	var databaseBootstrapStopped *databasebootstrap.Diagnostic
+	// Auto-mode Maintain runs Database Cognition Bootstrap directly once Code
+	// is aligned and accepted Evidence is ready. AutoBootstrap acquires the
+	// repository index lock itself; Maintain holds no index lock here because
+	// assessment.baselineSHA256 is non-empty only on ResultBlocked restore
+	// stops, never on bootstrap_database_cognition.
+	if !autoBootstrap.attempted &&
+		assessment.baselineSHA256 == "" &&
+		facts.NextRequiredAction == machinecontract.DatabaseCognitionActionBootstrapVolume &&
+		requested[cognition.ScopeDatabase] &&
+		loaded.cfg.EffectiveAutomationMode() == config.AutomationModeAuto {
+		autoBootstrap.attempted = true
+		beforeMaintainAutoBootstrap(root)
+		bootResult, deferred, bootErr := databasebootstrap.AutoBootstrap(root, time.Now())
+		switch {
+		case bootErr != nil:
+			diagnostic := databasebootstrap.Diagnose(bootErr)
+			databaseBootstrapStopped = &diagnostic
+		case deferred != nil:
+			diagnostic := deferred.Diagnostic
+			databaseBootstrapStopped = &diagnostic
+		case bootResult != nil:
+			autoBootstrap.result = bootResult
+			afterMaintainAutoBootstrap(root)
+			return reloadAfterBootstrap()
+		default:
+			// A concurrent caller created the Database Volume between this
+			// call's load and AutoBootstrap: the facts above are stale, so
+			// start over from the landed Volume instead of reporting them.
+			return reloadAfterBootstrap()
+		}
+	}
 	refreshSession.RecordAlignedIdentity(
 		newVolumeCognitionReceipt(root, serviceVersion, loaded.set, mustVolumeScope(loaded.set)).ScopeIdentity,
 		facts.GovernanceAligned)
 	result := volumeMaintainResult{
 		Version: 1, Status: autoStatusStopped, Result: facts.Result, Aligned: facts.GovernanceAligned,
+		DatabaseBootstrap: autoBootstrap.result, DatabaseBootstrapStopped: databaseBootstrapStopped,
 		RequestedScope: requestedScope, AffectedDomains: append([]string{}, facts.AffectedDomains...),
 		Candidates: []volumeMaintainCandidate{}, OrphanRemovals: []string{},
 		Sets:       volumeMaintainSets{Review: []string{}, Write: []string{}, Guard: []string{"root", "meta"}},
@@ -241,8 +336,6 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 		Batch: volumeAuthoringBatch{MaxEntries: codeBatchLimit(loaded.cfg),
 			CompositeIdentity: facts.CompositeIdentity, ScopePolicyIdentity: facts.ManagedScope.PolicyIdentity},
 	}
-	requested := map[string]bool{cognition.ScopeCode: requestedScope == "" || requestedScope == cognition.ScopeAll || requestedScope == cognition.ScopeCode,
-		cognition.ScopeDatabase: requestedScope == "" || requestedScope == cognition.ScopeAll || requestedScope == cognition.ScopeDatabase}
 	codeWork := volumegovernance.CodeAuthoringWork{}
 	if requested[cognition.ScopeCode] {
 		codeWork = volumegovernance.CodeAuthoringWorkFor(loaded.set, facts.CodeDrift)
@@ -311,6 +404,48 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 		if result.DatabasePlan != nil {
 			databaseCount = result.DatabasePlan.TargetCount
 		}
+		if result.CodePlan == nil && databaseCount > 1 {
+			budget := maintainTransportBudget(loaded.cfg)
+			lockRelease := result.releasePlanLock
+			lo, hi := 1, databaseCount-1
+			var bestResult volumeMaintainResult
+			var bestData []byte
+			foundBest := false
+			for lo <= hi {
+				mid := lo + (hi-lo)/2
+				candidateResult := base
+				buildVolumeDatabaseCandidates(root, loaded, &candidateResult, mid)
+				if failure := finishVolumeMaintainResult(root, loaded, &candidateResult, requested, codeWork, observeRides, includeInstructions, refreshSession); failure != nil {
+					return failure
+				}
+				candidateResult.Metrics.DeterministicMs = elapsedMilliseconds(start)
+				candidateResult.Metrics.SemanticFiles = len(candidateResult.Candidates)
+				candidateData, candidateFits, candidateErr := maintainPayload(candidateResult, loaded.cfg)
+				if candidateErr != nil {
+					return failResult(&Fail{Code: errInternal, Msg: "volumes_maintain_result_invalid"})
+				}
+				if candidateFits && len(candidateData)+1 <= budget {
+					bestResult = candidateResult
+					bestData = candidateData
+					foundBest = true
+					lo = mid + 1
+				} else {
+					if mid == 1 && candidateFits && !foundBest {
+						bestResult = candidateResult
+						bestData = candidateData
+						foundBest = true
+					}
+					hi = mid - 1
+				}
+			}
+			if !foundBest {
+				return failResult(&Fail{Code: errInternal, Msg: "volumes_maintain_result_invalid"})
+			}
+			bestResult.releasePlanLock = lockRelease
+			result = bestResult
+			data = bestData
+			break
+		}
 		if databaseCount > 0 {
 			databaseLimit = databaseCount / 2
 		} else if narrowSiblingLimit > 0 {
@@ -340,7 +475,10 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 	}
 	response := maintainResponse(data, result, refreshSession)
 	if refreshSession != nil && !response.IsError {
-		refreshSession.noteSemanticThreshold(len(result.Candidates), loaded.cfg.CognitionRefreshThreshold)
+		refreshSession.noteSemanticThreshold(
+			semanticFactsFromVolumeGovernance(loaded, facts).Count,
+			loaded.cfg.CognitionRefreshThreshold,
+		)
 	}
 	ledgerResult := ledger.ResultOK
 	if result.Status == autoStatusStopped || response.IsError {
@@ -351,7 +489,7 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 	event := ledger.Event{Op: "maintain", Source: ledger.SourceAgent,
 		Result: ledgerResult, PathsCount: len(result.Candidates), DurationMs: result.Metrics.DeterministicMs,
 		AOCIToolCalls: 1, SemanticFiles: len(result.Candidates),
-		GovernanceResult: result.Result, NextAction: result.NextAction, FormalWritesStarted: ledgerFlag(false),
+		GovernanceResult: result.Result, NextAction: result.NextAction, FormalWritesStarted: ledgerFlag(result.DatabaseBootstrap != nil),
 		BatchID: result.Batch.BatchIdentity}
 	if result.CodePlan != nil && result.CodePlan.BatchID != "" {
 		event.BatchID = result.CodePlan.BatchID
@@ -419,7 +557,7 @@ func finishVolumeMaintainResult(root string, loaded *cognitionRepoCtx, result *v
 		result.Batch.NextAction = result.NextAction
 	case facts.Result == volumegovernance.ResultEvidenceRequired:
 		result.Status, result.Aligned = autoStatusStopped, false
-		result.NextCommands = evidenceNextCommands(root)
+		result.NextCommands = evidenceNextCommands(root, facts)
 	case observeRides && len(result.Candidates) > 0:
 		// Observe evidence waits beside authoring work and the posture lets the
 		// model confirm it: the listing rides with the batch and the batch
@@ -736,6 +874,9 @@ func buildVolumeDatabaseCandidates(root string, loaded *cognitionRepoCtx, result
 		return
 	}
 	result.DatabasePlan = &plan
+	if result.Batch.TransportBudgetBytes == 0 {
+		result.Batch.TransportBudgetBytes = maintainTransportBudget(loaded.cfg)
+	}
 	for _, candidate := range plan.Candidates {
 		change := cognition.ImpactChangeUpdate
 		if candidate.CognitionState == machinecontract.DatabaseCognitionMissing {
@@ -928,50 +1069,7 @@ func blockingFinding(facts *volumegovernance.Facts, orphans []string) (string, s
 	if len(orphans) > 0 {
 		return "orphan", machinecontract.MaintainActionExplicitOrphanRemove
 	}
-	// Observe review is the blocker only when the facts chose it: finalize
-	// names it solely when no harder blocking finding exists, so a pending
-	// review beside a budget or scope stop never offers the acknowledge
-	// shortcut (#162).
-	if facts != nil && facts.NextRequiredAction == machinecontract.ActionReviewObservedEvidence {
-		return "observed_pending", machinecontract.ActionReviewObservedEvidence
-	}
-	codes := map[string]bool{}
-	if facts != nil {
-		for _, finding := range facts.Findings {
-			codes[finding.Code] = true
-		}
-	}
-	for _, step := range []struct{ code, action string }{
-		{"recovery_pending", machinecontract.MaintainActionClosePendingRecovery},
-		{"baseline_missing", machinecontract.MaintainActionScanToEstablishBaseline},
-	} {
-		if codes[step.code] {
-			return step.code, step.action
-		}
-	}
-	// A Volume a merge left unlike its Baseline record: authoring findings
-	// usually precede it in the list, and none of them is the blocker. It
-	// comes before a Scope Change and the budget: activation refuses over the
-	// drifted bytes, and a budget read from a mixed index says nothing.
-	if facts != nil && len(facts.RestoreSet()) > 0 {
-		for _, finding := range facts.Findings {
-			if strings.HasSuffix(finding.Code, "_volume_unbaselined") && finding.Cause == volumegovernance.CauseVolumeChangedAfterBaseline {
-				return finding.Code, machinecontract.MaintainActionRestoreFormalAssets
-			}
-		}
-	}
-	for _, step := range []struct{ code, action string }{
-		{"scope_change_required", machinecontract.MaintainActionActivateScopeChange},
-		{"cognition_budget_exceeded", machinecontract.MaintainActionResolveCognitionBudget},
-	} {
-		if codes[step.code] {
-			return step.code, step.action
-		}
-	}
-	if facts != nil && len(facts.Findings) > 0 {
-		return facts.Findings[0].Code, machinecontract.MaintainActionResolveBlocker
-	}
-	return "", machinecontract.MaintainActionResolveBlocker
+	return facts.BlockingRemediation()
 }
 
 // maintainBlocker names, for the Ledger, what stopped a Maintain: the

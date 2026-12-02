@@ -742,7 +742,11 @@ func ValidateParallelSubmission(root, repoRoot, batchID string, ids ParallelIden
 	if AppliedBatchIDs(root, plan)[batchID] && !allowPostimage {
 		return Receipt{}, nil, fmt.Errorf("code_candidate_batch_already_applied")
 	}
-	if err := matchSubmission(root, receipt, submissions); err != nil {
+	sourceRoot := repoRoot
+	if sourceRoot == "" {
+		sourceRoot = root
+	}
+	if err := matchSubmission(sourceRoot, receipt, submissions); err != nil {
 		return Receipt{}, nil, err
 	}
 	return receipt, plan, nil

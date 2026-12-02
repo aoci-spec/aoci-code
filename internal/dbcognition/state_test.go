@@ -1,6 +1,7 @@
 package dbcognition
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -148,6 +149,25 @@ func TestEvidenceBlockerSummaryCountsObjectsNotSources(t *testing.T) {
 	}
 }
 
+func TestDisabledSourceBlocksOnlyForItsFormalEntries(t *testing.T) {
+	root, sources := databaseFixture(t, []string{"users"}, nil)
+	disabled := sources[0]
+	disabled.SourceID, disabled.Enabled = "deactivated", false
+	sources = append(sources, disabled)
+	state := baseline.NewBaseline(nil)
+	assessment := Assess(root, sources, loadFixtureSet(t, root), state)
+	if assessment.BlockingSourceCount != 0 || assessment.Summary.Missing != 1 ||
+		assessment.Sources[0].State != machinecontract.DatabaseCognitionSourceDisabled {
+		t.Fatalf("unused disabled source must stay visible without blocking: %+v", assessment)
+	}
+	writeDatabaseVolume(t, root, []string{"users", "another"})
+	sources[0].Enabled = false
+	assessment = Assess(root, sources, loadFixtureSet(t, root), state)
+	if assessment.CognitionCurrent || assessment.BlockingSourceCount != 1 || assessment.Summary.SourceDisabled != 2 {
+		t.Fatalf("only the disabled source with Entries must block, once: %+v", assessment)
+	}
+}
+
 func TestSavedEvidenceMustMatchCurrentSourceSelection(t *testing.T) {
 	root, sources := databaseFixture(t, []string{"users"}, nil)
 	set := loadFixtureSet(t, root)
@@ -201,8 +221,15 @@ func TestCandidatePlanIsCompleteDeterministicAndEvidenceBound(t *testing.T) {
 	if _, err := ValidateSubmission(root, sources, first.BatchID, submissions); err != nil {
 		t.Fatalf("order-independent complete submission failed: %v", err)
 	}
-	if _, err := ValidateSubmission(root, sources, first.BatchID, submissions[:1]); err == nil {
+	_, err = ValidateSubmission(root, sources, first.BatchID, submissions[:1])
+	if err == nil {
 		t.Fatal("partial batch was accepted")
+	}
+	var dbSubErr *SubmissionError
+	if !errors.As(err, &dbSubErr) || dbSubErr.Code != "database_candidate_batch_incomplete" ||
+		dbSubErr.ExpectedCount != 2 || dbSubErr.ActualCount != 1 ||
+		len(dbSubErr.MissingTargets) != 1 || dbSubErr.MissingTargets[0].ObjectRef != first.Candidates[0].ObjectRef {
+		t.Fatalf("partial database batch must return structured missing target evidence: err=%v structured=%+v", err, dbSubErr)
 	}
 
 	changed := fixtureTable(first.Candidates[0].ObjectRef)
@@ -210,6 +237,9 @@ func TestCandidatePlanIsCompleteDeterministicAndEvidenceBound(t *testing.T) {
 	other := fixtureTable(first.Candidates[1].ObjectRef)
 	third := fixtureTable("database://primary/public/users")
 	writeEvidence(t, root, []dbevidence.TableEvidence{changed, other, third})
+	if _, err := ValidateSubmission(root, sources, first.BatchID, submissions[:1]); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("changed target Evidence with partial submission must return stale, got %v", err)
+	}
 	if _, err := ValidateSubmission(root, sources, first.BatchID, submissions); err == nil || !strings.Contains(err.Error(), "stale") {
 		t.Fatalf("changed target Evidence did not invalidate the receipt: %v", err)
 	}

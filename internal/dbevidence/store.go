@@ -296,6 +296,19 @@ func readEvidenceFile(repoRoot, evidenceRef string) ([]byte, error) {
 }
 
 func LoadBaseline(repoRoot string) (Baseline, bool, error) {
+	// Bootstrap reads this file only as a regular file; assessment must judge
+	// the same bytes, or it reports a symlinked Baseline current and routes to
+	// a Bootstrap that then refuses it (rv99).
+	info, err := os.Lstat(BaselinePath(repoRoot))
+	if errors.Is(err, os.ErrNotExist) {
+		return Baseline{Version: BaselineVersion, Sources: []BaselineSource{}}, false, nil
+	}
+	if err != nil {
+		return Baseline{}, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return Baseline{}, true, fmt.Errorf("database evidence baseline is not a regular file")
+	}
 	data, err := os.ReadFile(BaselinePath(repoRoot))
 	if errors.Is(err, os.ErrNotExist) {
 		return Baseline{Version: BaselineVersion, Sources: []BaselineSource{}}, false, nil
@@ -323,9 +336,18 @@ func LoadBaseline(repoRoot string) (Baseline, bool, error) {
 	return baseline, true, nil
 }
 
+// ErrBaselineUnreadable marks an accept refused because the existing Evidence
+// Baseline cannot be read as a regular canonical file: re-accepting cannot
+// repair it, so callers must not report it as a snapshot mismatch (rv100).
+var ErrBaselineUnreadable = errors.New("database evidence baseline unreadable")
+
+// ErrSnapshotBindingMismatch marks an accept refused because the caller's
+// explicit snapshot SHA does not match the current saved snapshot.
+var ErrSnapshotBindingMismatch = errors.New("snapshot binding mismatch")
+
 func AcceptSnapshot(repoRoot string, snapshot Snapshot, expectedSnapshotSHA256 string) (returnErr error) {
 	if expectedSnapshotSHA256 == "" || expectedSnapshotSHA256 != snapshot.SourceSnapshotSHA256 {
-		return fmt.Errorf("snapshot binding mismatch: explicit --snapshot-sha must match current snapshot")
+		return fmt.Errorf("%w: explicit --snapshot-sha must match current snapshot", ErrSnapshotBindingMismatch)
 	}
 	if err := validateSnapshot(snapshot); err != nil {
 		return err
@@ -339,11 +361,11 @@ func AcceptSnapshot(repoRoot string, snapshot Snapshot, expectedSnapshotSHA256 s
 	}()
 	_, current, exists, err := LoadSnapshot(repoRoot, snapshot.SourceID)
 	if err != nil || !exists || current.SourceSnapshotSHA256 != expectedSnapshotSHA256 {
-		return fmt.Errorf("snapshot binding mismatch: explicit --snapshot-sha must match the current saved snapshot")
+		return fmt.Errorf("%w: explicit --snapshot-sha must match the current saved snapshot", ErrSnapshotBindingMismatch)
 	}
 	baseline, _, err := LoadBaseline(repoRoot)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrBaselineUnreadable, err)
 	}
 	tables := make([]BaselineTable, len(snapshot.Tables))
 	for index, table := range snapshot.Tables {

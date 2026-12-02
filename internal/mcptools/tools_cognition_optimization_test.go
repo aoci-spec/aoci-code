@@ -25,6 +25,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/managedscope"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 const optimizationCheckpointRelativePath = ".aoci/drafts/code-cognition/optimization-active.json"
@@ -1218,4 +1219,254 @@ func TestReplacingAPassWaitsForAPendingWrite(t *testing.T) {
 	if _, err := codebatch.LoadReceipt(root, first.CodePlan.BatchID); err != nil {
 		t.Fatalf("the open pass's batch receipt was retired: %v", err)
 	}
+}
+
+func TestCognitionOptimizationIncompleteBatchReturnsRepairRequiredNamingMissingPath(t *testing.T) {
+	previousLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { _ = textassets.SetActiveLocale(previousLocale) })
+
+	for _, tc := range []struct {
+		locale               string
+		wantActionSubstr     string
+		wantNextActionSubstr string
+		forbidSubstr         string
+	}{
+		{
+			locale:               textassets.DefaultLocale,
+			wantActionSubstr:     "Add the missing candidate(s) and resubmit the same complete batch",
+			wantNextActionSubstr: "complete candidate list of the same issued batch",
+			forbidSubstr:         "unlocalized",
+		},
+		{
+			locale:               textassets.LegacyLocale,
+			wantActionSubstr:     "补齐缺失候选后重交同一完整批次",
+			wantNextActionSubstr: "用同一签发批次的完整候选清单补齐全部缺项",
+			forbidSubstr:         "非本Locale",
+		},
+	} {
+		t.Run(tc.locale+"/missing_candidate_and_resubmit", func(t *testing.T) {
+			root := buildCognitionOptimizationRepo(t, 3)
+			session := connectMCPClient(t, root)
+			if err := textassets.SetActiveLocale(tc.locale); err != nil {
+				t.Fatal(err)
+			}
+			maintain := callCognitionOptimizationMaintain(t, session, cognitionOptimizationObjectRefs(3))
+			if maintain.CodePlan == nil || len(maintain.Candidates) != 3 {
+				t.Fatalf("expected 3 optimization candidates: %#v", maintain)
+			}
+			missing := maintain.Candidates[1]
+			partialEntries := make([]map[string]any, 0, 2)
+			fullEntries := make([]map[string]any, 0, 3)
+			for i, candidate := range maintain.Candidates {
+				entry := map[string]any{
+					"path":          candidate.Path,
+					"source_sha256": candidate.SourceSHA256,
+					"candidate_id":  candidate.CandidateID,
+					"new_entry":     candidate.ExistingEntry,
+				}
+				fullEntries = append(fullEntries, entry)
+				if i != 1 {
+					partialEntries = append(partialEntries, entry)
+				}
+			}
+			codeBefore := readCodeBatchFormalAsset(t, root, "aoci.code.txt")
+			baselineBefore := readCodeBatchFormalAsset(t, root, filepath.Join(".aoci", "baseline.json"))
+
+			rawRejected := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+				"code_batch_id": maintain.CodePlan.BatchID,
+				"entries":       partialEntries,
+			})
+			if strings.Contains(rawRejected, `"candidate_index":0`) || strings.Contains(rawRejected, `"candidate_index": 0`) {
+				t.Fatalf("optimization missing-candidate finding must omit candidate_index:\n%s", rawRejected)
+			}
+			var rejected autoResult
+			if err := json.Unmarshal([]byte(rawRejected), &rejected); err != nil {
+				t.Fatal(err)
+			}
+			if rejected.Status != autoStatusRepairRequired || rejected.Applied != 0 || rejected.FormalWritesStarted ||
+				!rejected.PreserveOtherCandidates || len(rejected.Findings) != 1 {
+				t.Fatalf("incomplete optimization batch must return zero-write repair_required: %#v", rejected)
+			}
+			if len(rejected.RetryScope) != 1 || rejected.RetryScope[0] != missing.ObjectRef {
+				t.Fatalf("retry_scope = %v, want [%s]", rejected.RetryScope, missing.ObjectRef)
+			}
+			finding := rejected.Findings[0]
+			if finding.RuleCode != "cognition_optimization_batch_incomplete" || finding.Field != "entries" ||
+				finding.Path != missing.Path || finding.CanonicalObjectIdentity != missing.ObjectRef ||
+				finding.Expected != "batch_entries=3" || finding.Actual != "submitted_entries=2; missing_count=1" ||
+				!strings.Contains(finding.Cause, missing.Path) ||
+				strings.Contains(finding.Cause, tc.forbidSubstr) ||
+				!strings.Contains(finding.SafeRepairAction, tc.wantActionSubstr) ||
+				!strings.Contains(rejected.NextAction, tc.wantNextActionSubstr) {
+				t.Fatalf("optimization incomplete finding did not localize clearly: finding=%+v next=%q", finding, rejected.NextAction)
+			}
+			assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
+			assertCodeBatchFormalAssetUnchanged(t, root, filepath.Join(".aoci", "baseline.json"), baselineBefore)
+
+			// Adding the missing candidate back lets the original optimization batch apply cleanly.
+			applied := applyVolumeBatch(t, session, map[string]any{
+				"code_batch_id": maintain.CodePlan.BatchID,
+				"entries":       fullEntries,
+			})
+			if applied.Status != autoStatusApplied || !applied.Aligned {
+				t.Fatalf("complete optimization batch did not apply after repair: %#v", applied)
+			}
+		})
+	}
+
+	t.Run("drifted_source_keeps_incomplete_optimization_stopped", func(t *testing.T) {
+		root := buildCognitionOptimizationRepo(t, 3)
+		session := connectMCPClient(t, root)
+		maintain := callCognitionOptimizationMaintain(t, session, cognitionOptimizationObjectRefs(3))
+		driftedPath := filepath.Join(root, filepath.FromSlash(maintain.Candidates[1].Path))
+		data, err := os.ReadFile(driftedPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(driftedPath, append(data, []byte("// drift\n")...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		partialEntries := []map[string]any{
+			{"path": maintain.Candidates[0].Path, "source_sha256": maintain.Candidates[0].SourceSHA256,
+				"candidate_id": maintain.Candidates[0].CandidateID, "new_entry": maintain.Candidates[0].ExistingEntry},
+			{"path": maintain.Candidates[2].Path, "source_sha256": maintain.Candidates[2].SourceSHA256,
+				"candidate_id": maintain.Candidates[2].CandidateID, "new_entry": maintain.Candidates[2].ExistingEntry},
+		}
+		rejectedRaw := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+			"code_batch_id": maintain.CodePlan.BatchID,
+			"entries":       partialEntries,
+		})
+		var rejected autoResult
+		if err := json.Unmarshal([]byte(rejectedRaw), &rejected); err != nil {
+			t.Fatal(err)
+		}
+		if rejected.Status != autoStatusStopped || rejected.Applied != 0 || rejected.FormalWritesStarted ||
+			!strings.Contains(rejectedRaw, "code_candidate_plan_stale") {
+			t.Fatalf("drifted optimization batch must stay stopped with code_candidate_plan_stale, got %#v\n%s", rejected, rejectedRaw)
+		}
+	})
+
+	t.Run("locale_switch_keeps_incomplete_optimization_stopped_explicit_and_omitted_bindings", func(t *testing.T) {
+		root := buildCognitionOptimizationRepo(t, 3)
+		// Start the repository explicitly in en-US so switching to zh-CN
+		// changes Root/CompositeIdentity while leaving aoci.code.txt and all
+		// source files byte-for-byte identical.
+		cfg, err := config.LoadBase(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Locale = textassets.DefaultLocale
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		rootText := volumeFileText(t, root, "aoci.txt")
+		if strings.Contains(rootText, "#Locale: zh-CN") {
+			rootText = strings.Replace(rootText, "#Locale: zh-CN", "#Locale: en-US", 1)
+		} else if !strings.Contains(rootText, "#Locale:") {
+			rootText = strings.Replace(rootText, "#AOCI:v1\n", "#AOCI:v1\n#Locale: en-US\n", 1)
+		}
+		writeVolumeTestFile(t, root, "aoci.txt", rootText)
+		refreshVolumeBaseline(t, root)
+
+		session := connectMCPClient(t, root)
+		maintain := callCognitionOptimizationMaintain(t, session, cognitionOptimizationObjectRefs(3))
+		if maintain.CodePlan == nil || len(maintain.Candidates) != 3 {
+			t.Fatalf("expected 3 optimization candidates: %#v", maintain)
+		}
+
+		// Switch repository Locale from en-US to zh-CN without modifying
+		// aoci.code.txt or any source file.
+		codeBefore := readCodeBatchFormalAsset(t, root, "aoci.code.txt")
+		cfg, err = config.LoadBase(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Locale = textassets.LegacyLocale
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		switchedRoot := strings.Replace(volumeFileText(t, root, "aoci.txt"), "#Locale: en-US", "#Locale: zh-CN", 1)
+		if switchedRoot == volumeFileText(t, root, "aoci.txt") {
+			t.Fatalf("fixture aoci.txt did not contain #Locale: en-US:\n%s", switchedRoot)
+		}
+		writeVolumeTestFile(t, root, "aoci.txt", switchedRoot)
+		refreshVolumeBaseline(t, root)
+		assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
+		baselineBefore := readCodeBatchFormalAsset(t, root, filepath.Join(".aoci", "baseline.json"))
+
+		restarted := connectMCPClient(t, root)
+		explicitPartial := []map[string]any{
+			{"path": maintain.Candidates[0].Path, "source_sha256": maintain.Candidates[0].SourceSHA256,
+				"candidate_id": maintain.Candidates[0].CandidateID, "new_entry": maintain.Candidates[0].ExistingEntry},
+			{"path": maintain.Candidates[2].Path, "source_sha256": maintain.Candidates[2].SourceSHA256,
+				"candidate_id": maintain.Candidates[2].CandidateID, "new_entry": maintain.Candidates[2].ExistingEntry},
+		}
+		omittedPartial := []map[string]any{
+			{"path": maintain.Candidates[0].Path, "new_entry": maintain.Candidates[0].ExistingEntry},
+			{"path": maintain.Candidates[2].Path, "new_entry": maintain.Candidates[2].ExistingEntry},
+		}
+		for label, entries := range map[string][]map[string]any{
+			"explicit_bindings": explicitPartial,
+			"omitted_bindings":  omittedPartial,
+		} {
+			raw := callVolumeTool(t, restarted, "aoci_update_entry", map[string]any{
+				"code_batch_id": maintain.CodePlan.BatchID,
+				"entries":       entries,
+			})
+			var rejected autoResult
+			if err := json.Unmarshal([]byte(raw), &rejected); err != nil {
+				t.Fatal(err)
+			}
+			if rejected.Status != autoStatusStopped || rejected.Applied != 0 || rejected.FormalWritesStarted ||
+				!strings.Contains(raw, "code_candidate_plan_stale") {
+				t.Fatalf("%s: locale-switched incomplete optimization batch must return stopped/code_candidate_plan_stale, got %#v\n%s",
+					label, rejected, raw)
+			}
+			assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
+			assertCodeBatchFormalAssetUnchanged(t, root, filepath.Join(".aoci", "baseline.json"), baselineBefore)
+		}
+	})
+
+	t.Run("scope_policy_change_keeps_incomplete_optimization_stopped", func(t *testing.T) {
+		root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+		session := connectMCPClient(t, root)
+		maintain := callCognitionOptimizationMaintain(t, session, cognitionOptimizationObjectRefs(3))
+		codeBefore := readCodeBatchFormalAsset(t, root, "aoci.code.txt")
+
+		cfg, err := config.LoadBase(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy := *cfg.ManagedScope
+		policy.ApprovalThresholds.EntryRemovalCount++
+		policy, err = managedscope.Normalize(policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.ManagedScope = &policy
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
+
+		partialEntries := []map[string]any{
+			{"path": maintain.Candidates[0].Path, "source_sha256": maintain.Candidates[0].SourceSHA256,
+				"candidate_id": maintain.Candidates[0].CandidateID, "new_entry": maintain.Candidates[0].ExistingEntry},
+			{"path": maintain.Candidates[2].Path, "source_sha256": maintain.Candidates[2].SourceSHA256,
+				"candidate_id": maintain.Candidates[2].CandidateID, "new_entry": maintain.Candidates[2].ExistingEntry},
+		}
+		raw := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+			"code_batch_id": maintain.CodePlan.BatchID,
+			"entries":       partialEntries,
+		})
+		var rejected autoResult
+		if err := json.Unmarshal([]byte(raw), &rejected); err != nil {
+			t.Fatal(err)
+		}
+		if rejected.Status != autoStatusStopped || rejected.Applied != 0 || rejected.FormalWritesStarted ||
+			!strings.Contains(raw, "code_candidate_plan_stale") {
+			t.Fatalf("scope-drifted incomplete optimization batch must stay stopped/code_candidate_plan_stale, got %#v\n%s", rejected, raw)
+		}
+		assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
+	})
 }

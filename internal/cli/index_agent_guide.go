@@ -263,10 +263,14 @@ func buildVolumeAgentGuide(root string, cfg *config.Config, set *cognition.Set, 
 		guide.Batch = &volumeGuideBatch{TotalTargets: total, MaxEntries: batchLimit,
 			TransportBudgetBytes: cfg.MaintainTransportBudget(),
 			Included:             included, Remaining: total - included, ContinuationRequired: total > included,
-			NextAction: machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch}
-		guide.NextAction = guide.Batch.NextAction
+			NextAction: facts.NextRequiredAction}
 		budget := cfg.EffectiveCognitionBudget()
-		contract, contractErr := authoringcontract.BuildWithBudget(set.Meta.Raw, facts.AffectedDomains, textassets.ActiveLocale(), &budget)
+		domains := facts.AffectedDomains
+		if !facts.Database.Enabled {
+			// The absent Volume can owe Bootstrap, but has no table batch yet.
+			domains = []string{cognition.ScopeCode}
+		}
+		contract, contractErr := authoringcontract.BuildWithBudget(set.Meta.Raw, domains, textassets.ActiveLocale(), &budget)
 		if contractErr != nil {
 			return nil, &ExitError{Code: ExitInvalid, Err: contractErr}
 		}

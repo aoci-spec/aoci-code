@@ -2,8 +2,222 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
-## Unreleased
+## v0.2.0-rc8
 
+The eighth 0.2.0 candidate follows a fourth real-host first build: a Claude
+Code session rebuilt RuoYi-Vue-Plus with its MySQL schema on rc7, accepting the
+database Evidence before any Code Entry, and finished without the rc6 deadlock.
+What it still found confusing is fixed here. Once Code is aligned, auto-mode
+Maintain bootstraps the Database Volume itself and hands out the first Database
+batch in the same call, so there is no manual command between the last Code
+batch and the first table. Evidence that is accepted but waiting on Bootstrap
+reads as current, and `database baseline accept` names the real cause of a
+failure instead of reporting every one as a snapshot mismatch.
+
+- With Evidence accepted and the Database Volume not yet bootstrapped,
+  `database_evidence` now reports `state=cognition_current` and
+  `baseline_current=true` instead of `evidence_required` beside
+  `accepted_sources=1`. The governance verdict and next action are unchanged.
+- A symlinked or otherwise non-regular `.aoci/database-baseline.json` is
+  invalid for assessment as it already was for Bootstrap, so governance no
+  longer routes to a Bootstrap that then refuses it.
+- `aoci database baseline accept` reports an unreadable Evidence Baseline as
+  `database_evidence_baseline_invalid` with the restore-or-remove step, and a
+  lock or write failure as `database_evidence_write_failed`; only a real
+  `--snapshot-sha` mismatch is `database_snapshot_binding_mismatch`.
+- Under `automation.mode=auto`, when accepted Database Evidence is waiting on
+  Bootstrap after Code aligns, `aoci_maintain` (with no scope or
+  `scope="all"`) now runs the shared Database Cognition Bootstrap automatically,
+  reloads the new Database Volume, attaches `database_bootstrap`, and returns
+  the first Database authoring batch directly. If Bootstrap cannot complete,
+  Maintain stops with the redacted `database_bootstrap_stopped` diagnostic and
+  keeps the manual `database cognition bootstrap` command in `next_commands`.
+  When two Maintain calls race, the one that finds the Volume already landed
+  reloads and returns the same Database batch with no `database_bootstrap` of
+  its own; a reload that fails after this call's own Bootstrap still reports
+  `database_bootstrap` and `formal_writes_started=true`.
+  Non-auto modes (`review`, `off`, Legacy) and an explicit `scope="database"`
+  request remain read-only.
+- The Guide no longer says acceptance always bootstraps the Database Volume
+  under auto: it does once Code is aligned, otherwise Bootstrap waits until
+  Code finishes aligning (auto-mode `aoci_maintain` then runs Bootstrap and
+  issues the Database batch directly; non-auto modes name the manual command).
+  README and the delivery doc state that `init --agent claude` writes
+  `chunk_tokens` 12000 when it creates the configuration.
+
+Upgrading from rc7 needs no step: no format, receipt, or Baseline shape
+changed. After downgrading to rc7, auto-mode Maintain again stops at
+`bootstrap_database_cognition`; run the `database cognition bootstrap` command
+it names. The rc7 known limitations below still apply.
+
+## v0.2.0-rc7
+
+The seventh 0.2.0 candidate fixes what a third real-host first build exposed:
+a Claude Code session acting as a new user rebuilt RuoYi-Vue-Plus with its
+MySQL schema on rc6 and, having accepted the database Evidence before writing
+any Code Entry, found Maintain and Bootstrap pointing at each other. Code work
+now comes first and Bootstrap follows once Code is aligned. Reviews of these
+fixes also closed write-path gaps that predate rc6: a refused batch no longer
+acknowledges its Observe review or lets one domain of an explicit batch land
+without the other, and a mixed batch that leaves one Volume byte-identical
+keeps a readable, replayable recovery receipt. Incomplete batches name their
+missing candidates, Database Maintain applies the transport budget and flags
+replies that still exceed it, and a multi-batch build no longer asks for a
+refresh after every Apply.
+
+- Accepting Database Evidence before Code is aligned preserves the accepted
+  Evidence and lets Maintain issue Code work. Auto-mode acceptance reports
+  when Bootstrap is deferred. Once Code and required Observe review are
+  complete, Guide, Maintain, Check, Verify, the status page, and the Apply
+  terminal proof direct the Host to Bootstrap the Database Volume.
+- Database Cognition status and auto acceptance follow the shared next action.
+  Auto acceptance identifies sources still owing Evidence or prompts for `scan`
+  when the Code Baseline is absent. Both Bootstrap entry points stop before
+  formal writes if Code Volume bytes conflict with their Baseline. Disabled
+  sources without formal table Entries remain visible and carry no authoring
+  blocker.
+- With `automation.mode=auto`, `database baseline accept` keeps an accepted
+  Evidence a success when the Code Baseline cannot be read but can be
+  restored, deferring Bootstrap to `restore_formal_assets_from_one_commit`;
+  when Bootstrap stops on any other error, the failure's details name the
+  accepted source, snapshot digest, table count, and Evidence Baseline.
+- Submitting an incomplete authoring batch against a valid, still-current
+  machine-issued receipt now returns zero-write `repair_required` with
+  localized findings naming the missing candidate(s) (omitting
+  `candidate_index` since omitted targets have no submitted position, and
+  summarizing count plus the leading 10 targets when more than 10 are
+  missing), `retry_scope`, `preserve_other_candidates`, and a localized
+  completion action. Ordinary Code, parallel sibling, and Database incomplete
+  batches previously returned `stopped` with an unlocalized fallback;
+  cognition optimization incomplete batches previously returned
+  `repair_required` with only a generic `candidate_invalid` finding and an
+  empty `retry_scope`. On incomplete Code batches, locatable binding errors
+  on submitted candidates (`candidate_id` or `source_sha256` mismatches) are
+  reported in the same round alongside the missing targets. When only missing
+  targets are reported, Hosts preserve already-authored Entries, add every
+  missing candidate from the same issued batch's candidate list, and resubmit
+  the complete batch. Over-submitted or unissued targets return `stopped` for
+  Code and Database batches, while cognition optimization batches carrying
+  unissued targets continue returning `repair_required` with
+  `cognition_optimization_batch_mismatch`. A wrong batch identity that cannot
+  prove one current receipt, or a drifted source file (including a symlink
+  replacing a managed regular file), Evidence, Composite, Scope, or Volume
+  preimage, returns `stopped` across all domains.
+- Database Maintain (both no-argument / `scope="all"` Volumes Maintain and
+  explicit `scope="database"`, including aligned or blocked responses with zero
+  candidates) now folds `cognition_current` items out of
+  `database_cognition.items`, caps advisory lists with `list_truncation` totals
+  while preserving `summary` counts and complete current-page Evidence, and
+  caps its complete serialized response (including its trailing newline) to the
+  team transport budget `maintain_transport_budget_bytes` while keeping
+  `database_cognition_batch_evidence_bytes` as the multi-table Evidence-byte
+  upper bound. A single table whose Evidence exceeds
+  `database_cognition_batch_evidence_bytes` is still delivered alone without
+  truncation, and any single-table (or sample-free) response that still exceeds
+  `maintain_transport_budget_bytes` ships complete with
+  `transport_budget_exceeded: true` (omitted when within budget).
+- Maintain now records `semantic_threshold` from the same deduplicated
+  semantic-change count as `aoci_overview(check_only=true)` before Baseline
+  advances so transport-budget batch splitting never loses a reached threshold.
+  `aoci_update_entry` Apply passes its live post-Apply governance alignment and
+  remaining semantic-change count (excluding orphans) to the same pending
+  refresh status decision as `check_only`: unaligned Apply with remaining
+  semantic work reports `refresh_deferred_until_stable`, unaligned Apply with
+  zero remaining semantic work (such as orphan-only debt) reports
+  `refresh_required`, and aligned Apply reports `refresh_ready_for_overview`.
+- Mixed Code+Database Apply batches where one Volume's bytes stay identical
+  (advancing only its Baseline source fingerprint or Database Evidence binding)
+  now guard the unchanged Volume in the version-4 recovery receipt, validate the
+  receipt before any formal write, verify every Volume fingerprint against its
+  planned postimage or Guard before saving `.aoci/baseline.json` (preserving
+  the active receipt and original Baseline if third-party bytes appear),
+  recognize the sibling Volume's postimage during Baseline verification and
+  replay, and report `formal_writes_started: true` with non-zero-write
+  completion wording whenever a Volume write or Baseline publication actually
+  lands (including crash-recovery replays and fingerprint-only Applies, while
+  true zero-change resubmissions keep `formal_writes_started: false`). Active
+  version-4 receipts left behind by `v0.2.0-rc6` or earlier in this state
+  remain readable on upgrade: resubmit the same complete batch through
+  `aoci_update_entry` to resume and archive the recovery receipt. Complete
+  any active recovery with the current version before downgrading to
+  `v0.2.0-rc6` or earlier, because older binaries reject the guarded
+  version-4 receipt shape; after downgrading, continue from a batch the older
+  version's Maintain issues, since an archived rc7 batch cannot be replayed
+  there.
+- An attached Observe review is recorded after Entries Apply succeeds (and for
+  cognition optimization batches, after archiving the completed Entries
+  recovery receipt so the Scope transaction is never blocked). Rejected
+  submissions preserve the Baseline and the pending review; mid-Apply Observe
+  drift keeps the structured `observe_review_stale` finding outside alignment
+  truncation alongside `observe_review_current` with
+  `review_current_observe_evidence`; and a Scope failure that leaves an active
+  Scope receipt preserves the failure reason and routes to Scope recovery
+  (`close_pending_recovery` with `scope status`, `scope resume --transaction`,
+  and Agent Guide). Retrying the same batch after an interruption between
+  Entries Apply and Observe acknowledgement recovers cleanly, and an ordinary
+  replay whose Observe acknowledgement updates the Baseline no longer claims
+  zero formal writes. Known limitation: if a cognition optimization batch is
+  interrupted after archiving its Entries receipt and before Observe
+  acknowledgement, and the caller acknowledges Observe separately and calls
+  `aoci_maintain(intent="cognition_optimization")` instead of retrying the
+  original batch directly, the newly issued batch completes formally aligned
+  but loses the earlier batch's `replaced` count in the draft checkpoint.
+- Each explicit Code or Database batch ID requires all its issued Entries.
+  Omitting a domain refuses the whole request, including any removals or
+  updates in the other domain. Standalone removals remain available by path.
+- When confirming an attached Observe review fails after its Scope
+  transaction published the Baseline (an archive or CAS clean-up failure),
+  Apply reports `formal_writes_started: true` from that transaction's own
+  record and routes to Scope recovery; a concurrent session's write is never
+  counted as this request's.
+
+### Known limitations
+
+The following cases are deferred until after 0.2.0:
+
+- In a repository root that is not a Git checkout, the restore advice for an
+  unreadable formal asset still names a `git -C` command that cannot run
+  there; restore the files from your own copy instead.
+- After an authenticated session, the default (non-v2) `check_only` can report
+  `refresh_ready_for_overview` while governance is not yet aligned; the
+  `cognition-state/v2` checkpoint and Apply agree. An early Overview is
+  delivered and marked unreliable, so no stale cognition is claimed.
+- A program other than AOCI that rewrites an unchanged formal Volume in the
+  instant between the final fingerprint check and the Baseline save can still
+  have that Volume's planned fingerprint recorded; AOCI assumes no concurrent
+  writer of the same privilege edits formal assets during an Apply.
+- When `.aoci/baseline.json` is a symbolic link (unsupported), a zero-change
+  resubmission reports `formal_writes_started: true` because the Baseline
+  digest cannot be read; nothing is written.
+
+## v0.2.0-rc6
+
+The sixth 0.2.0 candidate fixes what two real-host first builds exposed, each
+run by a Claude Code session acting as a new user with only the binary and
+README: a frontend repository (RuoYi-Vue3, on rc5) and a Java backend with a
+MySQL schema (RuoYi-Vue-Plus, on the post-rc5 build at 32e2ab4: 976 Code
+Entries and 82 Database Entries). An ordinary Volumes Apply bounds its
+alignment findings sample while keeping complete counts and fixed response
+fields, the parallel `remaining` count means the same in Maintain and Apply,
+the authoring contract states the field ceilings the write gate enforces, a
+`cognition-state/v2` checkpoint reports the proof the session already holds,
+and database onboarding documents the connection-string format of each server
+engine.
+
+- An ordinary Volumes Apply samples alignment findings under both
+  the 20-item limit and the team's Maintain byte budget.
+  `finding_count` reports the complete count, and `findings_truncated` gives
+  both limits and totals by kind. An entire kind can fall outside the sample.
+  Use Maintain to obtain the next candidates, or Verify or Check to see the
+  complete diagnostic list. Known limitation: when fixed committed or confirmed
+  fields (such as confirming many very long Observe review paths in the same
+  batch) exceed the transport budget even with an empty findings sample, Apply
+  keeps those facts complete and sets `transport_budget_exceeded: true`
+  (omitted when within budget), so the response may exceed the host tool-result
+  window.
+- Overview checkpoints that opt in to `cognition-state/v2` project the same
+  Host- and scope-bound delivery and Attestation proof as their assessment,
+  with reliability gated by the current Baseline and governance.
 - Successful Apply reports only work outside the issued sibling batches in
   `remaining`. An Apply can report `remaining=0` while siblings still need
   to be applied. Follow `next_action` and close the parallel wave only when
@@ -16,6 +230,37 @@ All notable public changes to AOCI-CODE will be documented in this file.
 - `governance.budget.s[].max_tokens` reports the effective S token limit
   after applying the Meta rune quota floor. A configured importance band
   can split where the effective limits differ.
+- The authoring contract states each importance band's effective R ceiling
+  in both runes and UTF-8 bytes, computed by the function the write gate uses;
+  a very large configured R budget saturates instead of overflowing. It also
+  says that A counts every ASCII comma, including commas inside a parameter
+  list.
+- A too-long `root_overview` line is refused with its limit and actual
+  character count, and the input-schema descriptions state the 200 and 600
+  character limits.
+- An Attestation for a body delivered before the Host's current compaction is
+  refused unscored (`model_attestation=fail`,
+  `stale_pre_compaction_delivery`); that Host's earlier delta base is
+  withdrawn, so an old anchor falls back to a complete delivery. After a
+  consumed capacity stop or a consumed partial or failed Attestation, a
+  matching, governance-aligned `check_only` directs the Host to continue from
+  source and tests.
+- `docs/database-evidence.md` lists the connection-string format of
+  PostgreSQL, MySQL, and openGauss. `aoci database source access` adds that
+  format and an `action_hint` when the credential variable is unset or blank;
+  `status=ready` means the variable is set and non-empty after trimming
+  whitespace, not that its format is valid.
+- `aoci init` writes the backup of a rewritten `AGENTS.md` under
+  `.aoci/backups/` and names it in its output; a `.aoci` or `.aoci/backups`
+  that is already a link or a non-directory when `init` checks it stops `init`
+  before `AGENTS.md` is touched.
+- Wording from the first-build test: the AGENTS template and the Maintain
+  description say `repair_required` with `result=authoring_required` is the
+  normal authoring pickup, `aoci_report` is no longer a recommended entry
+  point, the READMEs say Claude Code needs `init --agent claude` without
+  `--hooks`, the authoring contract states S quota units and the ` | ` field
+  separator rule, and the evolution-narrative warning reads only the S field
+  and no longer matches a bare 改为.
 
 Upgrading with a parallel wave in flight may produce a reply with the old
 `remaining` count until the first sibling is redelivered by the new version.
@@ -23,6 +268,23 @@ When downgrading with only parallel drafts in flight, use no-argument
 `aoci_maintain` to reissue the pending work. If a Recovery receipt already
 records an Intent, finish Recovery with the version that wrote it before
 downgrading. See [Rollback](docs/rollback.md).
+
+### Known limitations
+
+The following cases are deferred until after 0.2.0:
+
+- After an MCP server restart, a `cognition-state/v2` checkpoint can register
+  an already consumed compaction event again when the Host resubmits it with
+  its previous valid receipt. The Host can see an extra full reload request.
+- When two Hosts on the same MCP server are both awaiting a compaction reload,
+  the server tracks a single pending owner. The later Host can replace the
+  earlier owner and consume its pending event. The earlier Host's checkpoint
+  still reports cognition as unreliable.
+- If a repository already contains a custom `.aoci/.gitignore` that does not
+  ignore `backups/` (or `*`), `AGENTS.md` backups written under
+  `.aoci/backups/` by `aoci init` can be staged by `git add`; keep the default
+  `.aoci/.gitignore` generated by AOCI (or ignore `backups/` inside it) to
+  prevent staging backups.
 
 ## v0.2.0-rc5
 

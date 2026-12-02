@@ -23,6 +23,7 @@ import (
 const databaseDescriptor = "#Volume: id=database kind=database path=aoci.database.txt format=table-fras-v2 depends=meta state=enabled"
 
 var ErrNotReady = errors.New("database_bootstrap_not_ready")
+var ErrCodeGovernanceNotReady = fmt.Errorf("%w: database_bootstrap_code_governance_not_ready", ErrNotReady)
 
 func Prepare(root string, now time.Time) (*Preview, error) {
 	pending, err := cognitiontxn.Pending(root)
@@ -139,10 +140,8 @@ func prepare(root string, preparedAt time.Time) (*Preview, error) {
 		return nil, fmt.Errorf("%w: database_bootstrap_baseline_required", ErrNotReady)
 	}
 	facts, err := volumegovernance.Assess(absRoot, cfg, set)
-	if err != nil || !facts.StructureValid || !facts.ManagedScope.Aligned ||
-		len(facts.CodeDrift.Missing)+len(facts.CodeDrift.Orphan)+len(facts.CodeDrift.Stale)+len(facts.CodeDrift.Unbaselined) != 0 ||
-		facts.Code.AssetState != cognition.AssetPresent {
-		return nil, fmt.Errorf("%w: database_bootstrap_code_governance_not_ready", ErrNotReady)
+	if err != nil || !facts.CodeReadyForDatabaseBootstrap() {
+		return nil, ErrCodeGovernanceNotReady
 	}
 
 	sources, err := dbevidence.NormalizeSources(cfg.DatabaseSources)
