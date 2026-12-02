@@ -381,9 +381,18 @@ python3 scripts/blackbox/hosttest.py prepare \
   --scenario=first-build \
   --work=~/aoci-hosttest \
   --locale=en-US \
+  --host=claude \
   --focus="Check first-run onboarding guidance"
 ```
 
+- `--host=claude` (default) prepares a standard isolated copy where the host
+  restarts or reloads after `aoci init` writes `.mcp.json`.
+- `--host=agy` additionally generates a test-preparation workspace plugin at
+  `.agents/plugins/aoci/{plugin.json,mcp_config.json}` (with explicit
+  `--repo <isolated-repo>` and a label-unique server name pointing at the
+  staged kit binary) and tailors the human-step instructions to opening a fresh
+  AGY conversation in the isolated directory. Those plugin files are harness
+  preparation artifacts, not an AOCI product feature.
 - `--scenario=first-build` creates a detached `git clone --no-hardlinks`,
   removes all git remotes, and clears any pre-existing AOCI assets so the host
   starts clean.
@@ -406,9 +415,11 @@ python3 scripts/blackbox/hosttest.py collect \
   --out=~/aoci-hosttest/summary-rc9-ruoyi.json
 ```
 
-`collect` reads `.aoci/ledger.jsonl` before invoking `aoci verify --json` and
-`aoci check --json` so its own CLI checks never skew Ledger timestamps or call
-counts. It stores `measured` and `reported` separately, records any conflict in
-`mismatches`, reports missing or malformed result blocks cleanly without
-crashing, and prints metric deltas when `--previous` is supplied.
+`collect` reads `.aoci/ledger.jsonl` directly and then copies `--repo` into a
+disposable temporary directory before invoking `aoci verify --json` and
+`aoci check --json`, deleting the temporary copy afterwards. That keeps the
+tested repository strictly write-free even when Ledger or Verify History writes
+are enabled. It stores `measured` and `reported` separately, records any
+conflict in `mismatches`, reports missing or malformed result blocks cleanly
+without crashing, and prints metric deltas when `--previous` is supplied.
 

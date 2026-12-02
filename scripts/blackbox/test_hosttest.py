@@ -4,6 +4,7 @@ Runs without a real aoci binary by injecting a fake command runner (and uses
 only standard-library facilities so Linux, macOS, and Windows CI all run it).
 """
 import builtins
+import hashlib
 import json
 import os
 import pathlib
@@ -272,6 +273,88 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
             # Source repository remains untouched (including its remote).
             self.assertEqual(_git(source, "remote").strip(), "origin")
 
+    def test_prepare_host_claude_vs_agy_artifact_and_prompt_differences(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src-repo"
+            _init_sample_repo(source)
+
+            fake_bin = root / "aoci"
+            fake_bin.write_text("binary-bytes", encoding="utf-8")
+            fake_readme = root / "README.md"
+            fake_readme.write_text("# Release README\n", encoding="utf-8")
+
+            # Default host=claude: no AGY plugin files staged.
+            claude_info = hosttest.prepare_hosttest(
+                source=str(source),
+                label="run-claude",
+                binary=str(fake_bin),
+                readme=str(fake_readme),
+                scenario="first-build",
+                work=str(root / "work"),
+                locale="en-US",
+            )
+            claude_repo = pathlib.Path(claude_info["repo_dir"])
+            self.assertEqual(claude_info["host"], "claude")
+            self.assertIsNone(claude_info["agy_plugin"])
+            self.assertFalse((claude_repo / ".agents" / "plugins" / "aoci").exists())
+            claude_task = pathlib.Path(claude_info["task_path"]).read_text(encoding="utf-8")
+            self.assertIn("restart/reload", claude_task)
+            self.assertNotIn(".agents/plugins/aoci", claude_task)
+
+            # host=agy (en-US and zh-CN): stages workspace plugin with explicit --repo,
+            # kit binary path, unique server name, clean git status, and AGY human-step text.
+            agy_en = hosttest.prepare_hosttest(
+                source=str(source),
+                label="Run_AGY_One",
+                binary=str(fake_bin),
+                readme=str(fake_readme),
+                scenario="first-build",
+                work=str(root / "work"),
+                locale="en-US",
+                host="agy",
+            )
+            agy_zh = hosttest.prepare_hosttest(
+                source=str(source),
+                label="Run_AGY_Two",
+                binary=str(fake_bin),
+                readme=str(fake_readme),
+                scenario="first-build",
+                work=str(root / "work"),
+                locale="zh-CN",
+                host="agy",
+            )
+
+            for info, expected_phrase in (
+                (agy_en, "fresh AGY conversation"),
+                (agy_zh, "新开 AGY 会话"),
+            ):
+                repo = pathlib.Path(info["repo_dir"])
+                plugin_dir = repo / ".agents" / "plugins" / "aoci"
+                plugin_json = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
+                mcp_cfg = json.loads((plugin_dir / "mcp_config.json").read_text(encoding="utf-8"))
+
+                self.assertEqual(info["host"], "agy")
+                self.assertEqual(plugin_json["name"], info["agy_plugin"]["server_name"])
+                self.assertIn("not an AOCI product feature", plugin_json["description"])
+
+                servers = mcp_cfg["mcpServers"]
+                self.assertEqual(list(servers.keys()), [info["agy_plugin"]["server_name"]])
+                srv = servers[info["agy_plugin"]["server_name"]]
+                self.assertEqual(srv["command"], os.path.abspath(info["kit_binary"]))
+                self.assertEqual(srv["args"], ["--repo", os.path.abspath(info["repo_dir"]), "mcp"])
+                # Harness plugin is excluded via .git/info/exclude so git status stays clean.
+                self.assertEqual(_git(repo, "status", "--porcelain").strip(), "")
+
+                task_text = pathlib.Path(info["task_path"]).read_text(encoding="utf-8")
+                self.assertIn(expected_phrase, task_text)
+                self.assertIn(".agents/plugins/aoci", task_text)
+
+            self.assertNotEqual(
+                agy_en["agy_plugin"]["server_name"],
+                agy_zh["agy_plugin"]["server_name"],
+            )
+
 
 class HosttestCollectTests(unittest.TestCase):
     @staticmethod
@@ -537,6 +620,62 @@ class HosttestCollectTests(unittest.TestCase):
             )
             self.assertIsNone(s3["reported"])
             self.assertEqual(s3["report_parse"]["status"], "missing_report_file")
+
+    def test_collect_leaves_source_repo_byte_for_byte_unchanged(self):
+        def snapshot_tree(base):
+            digest_map = {}
+            for dirpath, dirnames, filenames in os.walk(base):
+                dirnames.sort()
+                for name in sorted(filenames):
+                    full = pathlib.Path(dirpath) / name
+                    rel = full.relative_to(base).as_posix()
+                    digest_map[rel] = hashlib.sha256(full.read_bytes()).hexdigest()
+            return digest_map
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo = root / "tested-repo"
+            _init_sample_repo(repo)
+            self._write_synthetic_ledger(repo)
+
+            report = root / "report.md"
+            report.write_text("# Legacy report without result block\n", encoding="utf-8")
+
+            before = snapshot_tree(repo)
+            seen_repo_args = []
+
+            def mutating_runner(cmd, cwd=None):
+                repo_idx = cmd.index("--repo") + 1
+                target_repo = pathlib.Path(cmd[repo_idx])
+                seen_repo_args.append(target_repo)
+                # Simulate real `aoci verify`/`check` appending to Ledger and Verify History.
+                with open(target_repo / ".aoci" / "ledger.jsonl", "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({
+                        "ts": "2099-01-01T00:00:00Z",
+                        "op": "verify" if "verify" in cmd else "check",
+                        "duration_ms": 999,
+                    }) + "\n")
+                (target_repo / ".aoci" / "verify-history.jsonl").write_text('{"written":true}\n', encoding="utf-8")
+                if "verify" in cmd:
+                    return 0, json.dumps(self._sample_verify(True)), ""
+                if "check" in cmd:
+                    return 0, json.dumps(self._sample_check(True)), ""
+                raise AssertionError(f"unexpected command: {cmd}")
+
+            summary = hosttest.collect_hosttest(
+                repo=str(repo),
+                report=str(report),
+                binary="/fake/aoci",
+                runner=mutating_runner,
+            )
+
+            after = snapshot_tree(repo)
+            self.assertEqual(before, after)
+            self.assertEqual(summary["repo"], os.path.abspath(str(repo)))
+            self.assertEqual(len(seen_repo_args), 2)
+            for seen in seen_repo_args:
+                self.assertNotEqual(os.path.abspath(str(seen)), os.path.abspath(str(repo)))
+                self.assertFalse(seen.exists(), "temporary copy should be removed after collect")
 
 
 if __name__ == "__main__":
