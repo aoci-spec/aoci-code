@@ -73,15 +73,49 @@ RESULT_TEMPLATE = {
 }
 
 
+def validate_name(value, flag="--label"):
+    """Validate that value is a single safe path component."""
+    if not value or value in (".", ".."):
+        raise ValueError(f"invalid {flag} {value!r}: must be a non-empty single directory name")
+    if "/" in value or "\\" in value or os.sep in value:
+        raise ValueError(f"invalid {flag} {value!r}: must not contain path separators")
+    if any(ord(ch) < 32 or ch.isspace() for ch in value):
+        raise ValueError(f"invalid {flag} {value!r}: must not contain whitespace or control characters")
+    return value
+
+
 def validate_label(label):
     """Validate that label is a single safe path component."""
-    if not label or label in (".", ".."):
-        raise ValueError(f"invalid --label {label!r}: must be a non-empty name")
-    if "/" in label or "\\" in label or os.sep in label:
-        raise ValueError(f"invalid --label {label!r}: must not contain path separators")
-    if any(ord(ch) < 32 or ch.isspace() for ch in label):
-        raise ValueError(f"invalid --label {label!r}: must not contain whitespace or control characters")
-    return label
+    return validate_name(label, "--label")
+
+
+def safe_remove_replace_target(work_dir, target_dir):
+    """Safely delete an existing target directory under --replace.
+
+    Enforces three safety guards before any deletion:
+      1. target_dir must not be a symlink.
+      2. target_dir must not be work_dir itself.
+      3. target_dir must resolve strictly inside work_dir.
+    """
+    if os.path.islink(target_dir):
+        raise ValueError(f"refusing --replace on symlink target: {target_dir}")
+
+    real_work = os.path.realpath(work_dir)
+    real_target = os.path.realpath(target_dir)
+
+    if real_target == real_work:
+        raise ValueError(f"refusing --replace on --work directory itself: {target_dir}")
+    try:
+        common = os.path.commonpath([real_work, real_target])
+    except ValueError as exc:
+        raise ValueError(f"refusing --replace on target outside --work: {target_dir}") from exc
+    if common != real_work:
+        raise ValueError(f"refusing --replace on target outside --work: {target_dir}")
+
+    if os.path.isdir(target_dir):
+        shutil.rmtree(target_dir)
+    elif os.path.lexists(target_dir):
+        os.unlink(target_dir)
 
 
 def default_command_runner(cmd, cwd=None):
@@ -502,6 +536,8 @@ def prepare_hosttest(
     work,
     locale="en-US",
     host="claude",
+    dir_name=None,
+    replace=False,
     focus=None,
     task_file=None,
     database_note_file=None,
@@ -509,6 +545,9 @@ def prepare_hosttest(
 ):
     """Prepare an isolated repository copy, release kit, and task sheet."""
     validate_label(label)
+    effective_dir_name = label if dir_name is None else validate_name(dir_name, "--dir-name")
+    if effective_dir_name == f"{label}-kit":
+        raise ValueError(f"--dir-name {effective_dir_name!r} collides with kit directory {label}-kit")
     if scenario not in ("first-build", "day2"):
         raise ValueError(f"unsupported scenario: {scenario!r}")
     if locale not in ("en-US", "zh-CN"):
@@ -544,13 +583,17 @@ def prepare_hosttest(
         with open(db_src, encoding="utf-8") as fh:
             database_note = fh.read()
 
-    repo_dir = os.path.join(work_dir, label)
+    repo_dir = os.path.join(work_dir, effective_dir_name)
     kit_dir = os.path.join(work_dir, f"{label}-kit")
     task_path = os.path.join(work_dir, f"task-{label}.md")
     report_path = os.path.join(work_dir, f"report-{label}.md")
 
-    if os.path.exists(repo_dir):
-        raise FileExistsError(f"target isolated repository already exists: {repo_dir}")
+    if os.path.lexists(repo_dir):
+        if not replace:
+            raise FileExistsError(
+                f"target isolated repository already exists: {repo_dir} (pass --replace to overwrite)"
+            )
+        safe_remove_replace_target(work_dir, repo_dir)
 
     os.makedirs(work_dir, exist_ok=True)
     os.makedirs(kit_dir, exist_ok=True)
@@ -1273,6 +1316,16 @@ def build_parser():
         choices=SUPPORTED_HOSTS,
         help="Target host type (default: claude; agy also stages a workspace plugin under .agents/plugins/aoci).",
     )
+    prep.add_argument(
+        "--dir-name",
+        default=None,
+        help="Directory name under --work for the isolated repository copy (defaults to --label).",
+    )
+    prep.add_argument(
+        "--replace",
+        action="store_true",
+        help="Replace an existing <work>/<dir-name> directory after verifying it is a non-symlink strictly inside --work.",
+    )
     prep.add_argument("--focus", action="append", default=[], help="Observation focus sentence (repeatable).")
     prep.add_argument("--task-file", default=None, help="Optional file containing scenario business task text.")
     prep.add_argument(
@@ -1304,6 +1357,8 @@ def main(argv=None):
                 work=args.work,
                 locale=args.locale,
                 host=args.host,
+                dir_name=args.dir_name,
+                replace=args.replace,
                 focus=args.focus,
                 task_file=args.task_file,
                 database_note_file=args.database_note_file,

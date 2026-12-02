@@ -355,6 +355,191 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
                 agy_zh["agy_plugin"]["server_name"],
             )
 
+    def test_dir_name_default_and_split_naming_and_replace_behavior(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src-repo"
+            _init_sample_repo(source)
+
+            fake_bin = root / "aoci"
+            fake_bin.write_text("binary-bytes", encoding="utf-8")
+            fake_readme = root / "README.md"
+            fake_readme.write_text("# Release README\n", encoding="utf-8")
+            work = root / "work"
+
+            # 1) Default behavior unchanged: dir_name omitted -> repo_dir == <work>/<label>.
+            default_info = hosttest.prepare_hosttest(
+                source=str(source),
+                label="rc9-default",
+                binary=str(fake_bin),
+                readme=str(fake_readme),
+                scenario="first-build",
+                work=str(work),
+                locale="en-US",
+            )
+            self.assertEqual(default_info["repo_dir"], os.path.abspath(str(work / "rc9-default")))
+            self.assertEqual(default_info["kit_dir"], os.path.abspath(str(work / "rc9-default-kit")))
+            self.assertEqual(default_info["task_path"], os.path.abspath(str(work / "task-rc9-default.md")))
+            self.assertEqual(default_info["report_path"], os.path.abspath(str(work / "report-rc9-default.md")))
+
+            # 2) Split naming: repo under <work>/<dir-name>, kit/task/report still named by --label.
+            split_info = hosttest.prepare_hosttest(
+                source=str(source),
+                label="rc9-ruoyi",
+                dir_name="active",
+                binary=str(fake_bin),
+                readme=str(fake_readme),
+                scenario="first-build",
+                work=str(work),
+                locale="en-US",
+                host="agy",
+            )
+            expected_slot = os.path.abspath(str(work / "active"))
+            self.assertEqual(split_info["repo_dir"], expected_slot)
+            self.assertEqual(split_info["kit_dir"], os.path.abspath(str(work / "rc9-ruoyi-kit")))
+            self.assertEqual(split_info["task_path"], os.path.abspath(str(work / "task-rc9-ruoyi.md")))
+            self.assertEqual(split_info["report_path"], os.path.abspath(str(work / "report-rc9-ruoyi.md")))
+            task_text = pathlib.Path(split_info["task_path"]).read_text(encoding="utf-8")
+            self.assertIn(f"It MUST equal `{expected_slot}`", task_text)
+            mcp_cfg = json.loads(
+                (pathlib.Path(expected_slot) / ".agents" / "plugins" / "aoci" / "mcp_config.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                mcp_cfg["mcpServers"]["aoci-hosttest-rc9-ruoyi"]["args"],
+                ["--repo", expected_slot, "mcp"],
+            )
+
+            # 3) Existing target fails without --replace and preserves prior contents.
+            sentinel = pathlib.Path(expected_slot) / "stale-marker.txt"
+            sentinel.write_text("keep-me\n", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                hosttest.prepare_hosttest(
+                    source=str(source),
+                    label="rc10-ruoyi",
+                    dir_name="active",
+                    binary=str(fake_bin),
+                    readme=str(fake_readme),
+                    scenario="first-build",
+                    work=str(work),
+                    locale="en-US",
+                )
+            self.assertTrue(sentinel.is_file())
+
+            # 4) Passing --replace removes the old slot cleanly and creates a fresh copy.
+            replaced = hosttest.prepare_hosttest(
+                source=str(source),
+                label="rc10-ruoyi",
+                dir_name="active",
+                replace=True,
+                binary=str(fake_bin),
+                readme=str(fake_readme),
+                scenario="first-build",
+                work=str(work),
+                locale="zh-CN",
+            )
+            self.assertEqual(replaced["repo_dir"], expected_slot)
+            self.assertFalse(sentinel.exists())
+            self.assertTrue((pathlib.Path(expected_slot) / "main.py").is_file())
+            self.assertIn(
+                f"输出必须是 `{expected_slot}`",
+                pathlib.Path(replaced["task_path"]).read_text(encoding="utf-8"),
+            )
+
+            # CLI stdout must also print the actual <work>/<dir-name> directory.
+            cli_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_DIR / "hosttest.py"),
+                    "prepare",
+                    f"--source={source}",
+                    "--label=rc11-ruoyi",
+                    "--dir-name=active",
+                    "--replace",
+                    f"--binary={fake_bin}",
+                    f"--readme={fake_readme}",
+                    "--scenario=first-build",
+                    f"--work={work}",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(cli_proc.returncode, 0, cli_proc.stderr)
+            self.assertIn(f"Session directory (MUST open here): {expected_slot}", cli_proc.stdout)
+
+    def test_replace_enforces_all_three_safety_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src-repo"
+            _init_sample_repo(source)
+            fake_bin = root / "aoci"
+            fake_bin.write_text("binary-bytes", encoding="utf-8")
+            fake_readme = root / "README.md"
+            fake_readme.write_text("# Release README\n", encoding="utf-8")
+
+            work = root / "work"
+            work.mkdir()
+            (work / "keep.txt").write_text("important\n", encoding="utf-8")
+
+            outside = root / "outside-precious"
+            outside.mkdir()
+            (outside / "precious.txt").write_text("do-not-delete\n", encoding="utf-8")
+
+            # Guard 1: Target outside --work is refused (both via helper and --dir-name).
+            with self.assertRaises(ValueError):
+                hosttest.safe_remove_replace_target(str(work), str(outside))
+            with self.assertRaises(ValueError):
+                hosttest.prepare_hosttest(
+                    source=str(source),
+                    label="esc",
+                    dir_name="../outside-precious",
+                    replace=True,
+                    binary=str(fake_bin),
+                    readme=str(fake_readme),
+                    scenario="first-build",
+                    work=str(work),
+                )
+            self.assertTrue((outside / "precious.txt").is_file())
+
+            # Guard 2: Target equal to --work itself is refused (both via helper and --dir-name=".").
+            with self.assertRaises(ValueError):
+                hosttest.safe_remove_replace_target(str(work), str(work))
+            with self.assertRaises(ValueError):
+                hosttest.prepare_hosttest(
+                    source=str(source),
+                    label="dot",
+                    dir_name=".",
+                    replace=True,
+                    binary=str(fake_bin),
+                    readme=str(fake_readme),
+                    scenario="first-build",
+                    work=str(work),
+                )
+            self.assertTrue((work / "keep.txt").is_file())
+
+            # Guard 3: Target that is a symlink is refused without deleting link or target.
+            link_slot = work / "symlink-slot"
+            try:
+                os.symlink(str(outside), str(link_slot), target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks are not permitted in this environment")
+
+            with self.assertRaises(ValueError):
+                hosttest.safe_remove_replace_target(str(work), str(link_slot))
+            with self.assertRaises(ValueError):
+                hosttest.prepare_hosttest(
+                    source=str(source),
+                    label="sym",
+                    dir_name="symlink-slot",
+                    replace=True,
+                    binary=str(fake_bin),
+                    readme=str(fake_readme),
+                    scenario="first-build",
+                    work=str(work),
+                )
+            self.assertTrue(os.path.islink(str(link_slot)))
+            self.assertTrue((outside / "precious.txt").is_file())
+
 
 class HosttestCollectTests(unittest.TestCase):
     @staticmethod

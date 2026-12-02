@@ -393,6 +393,13 @@ python3 scripts/blackbox/hosttest.py prepare \
   staged kit binary) and tailors the human-step instructions to opening a fresh
   AGY conversation in the isolated directory. Those plugin files are harness
   preparation artifacts, not an AOCI product feature.
+- `--dir-name=<name>` places the isolated repository copy at `<work>/<name>`
+  instead of `<work>/<label>`, while keeping `<work>/<label>-kit/`,
+  `task-<label>.md`, and `report-<label>.md` named after `--label` (useful when
+  reusing a fixed host project slot such as `--dir-name=active`). If the target
+  directory already exists, `prepare` fails unless `--replace` is passed, and
+  `--replace` refuses to delete any symlink, `--work` itself, or any path
+  resolving outside `--work`.
 - `--scenario=first-build` creates a detached `git clone --no-hardlinks`,
   removes all git remotes, and clears any pre-existing AOCI assets so the host
   starts clean.
