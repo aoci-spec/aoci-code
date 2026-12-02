@@ -118,6 +118,23 @@ class RealRepoArgparseTests(unittest.TestCase):
             realrepo.parse_args(["--matrix=release", "RuoYi", "/tmp/aoci"])
         self.assertEqual(ctx.exception.code, 2)
 
+    def test_matrix_mode_rejects_single_repo_only_flags_and_single_mode_defaults(self):
+        for bad_flag in ("--play=alone", "--play=fetch", "--author-delay=0.0", "--author-delay=0.5"):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                realrepo.parse_args(["--matrix=release", "/tmp/aoci", bad_flag])
+            self.assertEqual(ctx.exception.code, 2, bad_flag)
+
+        single = realrepo.parse_args(["RuoYi", "/tmp/aoci"])
+        self.assertEqual(single.play, "fetch")
+        self.assertEqual(single.author_delay, 0.0)
+
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx2:
+            realrepo.parse_args(["RuoYi", "/tmp/aoci", "--mysql-image=mysql:8.0"])
+        self.assertEqual(ctx2.exception.code, 2)
+
+        matrix_img = realrepo.parse_args(["--matrix=release", "/tmp/aoci", "--mysql-image=mysql:8.0"])
+        self.assertEqual(matrix_img.mysql_image, "mysql:8.0")
+
 
 class RealRepoBudgetTests(unittest.TestCase):
     def test_reads_effective_transport_budget_from_clone_config(self):
@@ -148,6 +165,109 @@ class RealRepoCompareTests(unittest.TestCase):
         self.assertEqual(comp["status"], "fail")
         self.assertFalse(comp["passed"])
         self.assertTrue(any("first_build.rounds: 9 -> 10 (+1)" in r for r in comp["regressions"]))
+
+    def test_improvements_pass_without_regression(self):
+        base = sample_report(fb_overrides={"over_budget_rounds": 1})
+        curr = sample_report(
+            label="rc10",
+            fb_overrides={"rounds": 8, "mcp_calls": 44, "sibling_deliveries": 14, "over_budget_rounds": 0},
+            uw_overrides={"rounds": 1, "mcp_calls": 6, "sibling_deliveries": 1},
+        )
+        comp = realrepo.compare_reports(curr, base, "/tmp/RuoYi-rc9.json")
+        self.assertEqual(comp["status"], "pass")
+        self.assertTrue(comp["passed"])
+        self.assertEqual(comp["regressions"], [])
+        fb_m = comp["phases"]["first_build"]["metrics"]
+        for field in ("rounds", "mcp_calls", "sibling_deliveries", "over_budget_rounds"):
+            self.assertEqual(fb_m[field]["status"], "improved", field)
+            self.assertLess(fb_m[field]["delta"], 0, field)
+        self.assertEqual(fb_m["entries_written"]["status"], "equal")
+
+    def test_resolve_baseline_tie_raises_ambiguous(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Two RuoYi legs plus one single-match leg per label (1-to-1 tie -> ambiguous).
+            for fname, doc in (
+                ("RuoYi-a.json", sample_report(repo="RuoYi", label="a")),
+                ("RuoYi-b.json", sample_report(repo="RuoYi", label="b")),
+                ("excalidraw-a.json", sample_report(repo="excalidraw", label="a", play="fetch", delay=0.0)),
+                ("excalidraw-b-alone.json", sample_report(repo="excalidraw", label="b-alone", play="alone", delay=0.1)),
+            ):
+                Path(tmp, fname).write_text(json.dumps(doc), encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx:
+                realrepo.resolve_baseline_report(tmp, "RuoYi", "fetch", 0.0)
+            self.assertIn("ambiguous baseline reports", str(ctx.exception))
+
+    def test_end_to_end_accept_regression_cli_exit_code_and_persistence(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, "demo")
+            src.mkdir()
+            subprocess.run(["git", "-C", str(src), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(src), "config", "user.email", "t@example.invalid"], check=True)
+            subprocess.run(["git", "-C", str(src), "config", "user.name", "t"], check=True)
+            Path(src, "app.go").write_text("package main\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(src), "add", "app.go"], check=True)
+            subprocess.run(["git", "-C", str(src), "commit", "-q", "-m", "init"], check=True)
+
+            base_path = Path(tmp, "base.json")
+            base_doc = sample_report(
+                repo="demo",
+                label="base",
+                fb_overrides={"rounds": 0, "mcp_calls": 1, "sibling_deliveries": 0, "over_budget_rounds": 0, "entries_written": 0},
+                uw_overrides={"rounds": 0, "mcp_calls": 1, "sibling_deliveries": 0, "over_budget_rounds": 0, "entries_written": 0},
+            )
+            # Baseline expects entries_written=1 so current run (entries_written=0) regresses.
+            base_doc["first_build"]["entries_written"] = 1
+            base_path.write_text(json.dumps(base_doc), encoding="utf-8")
+
+            class FakeSession:
+                def __init__(self, binary, work):
+                    self.work = work
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def call(self, tool, args=None):
+                    return json.dumps({"status": "applied", "aligned": True})
+
+            def fake_run(binary, work, *args, check=False):
+                if args[:2] == ("config", "get"):
+                    return SimpleNamespace(returncode=0, stdout="24576\n")
+                if args[:1] == ("scan",):
+                    Path(work, "aoci.code.txt").write_text("#AOCI-CODE-VOLUME: 1\n", encoding="utf-8")
+                    return SimpleNamespace(returncode=0, stdout='{"fingerprint_count": 1}')
+                if args[:1] == ("verify",):
+                    return SimpleNamespace(returncode=0, stdout='{"governance": {"code_drift": {}, "findings": []}}')
+                return SimpleNamespace(returncode=0, stdout="{}")
+
+            fake_upgrade = SimpleNamespace(
+                Session=FakeSession,
+                run=fake_run,
+                verify_facts=lambda b, w: {"aligned": True, "code_object_count": 0},
+            )
+
+            ev = Path(tmp, "ev")
+            common = [
+                str(src), sys.executable, "--label=cand", "--ignored-tree=0",
+                "--wave=0", "--no-overview", "--allow-unpinned",
+                f"--work={tmp}/work", f"--evidence={ev}", f"--compare={base_path}",
+            ]
+            with patch.dict(sys.modules, mcp_upgrade=fake_upgrade), redirect_stdout(io.StringIO()):
+                rc_fail = realrepo.main(common)
+                doc_fail = json.loads(Path(ev, "demo-cand.json").read_text(encoding="utf-8"))
+                reason = "expected fixture entry delta"
+                rc_ok = realrepo.main(common + [f"--accept-regression={reason}"])
+                doc_ok = json.loads(Path(ev, "demo-cand.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(rc_fail, 1)
+            self.assertEqual(doc_fail["comparison"]["status"], "fail")
+            self.assertEqual(rc_ok, 0)
+            self.assertEqual(doc_ok["comparison"]["status"], "accepted_regression")
+            self.assertEqual(doc_ok["comparison"]["accepted_regression"], reason)
 
     def test_slower_timings_alone_never_fail(self):
         base = sample_report()
@@ -555,6 +675,15 @@ class RealRepoOverviewCompareTests(unittest.TestCase):
         self.assertTrue(accepted["passed"])
         self.assertEqual(accepted["status"], "accepted_regression")
 
+        improved = realrepo.compare_reports(
+            self._with_overview(sample_report(label="rc11"), full_chunks=4, reload_chunks=4),
+            base,
+            "/tmp/RuoYi-rc10.json",
+        )
+        self.assertTrue(improved["passed"])
+        self.assertEqual(improved["overview"]["metrics"]["full.chunk_count"]["status"], "improved")
+        self.assertEqual(improved["overview"]["metrics"]["compaction_reload.chunk_count"]["status"], "improved")
+
     def test_overview_bytes_timings_and_delta_mode_are_advisory_only(self):
         base = self._with_overview(sample_report(label="rc10"), full_bytes=100000, delta_mode="delta", fallback=None)
         curr = self._with_overview(sample_report(label="rc11"), full_bytes=150000, delta_mode="full", fallback="delta_probe_required")
@@ -837,6 +966,15 @@ class RealRepoDatabaseTests(unittest.TestCase):
         self.assertFalse(comp_fail["passed"])
         self.assertTrue(any("database.initial_build.rounds: 2 -> 3 (+1)" in r for r in comp_fail["regressions"]))
         self.assertTrue(any("database.initial_build.entries_written: 32 -> 31 (-1)" in r for r in comp_fail["regressions"]))
+
+        # Lower rounds (improvement) pass and mark improved.
+        comp_imp = realrepo.compare_reports(
+            with_db(sample_report(label="tb3"), rounds=1, written=32),
+            with_db(sample_report(label="tb2"), rounds=2, written=32),
+            "/tmp/base.json",
+        )
+        self.assertTrue(comp_imp["passed"])
+        self.assertEqual(comp_imp["database"]["sections"]["initial_build"]["metrics"]["rounds"]["status"], "improved")
 
     def test_overview_parser_preserves_database_canonical_identities(self):
         body = (

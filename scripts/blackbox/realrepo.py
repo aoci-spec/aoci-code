@@ -157,14 +157,14 @@ def build_parser():
     parser.add_argument(
         "--play",
         choices=("alone", "fetch", "concurrent"),
-        default="fetch",
-        help="sibling authoring mode for single runs: alone, fetch (default), or concurrent",
+        default=None,
+        help="sibling authoring mode for single runs: alone, fetch (default), or concurrent (not allowed with --matrix)",
     )
     parser.add_argument(
         "--author-delay",
         type=float,
-        default=0.0,
-        help="simulated authoring delay in seconds per Entry for single runs (default: 0)",
+        default=None,
+        help="simulated authoring delay in seconds per Entry for single runs (default: 0; not allowed with --matrix)",
     )
     parser.add_argument("--bare", action="store_true", help="submit only path and new_entry so the server completes bindings")
     parser.add_argument("--no-overview", action="store_true", help="skip the Overview delivery/probe/delta/compaction phase")
@@ -174,24 +174,24 @@ def build_parser():
         "--database",
         choices=("mysql",),
         default=None,
-        help="enable the disposable-container database phase (mysql; requires Docker)",
+        help="enable the disposable-container database phase (mysql; requires Docker; not allowed with --matrix)",
     )
     parser.add_argument(
         "--mysql-image",
-        default=DB.DEFAULT_MYSQL_IMAGE,
-        help=f"Docker image for --database=mysql (default: {DB.DEFAULT_MYSQL_IMAGE})",
+        default=None,
+        help=f"Docker image for --database=mysql or --matrix database legs (default: {DB.DEFAULT_MYSQL_IMAGE})",
     )
     parser.add_argument(
         "--database-order",
         choices=("evidence-first", "code-first"),
         default=None,
-        help="order of database evidence acceptance vs code first_build (default when --database is set: evidence-first)",
+        help="order of database evidence acceptance vs code first_build (default when --database is set: evidence-first; not allowed with --matrix)",
     )
     parser.add_argument(
         "--database-sql",
         action="append",
         default=None,
-        help="repeatable glob relative to the repo root for SQL schema files to load (default when --database is set: sql/*.sql)",
+        help="repeatable glob relative to the repo root for SQL schema files to load (default when --database is set: sql/*.sql; not allowed with --matrix)",
     )
     return parser
 
@@ -213,8 +213,12 @@ def parse_args(argv=None):
             parser.error("--matrix accepts at most one positional argument (<binary>)")
         if pos and opts.binary:
             parser.error("specify the binary either positionally or with --binary, not both")
+        if opts.play is not None or opts.author_delay is not None:
+            parser.error("--play and --author-delay cannot be combined with --matrix")
         if opts.database is not None or opts.database_order is not None or opts.database_sql is not None:
             parser.error("--database, --database-order, and --database-sql cannot be combined with --matrix=release")
+        if opts.mysql_image is None:
+            opts.mysql_image = DB.DEFAULT_MYSQL_IMAGE
         opts.name_or_path = None
         opts.binary = pos[0] if pos else (opts.binary or os.environ.get("AOCI_BIN") or default_binary())
     else:
@@ -224,13 +228,23 @@ def parse_args(argv=None):
             parser.error("expected at most two positional arguments: <name-or-path> [<binary>]")
         if len(pos) == 2 and opts.binary:
             parser.error("specify the binary either positionally or with --binary, not both")
-        if opts.database is None and (opts.database_order is not None or opts.database_sql is not None):
-            parser.error("--database-order and --database-sql require --database")
+        if opts.play is None:
+            opts.play = "fetch"
+        if opts.author_delay is None:
+            opts.author_delay = 0.0
+        if opts.database is None and (
+            opts.database_order is not None or opts.database_sql is not None or opts.mysql_image is not None
+        ):
+            parser.error("--database-order, --database-sql, and --mysql-image require --database")
         if opts.database is not None:
             if opts.database_order is None:
                 opts.database_order = "evidence-first"
             if opts.database_sql is None:
                 opts.database_sql = ["sql/*.sql"]
+            if opts.mysql_image is None:
+                opts.mysql_image = DB.DEFAULT_MYSQL_IMAGE
+        else:
+            opts.mysql_image = DB.DEFAULT_MYSQL_IMAGE
         opts.name_or_path = pos[0]
         opts.binary = pos[1] if len(pos) == 2 else (opts.binary or os.environ.get("AOCI_BIN") or default_binary())
 
@@ -681,10 +695,12 @@ def resolve_baseline_report(compare_path, repo, play, author_delay, database=Non
         if key != wanted and len(items) == 1 and _base_label(items[0][1].get("label"))
     )
     if other_labels:
-        top_label, _ = other_labels.most_common(1)[0]
-        narrowed = [(p, doc) for p, doc in matches if _base_label(doc.get("label")) == top_label]
-        if len(narrowed) == 1:
-            return narrowed[0]
+        top = other_labels.most_common(2)
+        if len(top) == 1 or top[0][1] > top[1][1]:
+            top_label = top[0][0]
+            narrowed = [(p, doc) for p, doc in matches if _base_label(doc.get("label")) == top_label]
+            if len(narrowed) == 1:
+                return narrowed[0]
 
     names = ", ".join(os.path.basename(p) for p, _ in matches)
     raise RuntimeError(

@@ -417,7 +417,15 @@ fetch, `excalidraw` `--play=alone --author-delay=0.1`, and `excalidraw`
 `ruoyi-db-evidence-first` and `ruoyi-db-code-first` (otherwise recording them
 under `database_legs_skipped` in `summary.json`), writing every per-run report
 JSON and one `summary.json` into `--evidence=DIR` and exiting non-zero if any
-leg fails. `--compare=<report.json or evidence-dir>` compares deterministic
+leg fails. Matrix option semantics are strict (no option is silently ignored):
+per-leg options (`--play`, `--author-delay`, `--database`, `--database-order`,
+`--database-sql`) fail with exit `2` when combined with `--matrix=release`,
+while shared options are forwarded to every leg (`--label` as the base prefix
+for each leg's suffix, `--wave`, `--ignored-tree`, `--parallel`, `--bare`,
+`--sources`, `--work`, `--evidence`, `--compare`, `--accept-regression`,
+`--no-overview`, `--fetch`, `--allow-unpinned`, and `--mysql-image` for the
+database legs). In single-repository mode, `--database-order`,
+`--database-sql`, and `--mysql-image` require `--database`. `--compare=<report.json or evidence-dir>` compares deterministic
 `first_build` and `update_wave` counts (`rounds`, `mcp_calls`,
 `sibling_deliveries`, `over_budget_rounds`, `entries_written`), strict
 `overview.full.chunk_count` and `overview.compaction_reload.chunk_count`, and
