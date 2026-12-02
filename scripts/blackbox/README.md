@@ -189,8 +189,10 @@ relations the model would realistically write — a layered dependency DAG, and 
 must reach `aligned` in the same three batches: relations are model-authored
 semantics and never constrain how the machine schedules a batch.
 
-Lifecycle model track — a real agent authors real cognition over the frozen
-fixtures. Install [OpenCode](https://opencode.ai), authenticate once
+Lifecycle model track (legacy) — its OpenCode driver is retired, so the
+`lifecycle-model` entry has been removed from `ladder.json` while
+`mcp_lifecycle.py --model` remains available in the script for ad-hoc runs.
+Install [OpenCode](https://opencode.ai), authenticate once
 (`opencode auth login`), pick any id from `opencode models`:
 
 ```bash
@@ -273,7 +275,7 @@ Environment overrides for every suite: `AOCI_REPO` (repository root),
 `ladder.json` is the registry of every test contract that someone must run by
 name because no gate runs it for them: the release-time axis run with the
 published binary, the real-repository track, the Docker-only database suite,
-the nightly-only gates, and the model track. Each entry records its command,
+and the nightly-only gates (the retired OpenCode model-track entry was removed). Each entry records its command,
 cadence (`change`, `closure`, `release`, `nightly`, `quarterly`, `manual`),
 preconditions, and the last verification on record. `make verify` ends by
 printing the overdue entries, and `make ladder` prints them on demand:
@@ -391,9 +393,12 @@ real-schema database phase (requires Docker; when Docker is unavailable, single
 runs record `"status": "skipped"` and `"database": {"skipped": true, "reason":
 "docker unavailable"}` and exit with code `3` rather than passing). The harness
 starts a disposable MySQL container on a free loopback port (`docker rm -fv` on
-every exit path so neither containers nor anonymous volumes leak) with random
+normal exit, errors, and handled `SIGTERM`/`SIGHUP` signals so neither containers
+nor anonymous volumes leak; `SIGKILL` cannot run cleanup hooks, so stale
+`aoci-realrepo-mysql-*` containers with their volumes and `aoci-mysql-sec-*`
+directories owned by the current user are swept at startup) with random
 passwords kept solely in process memory, a short-lived owner-only
-`MYSQL_ROOT_PASSWORD_FILE` unlinked immediately on readiness and teardown,
+`MYSQL_ROOT_PASSWORD_FILE` unlinked immediately on readiness and handled teardown,
 stdin SQL, and child environment variables (never in argv, `docker inspect`,
 logs, reports, or files), loads the matched SQL schema files (defaulting to
 `sql/*.sql`), creates a read-only `SELECT`-only catalog user, and drives both

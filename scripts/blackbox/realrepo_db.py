@@ -3,18 +3,24 @@ for realrepo.py.
 
 Secrets (root password, read-only catalog user password, and DSN) live only in
 process memory, short-lived owner-only secret files (MYSQL_ROOT_PASSWORD_FILE,
-unlinked immediately on readiness and on every teardown path), stdin SQL, and
-child subprocess environments (MYSQL_PWD / configured credential env var). They
-never appear in CLI argvs, docker inspect Config.Env, logs, reports, or
-persisted files, and all captured diagnostics are redacted.
+unlinked immediately on readiness and on normal exit, exceptions, and handled
+termination signals such as SIGTERM/SIGHUP), stdin SQL, and child subprocess
+environments (MYSQL_PWD / configured credential env var). They never appear in
+CLI argvs, docker inspect Config.Env, logs, reports, or persisted files, and all
+captured diagnostics are redacted. Because SIGKILL cannot run cleanup hooks,
+startup sweeps stale `aoci-realrepo-mysql-*` containers (with their volumes) and
+`aoci-mysql-sec-*` directories owned by the current user.
 """
+import getpass
 import glob
 import json
 import os
 import re
 import secrets
 import shutil
+import signal
 import socket
+import stat
 import subprocess
 import tempfile
 import time
@@ -23,6 +29,135 @@ DEFAULT_MYSQL_IMAGE = "mysql:8.4"
 DEFAULT_DB_NAME = "aoci_realrepo"
 DEFAULT_SOURCE_ID = "primary"
 DEFAULT_CREDENTIAL_ENV = "AOCI_REALREPO_MYSQL_DSN"
+CONTAINER_NAME_PREFIX = "aoci-realrepo-mysql-"
+SECRET_DIR_PREFIX = "aoci-mysql-sec-"
+OWNER_LABEL_KEY = "aoci.realrepo.owner"
+PID_LABEL_KEY = "aoci.realrepo.pid"
+_SECRET_DIR_PID_RE = re.compile(r"^aoci-mysql-sec-(\d+)-")
+
+
+def current_owner_id():
+    """Return a stable identifier for the current OS user."""
+    if hasattr(os, "getuid"):
+        return str(os.getuid())
+    return os.environ.get("USERNAME") or getpass.getuser()
+
+
+def _pid_is_alive(pid):
+    """Return True if a local process with the given positive PID appears alive."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def sweep_stale_containers(owner=None, active_names=(), run_fn=subprocess.run, pid_alive_fn=_pid_is_alive):
+    """Remove stale `aoci-realrepo-mysql-*` containers (with their volumes) owned by
+    the current user whose creator PID is no longer alive.
+
+    Only containers matching CONTAINER_NAME_PREFIX AND labeled with
+    `aoci.realrepo.owner == owner` are ever touched. Returns the list of removed names.
+    """
+    owner_id = current_owner_id() if owner is None else str(owner)
+    active = set(active_names or ())
+    removed = []
+    try:
+        proc = run_fn(
+            [
+                "docker", "ps", "-a",
+                "--filter", f"name=^/{CONTAINER_NAME_PREFIX}",
+                "--format", f'{{{{.Names}}}}\t{{{{.Label "{OWNER_LABEL_KEY}"}}}}\t{{{{.Label "{PID_LABEL_KEY}"}}}}',
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return removed
+    if getattr(proc, "returncode", 1) != 0:
+        return removed
+    for raw_line in (getattr(proc, "stdout", "") or "").splitlines():
+        parts = raw_line.split("\t")
+        if not parts:
+            continue
+        cname = parts[0].strip()
+        label_owner = parts[1].strip() if len(parts) > 1 else ""
+        label_pid = parts[2].strip() if len(parts) > 2 else ""
+        if not cname.startswith(CONTAINER_NAME_PREFIX) or cname in active:
+            continue
+        if label_owner != owner_id:
+            continue
+        if label_pid.isdigit():
+            pid = int(label_pid)
+            if pid != os.getpid() and pid_alive_fn(pid):
+                continue
+        try:
+            rm = run_fn(["docker", "rm", "-fv", cname], capture_output=True, text=True, timeout=30, check=False)
+            if getattr(rm, "returncode", 1) == 0:
+                removed.append(cname)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return removed
+
+
+def sweep_stale_secret_dirs(temp_root=None, active_dirs=(), owner_uid=None, pid_alive_fn=_pid_is_alive):
+    """Remove stale `aoci-mysql-sec-*` temp directories owned by the current user.
+
+    Only non-symlink directories directly under `temp_root` whose name starts with
+    SECRET_DIR_PREFIX, whose owner UID matches the current user (on POSIX), and
+    whose embedded PID (if any) is no longer alive are removed. Returns removed paths.
+    """
+    root = temp_root or tempfile.gettempdir()
+    active = {os.path.abspath(p) for p in (active_dirs or ()) if p}
+    my_uid = (os.getuid() if hasattr(os, "getuid") else None) if owner_uid is None else owner_uid
+    removed = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return removed
+    for entry in names:
+        if not entry.startswith(SECRET_DIR_PREFIX):
+            continue
+        full = os.path.abspath(os.path.join(root, entry))
+        if full in active:
+            continue
+        try:
+            st = os.lstat(full)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+        if my_uid is not None and st.st_uid != my_uid:
+            continue
+        m = _SECRET_DIR_PID_RE.match(entry)
+        if m:
+            pid = int(m.group(1))
+            if pid != os.getpid() and pid_alive_fn(pid):
+                continue
+        shutil.rmtree(full, ignore_errors=True)
+        if not os.path.exists(full):
+            removed.append(full)
+    return removed
+
+
+def sweep_stale_resources(temp_root=None, active_names=(), active_dirs=()):
+    """Sweep stale harness MySQL containers (with volumes) and secret directories."""
+    return {
+        "containers": sweep_stale_containers(active_names=active_names),
+        "secret_dirs": sweep_stale_secret_dirs(temp_root=temp_root, active_dirs=active_dirs),
+    }
 
 
 def docker_available(timeout=15):
@@ -96,7 +231,7 @@ class MySQLRealRepoBox:
     def _write_root_secret_file(self):
         """Write root password to an owner-only (0700/0600) temp file for MYSQL_ROOT_PASSWORD_FILE."""
         self._cleanup_secret_file()
-        sec_dir = tempfile.mkdtemp(prefix="aoci-mysql-sec-")
+        sec_dir = tempfile.mkdtemp(prefix=f"{SECRET_DIR_PREFIX}{os.getpid()}-")
         os.chmod(sec_dir, 0o700)
         sec_file = os.path.join(sec_dir, "root_pw")
         fd = os.open(sec_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -164,6 +299,8 @@ class MySQLRealRepoBox:
             r = subprocess.run(
                 [
                     "docker", "run", "-d", "--rm", "--name", self.name,
+                    "--label", f"{OWNER_LABEL_KEY}={current_owner_id()}",
+                    "--label", f"{PID_LABEL_KEY}={os.getpid()}",
                     "-v", f"{secret_file}:/run/secrets/aoci_mysql_root_pw:ro",
                     "-e", "MYSQL_ROOT_PASSWORD_FILE=/run/secrets/aoci_mysql_root_pw",
                     "-e", f"MYSQL_DATABASE={self.db}",
@@ -250,8 +387,25 @@ class MySQLRealRepoBox:
         self.apply_sql_text(sql, label="drift_wave.sql")
 
     def stop(self):
-        self._cleanup_secret_file()
-        subprocess.run(["docker", "rm", "-fv", self.name], capture_output=True, check=False)
+        # Defer repeat termination signals while tearing down the container and
+        # secret file so a second SIGTERM cannot abort `docker rm -fv`.
+        saved = {}
+        for sig_name in ("SIGTERM", "SIGHUP"):
+            sig = getattr(signal, sig_name, None)
+            if sig is not None:
+                try:
+                    saved[sig] = signal.signal(sig, signal.SIG_IGN)
+                except (ValueError, OSError):
+                    pass
+        try:
+            self._cleanup_secret_file()
+            subprocess.run(["docker", "rm", "-fv", self.name], capture_output=True, check=False)
+        finally:
+            for sig, prev in saved.items():
+                try:
+                    signal.signal(sig, prev)
+                except (ValueError, OSError):
+                    pass
 
 
 def _parse_json_output(proc, secret_values):

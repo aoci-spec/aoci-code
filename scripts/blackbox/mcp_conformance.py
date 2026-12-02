@@ -237,14 +237,13 @@ ok("overview.body_bytes", len(whole.encode()) == meta0["body_utf8_bytes"], f"{le
 ok("overview.end_marker", whole.rstrip("\n").endswith("<<<AOCI_OVERVIEW_BODY_END/v1 scope=all>>>"))
 
 # entry extraction by the ordinal contract (for the mechanical attestation later)
-entries = []
-for ln in whole.split("\n"):
-    st = ln.strip()
-    if not st or st.startswith("#") or st.startswith("===") or st.startswith("<<<") or st.startswith("──") or st.startswith("AOCI Cognition Asset:"):
-        continue
-    if re.match(r"^\S+\[[A-Za-z0-9]+\]: F:", st):
-        entries.append(st)
-ok("overview.entry_parse_count", len(entries) == meta0["entry_count"], f"{len(entries)} vs {meta0['entry_count']}")
+def parse_entry_seq(body, code_root=None):
+    """Formal Entry sequence as (repo-relative identity, tag, core F)."""
+    return OV.parse_entry_sequence(body, code_root=REPO if code_root is None else code_root)
+entry_seq = parse_entry_seq(whole, code_root=REPO)
+seq_sha_ok, seq_sha_info = OV.verify_entry_sequence_sha256(entry_seq, metaL, meta0)
+ok("overview.entry_parse_count", len(entry_seq) == meta0["entry_count"] and seq_sha_ok,
+   f"{len(entry_seq)} vs {meta0['entry_count']}; seq_sha={seq_sha_info['computed'][:12]} vs {str(seq_sha_info['expected'])[:12]}")
 
 # aux read tools
 t, err = text_of(s.call("aoci_header"))
@@ -257,11 +256,8 @@ ok("get_entries.no_error_and_hit", (not err) and "AtomicWrite" in t)
 # cognition probe roundtrip: issue questions, answer from the delivered formal
 # sequence (the harness IS the model here), expect a machine pass; a wrong tag
 # must fail. Section roots are historical coordinates: repo-relative identities
-# derive from the first (root) section prefix per the index-format contract.
-def parse_entry_seq(body):
-    """Formal Entry sequence as (repo-relative identity, tag, core F)."""
-    return OV.parse_entry_sequence(body)
-entry_seq = parse_entry_seq(whole)
+# derive from the runtime repository root and historical root relocation per
+# the index-format contract.
 pt, perr = text_of(s.call("aoci_overview", {"check_only": True, "probe": True}))
 probe = (json.loads(pt) if not perr else {}).get("cognition_probe") or {}
 probe_ok = probe.get("version") == "cognition-probe/v1" and len(probe.get("ordinals") or []) == 2 \
@@ -386,8 +382,10 @@ c2 = list(overview_chunks(s2))
 mfin = c2[-1][0]; m0 = c2[0][0]
 whole2 = "".join(b for _,b in c2)
 ords = mfin["challenge_ordinals"] if isinstance(mfin["challenge_ordinals"], list) else [int(x) for x in str(mfin["challenge_ordinals"]).split(",")]
-seq2 = parse_entry_seq(whole2)
-ok("overview.session2_entry_parse_count", len(seq2) == m0["entry_count"], f"{len(seq2)} vs {m0['entry_count']}")
+seq2 = parse_entry_seq(whole2, code_root=REPO)
+seq2_sha_ok, seq2_sha_info = OV.verify_entry_sequence_sha256(seq2, mfin, m0)
+ok("overview.session2_entry_parse_count", len(seq2) == m0["entry_count"] and seq2_sha_ok,
+   f"{len(seq2)} vs {m0['entry_count']}; seq_sha={seq2_sha_info['computed'][:12]} vs {str(seq2_sha_info['expected'])[:12]}")
 confirmation2 = {"version": "overview-delivery-receipt/v1", "body_sha256": m0["body_sha256"],
                  "body_bytes": m0["body_utf8_bytes"], "end_marker_observed": True}
 def attest2(**kw):
@@ -553,17 +551,19 @@ try:
         f"keys_same={same_keys} machine_same={same_machine} body_sha={body_ok} en={str(msgE)[:40]!r} zh={str(msgZ)[:30]!r}"
         + ("" if same_keys else f" diff={sorted(set(mE) ^ set(mZ))}"))
 
-    def _attest(session, meta, body):
+    def _attest(session, meta, body, code_root):
         ords = meta["challenge_ordinals"] if isinstance(meta["challenge_ordinals"], list) \
             else [int(x) for x in str(meta["challenge_ordinals"]).split(",")]
+        seq = parse_entry_seq(body, code_root=code_root)
+        sha_ok, _ = OV.verify_entry_sequence_sha256(seq, meta, meta)
         confirmation = {"version": "overview-delivery-receipt/v1", "body_sha256": meta["body_sha256"],
                         "body_bytes": meta["body_utf8_bytes"], "end_marker_observed": True}
         text, _err = text_of(session.call("aoci_overview", {"host_delivery_confirmation": confirmation,
-            "model_cognition_attestation": attestation_for(meta, meta, parse_entry_seq(body), ords)}))
-        return text, sorted(ln for ln in text.splitlines() if ln.split(":", 1)[0] in MACHINE_LINES)
-    aE, linesE = _attest(sE, mE, bE)
-    aZ, linesZ = _attest(sZ, mZ, bZ)
-    cond = (linesE == linesZ and "model_attestation: pass" in linesE and "model_full_cognition_reliable: true" in linesE
+            "model_cognition_attestation": attestation_for(meta, meta, seq, ords)}))
+        return text, sorted(ln for ln in text.splitlines() if ln.split(":", 1)[0] in MACHINE_LINES), sha_ok
+    aE, linesE, shaE = _attest(sE, mE, bE, fxE)
+    aZ, linesZ, shaZ = _attest(sZ, mZ, bZ, fxZ)
+    cond = (shaE and shaZ and linesE == linesZ and "model_attestation: pass" in linesE and "model_full_cognition_reliable: true" in linesE
             and has_cjk(aZ) and not has_cjk(aE))
     _verdicts["locale.attestation_machine_lines_identical"] = (cond, f"en={linesE} zh={linesZ}"[:300])
 
@@ -633,13 +633,14 @@ try:
     chunks5 = list(overview_chunks(s5))
     first5, last5 = chunks5[0][0], chunks5[-1][0]
     whole5 = "".join(b for _, b in chunks5)
-    seq5 = parse_entry_seq(whole5)
+    seq5 = parse_entry_seq(whole5, code_root=REPO)
+    seq5_sha_ok, _ = OV.verify_entry_sequence_sha256(seq5, last5, first5)
     ords5 = last5["challenge_ordinals"] if isinstance(last5["challenge_ordinals"], list) else [int(x) for x in str(last5["challenge_ordinals"]).split(",")]
     attested5, aerr5 = text_of(s5.call("aoci_overview", {
         "host_delivery_confirmation": {"version": "overview-delivery-receipt/v1", "body_sha256": first5["body_sha256"],
                                        "body_bytes": first5["body_utf8_bytes"], "end_marker_observed": True},
         "model_cognition_attestation": attestation_for(last5, first5, seq5, ords5)}))
-    chain5 = (not aerr5) and hashlib.sha256(whole5.encode()).hexdigest() == first5["body_sha256"] and len(chunks5) == first5["chunk_count"]
+    chain5 = (not aerr5) and seq5_sha_ok and hashlib.sha256(whole5.encode()).hexdigest() == first5["body_sha256"] and len(chunks5) == first5["chunk_count"]
 except Exception as error:
     chain5, attested5 = False, f"chain failed: {error}"
 ok("sessionless.overview_attested", chain5 and "model_attestation: pass" in attested5 and "cognition_level: 4" in attested5, attested5[:240])

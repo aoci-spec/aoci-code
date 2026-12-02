@@ -22,10 +22,11 @@ usage:
 """
 import argparse
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -53,6 +54,35 @@ import realrepo_sources as SRC
 SKIP_EXIT_CODE = 3
 
 NEUTRAL_ROOT = "/<repository>"
+
+
+class TerminationSignal(SystemExit):
+    """Raised on SIGTERM/SIGHUP so finally blocks and ExitStack unwind cleanly."""
+
+
+@contextmanager
+def _termination_signal_handlers():
+    """Convert SIGTERM (and SIGHUP where available) into TerminationSignal."""
+    saved = {}
+
+    def _handle(signum, _frame):
+        raise TerminationSignal(128 + signum)
+
+    for sig_name in ("SIGTERM", "SIGHUP"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                saved[sig] = signal.signal(sig, _handle)
+            except (ValueError, OSError):
+                pass
+    try:
+        yield
+    finally:
+        for sig, prev in saved.items():
+            try:
+                signal.signal(sig, prev)
+            except (ValueError, OSError):
+                pass
 
 LONG_S = (
     "Callers depend on the externally visible behavior of this file staying stable across refactors; "
@@ -312,16 +342,16 @@ def compare_reports(current, baseline, baseline_path, accept_regression=None):
         curr_phase = current.get(phase)
         base_phase = baseline.get(phase)
         phase_info = {"metrics": {}, "bytes": {}, "timings": {}, "skipped": []}
-        if not isinstance(curr_phase, dict):
-            note = f"{phase}: missing in current report"
-            skipped.append(note)
-            phase_info["skipped"].append(note)
-            phases_out[phase] = phase_info
-            continue
         if not isinstance(base_phase, dict):
             note = f"{phase}: missing in baseline"
             skipped.append(note)
             phase_info["skipped"].append(note)
+            phases_out[phase] = phase_info
+            continue
+        if not isinstance(curr_phase, dict):
+            reg = f"{phase}: missing in current report"
+            regressions.append(reg)
+            phase_info["skipped"].append(reg)
             phases_out[phase] = phase_info
             continue
 
@@ -332,9 +362,9 @@ def compare_reports(current, baseline, baseline_path, accept_regression=None):
                 phase_info["skipped"].append(note)
                 continue
             if field not in curr_phase or curr_phase.get(field) is None:
-                note = f"{phase}.{field}: missing in current report"
-                skipped.append(note)
-                phase_info["skipped"].append(note)
+                reg = f"{phase}.{field}: missing in current report (baseline={base_phase[field]})"
+                regressions.append(reg)
+                phase_info["skipped"].append(reg)
                 continue
             bval = base_phase[field]
             cval = curr_phase[field]
@@ -458,28 +488,34 @@ DATABASE_ADVISORY_FIELDS = ("maintain_bytes_max", "maintain_bytes_avg", "seconds
 def _compare_database(curr_db, base_db, regressions, skipped):
     """Compare database rounds/table counts strictly and bytes/timings as advisory."""
     out = {"sections": {}, "skipped": []}
-    if not isinstance(curr_db, dict) or curr_db.get("skipped") or not curr_db.get("engine"):
+    curr_active = isinstance(curr_db, dict) and not curr_db.get("skipped") and bool(curr_db.get("engine"))
+    base_active = isinstance(base_db, dict) and not base_db.get("skipped") and bool(base_db.get("engine"))
+    if not base_active:
+        if curr_active:
+            note = "database: missing in baseline"
+            skipped.append(note)
+            out["skipped"].append(note)
         return out
-    if not isinstance(base_db, dict) or base_db.get("skipped") or not base_db.get("engine"):
-        note = "database: missing in baseline"
-        skipped.append(note)
-        out["skipped"].append(note)
+    if not curr_active:
+        reg = "database: missing or skipped in current report"
+        regressions.append(reg)
+        out["skipped"].append(reg)
         return out
 
     for sec in DATABASE_COMPARE_SECTIONS:
         csec = curr_db.get(sec)
         bsec = base_db.get(sec)
         sinfo = {"metrics": {}, "advisory": {}, "skipped": []}
-        if not isinstance(csec, dict):
-            note = f"database.{sec}: missing in current report"
-            skipped.append(note)
-            sinfo["skipped"].append(note)
-            out["sections"][sec] = sinfo
-            continue
         if not isinstance(bsec, dict):
             note = f"database.{sec}: missing in baseline"
             skipped.append(note)
             sinfo["skipped"].append(note)
+            out["sections"][sec] = sinfo
+            continue
+        if not isinstance(csec, dict):
+            reg = f"database.{sec}: missing in current report"
+            regressions.append(reg)
+            sinfo["skipped"].append(reg)
             out["sections"][sec] = sinfo
             continue
         for field, rule in DATABASE_STRICT_METRICS:
@@ -489,9 +525,9 @@ def _compare_database(curr_db, base_db, regressions, skipped):
                 sinfo["skipped"].append(note)
                 continue
             if field not in csec or csec.get(field) is None:
-                note = f"database.{sec}.{field}: missing in current report"
-                skipped.append(note)
-                sinfo["skipped"].append(note)
+                reg = f"database.{sec}.{field}: missing in current report (baseline={bsec[field]})"
+                regressions.append(reg)
+                sinfo["skipped"].append(reg)
                 continue
             bval = bsec[field]
             cval = csec[field]
@@ -534,15 +570,15 @@ OVERVIEW_ADVISORY_FIELDS = (
 def _compare_overview(curr_ov, base_ov, regressions, skipped):
     """Compare Overview chunk counts (strict) and bytes/timings/delta mode (advisory)."""
     out = {"metrics": {}, "advisory": {}, "notes": [], "skipped": []}
-    if not isinstance(curr_ov, dict) or curr_ov.get("skipped"):
-        note = "overview: skipped in current report"
-        skipped.append(note)
-        out["skipped"].append(note)
-        return out
     if not isinstance(base_ov, dict) or base_ov.get("skipped"):
         note = "overview: missing in baseline"
         skipped.append(note)
         out["skipped"].append(note)
+        return out
+    if not isinstance(curr_ov, dict) or curr_ov.get("skipped"):
+        reg = "overview: skipped or missing in current report"
+        regressions.append(reg)
+        out["skipped"].append(reg)
         return out
 
     for sec in OVERVIEW_STRICT_SECTIONS:
@@ -554,9 +590,9 @@ def _compare_overview(curr_ov, base_ov, regressions, skipped):
             out["skipped"].append(note)
             continue
         if not isinstance(csec, dict) or csec.get("chunk_count") is None:
-            note = f"overview.{sec}.chunk_count: missing in current report"
-            skipped.append(note)
-            out["skipped"].append(note)
+            reg = f"overview.{sec}.chunk_count: missing in current report (baseline={bsec['chunk_count']})"
+            regressions.append(reg)
+            out["skipped"].append(reg)
             continue
         bval = bsec["chunk_count"]
         cval = csec["chunk_count"]
@@ -859,6 +895,7 @@ def run_single(
                 json.dump(report, fh, indent=1)
             print(f"SKIP: {repo_label}-{label} database phase skipped (docker unavailable); report={report_path}", flush=True)
             return report, report_path, []
+        DB.sweep_stale_resources()
 
     import mcp_upgrade as U
 
@@ -1200,15 +1237,37 @@ def run_single(
         sql_patterns = database_sql or ["sql/*.sql"]
         sql_rel_files = []
         if database == "mysql":
-            sql_paths = DB.resolve_sql_files(work, sql_patterns)
-            sql_rel_files = [os.path.relpath(p, work).replace("\\", "/") for p in sql_paths]
-            db_box = DB.MySQLRealRepoBox(image=mysql_image)
-            db_stack.callback(db_box.stop)
-            db_box.start()
-            for sp in sql_paths:
-                db_box.apply_sql_file(sp)
-            db_box.create_readonly_user()
-            db_secrets = db_box.secret_values()
+            try:
+                sql_paths = DB.resolve_sql_files(work, sql_patterns)
+                sql_rel_files = [os.path.relpath(p, work).replace("\\", "/") for p in sql_paths]
+                db_box = DB.MySQLRealRepoBox(image=mysql_image)
+                db_stack.callback(db_box.stop)
+                db_box.start()
+                for sp in sql_paths:
+                    db_box.apply_sql_file(sp)
+                db_box.create_readonly_user()
+                db_secrets = db_box.secret_values()
+            except Exception as exc:  # noqa: BLE001 - write a redacted failure report while ExitStack tears down
+                err_secrets = db_box.secret_values() if db_box is not None else ()
+                err_msg = DB.redact_secrets(str(exc), err_secrets)
+                report["status"] = "fail"
+                report["database"] = {
+                    "skipped": False,
+                    "engine": "mysql",
+                    "mysql_image": mysql_image,
+                    "order": database_order,
+                    "source_id": DB.DEFAULT_SOURCE_ID,
+                    "sql_files": sql_rel_files,
+                    "preparation_error": err_msg,
+                }
+                report["total_seconds"] = round(time.time() - t0, 1)
+                failure = f"database preparation failed: {err_msg}"
+                report_path = os.path.join(report_dir, f"{name}-{label}.json")
+                with open(report_path, "w", encoding="utf-8") as fh:
+                    fh.write(DB.redact_secrets(json.dumps(report, indent=1), err_secrets))
+                print("report:", report_path, flush=True)
+                print("FAIL:", failure, flush=True)
+                return report, report_path, [failure]
             prev_dsn = os.environ.get(DB.DEFAULT_CREDENTIAL_ENV)
 
             def _restore_dsn(old=prev_dsn):
@@ -1305,10 +1364,17 @@ def run_single(
                 initial_args,
                 {"cognition_state_version": OV.COGNITION_STATE_V2},
             )
-            entries = OV.parse_entry_sequence(delivery["body"] or "")
+            entries = OV.parse_entry_sequence(delivery["body"] or "", code_root=work)
             errs = list(delivery["errors"])
             att = None
             meta_last = delivery["meta_last"]
+            sha_ok, sha_info = OV.verify_entry_sequence_sha256(entries, meta_last, delivery["meta0"])
+            if meta_last.get("challenge_entry_sequence_sha256") and not sha_ok:
+                errs.append(
+                    f"entry_sequence_sha256 mismatch: got={sha_info['computed'][:12]} "
+                    f"want={str(sha_info['expected'])[:12]} "
+                    f"(parsed={sha_info['parsed_count']} want_count={sha_info['expected_count']})"
+                )
             ords = OV.parse_ordinals(meta_last.get("challenge_ordinals"))
             if not errs and ords and meta_last.get("challenge_digest"):
                 try:
@@ -1319,7 +1385,9 @@ def run_single(
             elif not errs:
                 errs.append("overview response missing challenge_ordinals or challenge_digest")
             delivery = dict(delivery, errors=errs)
-            return _overview_leg(delivery, len(entries), att=att, extra=extra), entries, delivery
+            leg_extra = dict(extra or {})
+            leg_extra["entry_sequence_sha256_match"] = sha_ok
+            return _overview_leg(delivery, len(entries), att=att, extra=leg_extra), entries, delivery
 
         overview = {"skipped": True}
         full_entries = []
@@ -1401,35 +1469,49 @@ def run_single(
                 d_meta_last = delta_delivery["meta_last"]
                 d_errs = list(delta_delivery["errors"])
                 d_body = delta_delivery["body"] or ""
-                d_entries = OV.parse_entry_sequence(d_body) if d_body else []
+                is_full_delta = delta_delivery.get("delivery_mode") in ("full", "chunked_full")
+                d_root = work if is_full_delta else (full_code_root or work)
+                d_entries = OV.parse_entry_sequence(d_body, code_root=d_root) if d_body else []
                 d_ords = OV.parse_ordinals(d_meta_last.get("challenge_ordinals"))
                 challenge_present = bool(d_ords and d_meta_last.get("challenge_digest"))
+                d_sha_match = None
+                if is_full_delta and d_meta_last.get("challenge_entry_sequence_sha256"):
+                    d_sha_match, d_sha_info = OV.verify_entry_sequence_sha256(d_entries, d_meta_last, d_meta0)
+                    if not d_sha_match:
+                        d_errs.append(
+                            f"entry_sequence_sha256 mismatch: got={d_sha_info['computed'][:12]} "
+                            f"want={str(d_sha_info['expected'])[:12]} "
+                            f"(parsed={d_sha_info['parsed_count']} want_count={d_sha_info['expected_count']})"
+                        )
                 d_att = None
                 if not d_errs and challenge_present:
                     try:
-                        if delta_delivery.get("delivery_mode") in ("full", "chunked_full"):
+                        if is_full_delta:
                             d_answers = OV.answers_from_sequence(d_ords, d_entries)
                         else:
                             d_answers = OV.answers_from_delta(
-                                d_ords, d_body, d_meta0, prior_seq=full_entries, code_root=full_code_root
+                                d_ords, d_body, d_meta0, prior_seq=full_entries, code_root=d_root
                             )
                         d_att = OV.attest_overview(ov_session.call, delta_delivery, d_answers)
                     except Exception as exc:  # noqa: BLE001
                         d_errs.append(f"delta attestation error: {exc}")
+                delta_extra = {
+                    "delta_object_count": d_meta0.get("delta_object_count"),
+                    "fallback_reason": d_meta0.get("fallback_reason"),
+                    "challenge_present": challenge_present,
+                    "cognition_state_v2": (
+                        (d_att or {}).get("cognition_state_v2")
+                        or OV.parse_cognition_state_v2(d_meta_last)
+                        or OV.parse_cognition_state_v2(d_meta0)
+                    ),
+                }
+                if d_sha_match is not None:
+                    delta_extra["entry_sequence_sha256_match"] = d_sha_match
                 delta_rec = _overview_leg(
                     dict(delta_delivery, errors=d_errs),
                     len(d_entries),
                     att=d_att,
-                    extra={
-                        "delta_object_count": d_meta0.get("delta_object_count"),
-                        "fallback_reason": d_meta0.get("fallback_reason"),
-                        "challenge_present": challenge_present,
-                        "cognition_state_v2": (
-                            (d_att or {}).get("cognition_state_v2")
-                            or OV.parse_cognition_state_v2(d_meta_last)
-                            or OV.parse_cognition_state_v2(d_meta0)
-                        ),
-                    },
+                    extra=delta_extra,
                 )
                 overview["delta"] = delta_rec
 
@@ -1673,6 +1755,7 @@ def run_matrix(opts, runner=None, docker_check=None):
     active_legs = list(RELEASE_MATRIX)
     skipped_db_legs = []
     if has_docker:
+        DB.sweep_stale_resources()
         active_legs.extend(RELEASE_DB_MATRIX)
     else:
         skipped_db_legs = [leg["id"] for leg in RELEASE_DB_MATRIX]
@@ -1718,11 +1801,17 @@ def run_matrix(opts, runner=None, docker_check=None):
                     database_sql=leg.get("database_sql"),
                 )
             report, report_path, failures = run_fn(**call_kwargs)
+        except TerminationSignal:
+            raise
         except (Exception, SystemExit) as exc:
             report = None
             report_path = os.path.join(evidence_dir, f"{leg['repo']}-{leg_label}.json")
             failures = [f"leg aborted: {exc}"]
             print("FAIL:", f"{leg['id']}: {failures[0]}", flush=True)
+
+        leg_skipped = bool(report and report.get("status") == "skipped" and not failures)
+        if leg_skipped and leg["id"] not in skipped_db_legs:
+            skipped_db_legs.append(leg["id"])
 
         fb = (report or {}).get("first_build") or {}
         uw = (report or {}).get("update_wave") or {}
@@ -1745,7 +1834,8 @@ def run_matrix(opts, runner=None, docker_check=None):
             "play": leg["play"],
             "author_delay": leg["author_delay"],
             "report_path": os.path.basename(report_path),
-            "passed": not failures,
+            "status": "skipped" if leg_skipped else ("fail" if failures else "pass"),
+            "passed": None if leg_skipped else (not failures),
             "failures": failures,
             "transport_budget_bytes": (report or {}).get("transport_budget_bytes"),
             "first_build": {k: fb.get(k) for k in ("rounds", "mcp_calls", "sibling_deliveries", "maintain_bytes_max", "over_budget_rounds", "entries_written", "seconds", "verify_aligned")},
@@ -1811,32 +1901,33 @@ def run_matrix(opts, runner=None, docker_check=None):
 
 def main(argv=None):
     opts = parse_args(argv)
-    if opts.matrix:
-        _, _, code = run_matrix(opts)
-        return code
-    report, _, failures = run_single(
-        name_or_path=opts.name_or_path,
-        binary=opts.binary,
-        label=opts.label,
-        wave=opts.wave,
-        ignored_tree=opts.ignored_tree,
-        sources=opts.sources,
-        work_root=opts.work,
-        evidence_dir=opts.evidence,
-        parallel=opts.parallel,
-        play=opts.play,
-        author_delay=opts.author_delay,
-        bare=opts.bare,
-        compare=opts.compare,
-        accept_regression=opts.accept_regression,
-        no_overview=opts.no_overview,
-        fetch=opts.fetch,
-        allow_unpinned=opts.allow_unpinned,
-        database=opts.database,
-        mysql_image=opts.mysql_image,
-        database_order=opts.database_order or "evidence-first",
-        database_sql=opts.database_sql,
-    )
+    with _termination_signal_handlers():
+        if opts.matrix:
+            _, _, code = run_matrix(opts)
+            return code
+        report, _, failures = run_single(
+            name_or_path=opts.name_or_path,
+            binary=opts.binary,
+            label=opts.label,
+            wave=opts.wave,
+            ignored_tree=opts.ignored_tree,
+            sources=opts.sources,
+            work_root=opts.work,
+            evidence_dir=opts.evidence,
+            parallel=opts.parallel,
+            play=opts.play,
+            author_delay=opts.author_delay,
+            bare=opts.bare,
+            compare=opts.compare,
+            accept_regression=opts.accept_regression,
+            no_overview=opts.no_overview,
+            fetch=opts.fetch,
+            allow_unpinned=opts.allow_unpinned,
+            database=opts.database,
+            mysql_image=opts.mysql_image,
+            database_order=opts.database_order or "evidence-first",
+            database_sql=opts.database_sql,
+        )
     if report.get("status") == "skipped":
         return SKIP_EXIT_CODE
     return 1 if failures else 0

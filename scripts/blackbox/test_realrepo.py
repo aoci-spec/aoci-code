@@ -1100,22 +1100,29 @@ class RealRepoDatabaseTests(unittest.TestCase):
             seen_cmds.append(list(cmd))
             seen_envs.append(dict(kwargs.get("env") or {}))
             if len(cmd) >= 2 and cmd[0] == "docker" and cmd[1] == "run":
-                # Secret file must exist with 0600 inside 0700 dir during docker run.
+                # Secret file must exist inside temp dir; POSIX permission bits are checked off Windows.
                 sf = box._secret_file
                 self.assertIsNotNone(sf)
                 self.assertTrue(os.path.isfile(sf))
-                self.assertEqual(os.stat(sf).st_mode & 0o777, 0o600)
-                self.assertEqual(os.stat(os.path.dirname(sf)).st_mode & 0o777, 0o700)
+                if os.name != "nt":
+                    self.assertEqual(os.stat(sf).st_mode & 0o777, 0o600)
+                    self.assertEqual(os.stat(os.path.dirname(sf)).st_mode & 0o777, 0o700)
                 observed_secret_file.append(sf)
                 return SimpleNamespace(returncode=0, stdout="cid\n", stderr="")
             if "SELECT VERSION()" in cmd:
                 return SimpleNamespace(returncode=0, stdout="8.4.11\n", stderr="")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-        with patch("subprocess.run", side_effect=fake_run):
+        with (
+            tempfile.TemporaryDirectory() as sec_tmp,
+            patch("tempfile.gettempdir", return_value=sec_tmp),
+            patch("time.sleep"),
+            patch("subprocess.run", side_effect=fake_run),
+        ):
             box.start(timeout=30)
             # Secret file must be deleted immediately after readiness.
             self.assertEqual(len(observed_secret_file), 1)
+            self.assertTrue(os.path.abspath(observed_secret_file[0]).startswith(os.path.abspath(sec_tmp)))
             self.assertFalse(os.path.exists(observed_secret_file[0]))
             self.assertFalse(os.path.exists(os.path.dirname(observed_secret_file[0])))
             box.stop()
@@ -1124,6 +1131,8 @@ class RealRepoDatabaseTests(unittest.TestCase):
         run_cmd = seen_cmds[run_idx]
         run_env = seen_envs[run_idx]
         self.assertIn("MYSQL_ROOT_PASSWORD_FILE=/run/secrets/aoci_mysql_root_pw", run_cmd)
+        self.assertIn(f"{DB.OWNER_LABEL_KEY}={DB.current_owner_id()}", run_cmd)
+        self.assertIn(f"{DB.PID_LABEL_KEY}={os.getpid()}", run_cmd)
         self.assertNotIn("MYSQL_ROOT_PASSWORD", run_cmd)
         self.assertNotIn("MYSQL_ROOT_PASSWORD", run_env)
         self.assertNotIn(box._root_pw, " ".join(run_cmd))
@@ -1131,6 +1140,20 @@ class RealRepoDatabaseTests(unittest.TestCase):
         self.assertGreaterEqual(len(rm_cmds), 2)
         for c in rm_cmds:
             self.assertEqual(c[2], "-fv")
+
+    def test_mysql_box_secret_mode_assertions_skipped_on_windows(self):
+        import stat
+        from unittest.mock import patch
+
+        real_stat = os.stat
+
+        def win_stat(path, *args, **kwargs):
+            st = real_stat(path, *args, **kwargs)
+            mode = ((st.st_mode & ~0o777) | 0o777) if stat.S_ISDIR(st.st_mode) else ((st.st_mode & ~0o777) | 0o666)
+            return os.stat_result((mode,) + tuple(st)[1:])
+
+        with patch("os.name", "nt"), patch("os.stat", side_effect=win_stat):
+            self.test_mysql_box_uses_rm_fv_and_password_file_cleaned_on_readiness_and_stop()
 
     def test_orphan_remove_stops_recorded_and_failed_delta_attestation_fails_run(self):
         from unittest.mock import patch
@@ -1173,8 +1196,10 @@ class RealRepoDatabaseTests(unittest.TestCase):
 
             body_full = "<<<AOCI_OVERVIEW_BODY_BEGIN/v1 scope=all>>>\n===/<repository>/===\na.go[CG5T]: F:Alpha | R:- | A:- | S:-\n<<<AOCI_OVERVIEW_BODY_END/v1 scope=all>>>\n"
             sha_full = hashlib.sha256(body_full.encode("utf-8")).hexdigest()
+            seq_sha_full = OV.compute_entry_sequence_sha256([("a.go", "CG5T", "Alpha")])
             delta_body = "<<<AOCI_OVERVIEW_BODY_BEGIN/v1 scope=all>>>\n===/<repository>/===\na.go[CG5T]: F:Alpha v2 | R:- | A:- | S:-\n<<<AOCI_OVERVIEW_BODY_END/v1 scope=all>>>\n"
             sha_delta = hashlib.sha256(delta_body.encode("utf-8")).hexdigest()
+            seq_sha_delta = OV.compute_entry_sequence_sha256([("a.go", "CG5T", "Alpha v2")])
 
             class DeltaFailSession:
                 def __init__(self, binary, work):
@@ -1204,7 +1229,7 @@ class RealRepoDatabaseTests(unittest.TestCase):
                                 "delivery_mode: delta\ncompleted: true\nindex_sha256: " + "d" * 64 + "\n"
                                 f"entry_count: 1\ndelta_object_count: 1\ndelta_changed_ordinals: 1\n"
                                 f"body_sha256: {sha_delta}\nbody_utf8_bytes: {len(delta_body.encode('utf-8'))}\n"
-                                "challenge_index_sha256: " + "d" * 64 + "\nchallenge_entry_sequence_sha256: " + "e" * 64 + "\n"
+                                "challenge_index_sha256: " + "d" * 64 + f"\nchallenge_entry_sequence_sha256: {seq_sha_delta}\n"
                                 "challenge_entry_count: 1\nchallenge_digest: " + "f" * 64 + "\nchallenge_ordinals: 1\n"
                                 + delta_body
                             )
@@ -1213,7 +1238,7 @@ class RealRepoDatabaseTests(unittest.TestCase):
                             "delivery_mode: full\ncompleted: true\nindex_sha256: " + "a" * 64 + "\n"
                             f"entry_count: 1\nestimated_tokens: 20\n"
                             f"body_sha256: {sha_full}\nbody_utf8_bytes: {len(body_full.encode('utf-8'))}\n"
-                            "challenge_index_sha256: " + "a" * 64 + "\nchallenge_entry_sequence_sha256: " + "b" * 64 + "\n"
+                            "challenge_index_sha256: " + "a" * 64 + f"\nchallenge_entry_sequence_sha256: {seq_sha_full}\n"
                             "challenge_entry_count: 1\nchallenge_digest: " + "c" * 64 + "\nchallenge_ordinals: 1\n"
                             + body_full
                         )
@@ -1326,6 +1351,7 @@ class RealRepoDatabaseTests(unittest.TestCase):
             fake_drift_ok = dict(fake_db_no_boot, entries_removed=1, removed_refs=["database://primary/aoci_realrepo/t2"])
             with (
                 patch.dict(sys.modules, mcp_upgrade=fake_upgrade),
+                patch.object(DB, "sweep_stale_resources"),
                 patch.object(DB, "MySQLRealRepoBox", FakeBox),
                 patch.object(DB, "setup_database_evidence", return_value=fake_ev_no_defer),
                 patch.object(DB, "refresh_database_evidence", return_value={"errors": []}),
@@ -1340,6 +1366,406 @@ class RealRepoDatabaseTests(unittest.TestCase):
                 )
             self.assertTrue(any("expected database_bootstrap_deferred" in f for f in failures), failures)
             self.assertTrue(any("did not auto-bootstrap" in f for f in failures), failures)
+
+    def test_overview_parser_d1_mixed_recorded_roots_with_code_root(self):
+        # D1: pre-move sections carry /old/repo, newly appended section carries /new/repo.
+        body = (
+            "===/old/repo/===\n"
+            "main.go[CG5T]: F:Main | R:- | A:- | S:-\n"
+            "===/new/repo/newdir/===\n"
+            "n.go[CG5T]: F:New | R:- | A:- | S:-\n"
+            "===/old/repo/pkg/===\n"
+            "a.go[CG5T]: F:Alpha | R:- | A:- | S:-\n"
+            "===/old/repo/pkg/sub/===\n"
+            "b.go[CG5T]: F:Beta | R:- | A:- | S:-\n"
+        )
+        seq = OV.parse_entry_sequence(body, code_root="/new/repo")
+        expected = [
+            ("main.go", "CG5T", "Main"),
+            ("newdir/n.go", "CG5T", "New"),
+            ("pkg/a.go", "CG5T", "Alpha"),
+            ("pkg/sub/b.go", "CG5T", "Beta"),
+        ]
+        self.assertEqual(seq, expected)
+        want_sha = OV.compute_entry_sequence_sha256(expected)
+        ok_match, _ = OV.verify_entry_sequence_sha256(
+            seq, {"challenge_entry_sequence_sha256": want_sha, "challenge_entry_count": 4}
+        )
+        self.assertTrue(ok_match)
+        # Without code_root, mixed roots diverge from the expected sequence SHA.
+        seq_no_root = OV.parse_entry_sequence(body)
+        ok_no_root, _ = OV.verify_entry_sequence_sha256(
+            seq_no_root, {"challenge_entry_sequence_sha256": want_sha, "challenge_entry_count": 4}
+        )
+        self.assertFalse(ok_no_root)
+
+    def test_overview_parser_d2_re2_ascii_and_go_trim_space(self):
+        # D2: U+3000 directory names stay intact, \x1f-prefixed filenames stay intact
+        # (neither dropped by regex nor stripped by go_trim_space), while \x0b/\xa0-only
+        # filenames trim to empty and are rejected as in parser.go:74-86.
+        body = (
+            "===/<repository>/===\n"
+            "main.go[CG5T]: F:Main | R:- | A:- | S:-\n"
+            "\x0b[CG5T]: F:Empty vtab name | R:- | A:- | S:-\n"
+            "\xa0[CG5T]: F:Empty nbsp name | R:- | A:- | S:-\n"
+            "===/<repository>/资料\u3000/===\n"
+            "x.go[CG5T]: F:Wide dir | R:- | A:- | S:-\n"
+            "===/<repository>/a\u3000/b/===\n"
+            "y.go[CG5T]: F:Wide parent | R:- | A:- | S:-\n"
+            "===/<repository>/pkg/===\n"
+            "\x1fus.go[CG5T]: F:Unit sep | R:- | A:- | S:-\n"
+        )
+        seq = OV.parse_entry_sequence(body)
+        self.assertEqual(
+            seq,
+            [
+                ("main.go", "CG5T", "Main"),
+                ("资料\u3000/x.go", "CG5T", "Wide dir"),
+                ("a\u3000/b/y.go", "CG5T", "Wide parent"),
+                ("pkg/\x1fus.go", "CG5T", "Unit sep"),
+            ],
+        )
+        self.assertEqual(OV.go_trim_space("\x1fus.go"), "\x1fus.go")
+        self.assertEqual(OV.go_trim_space("\u3000a\u3000"), "a")
+        # Verify Go encoding/json.Marshal parity for HTML and control escapes.
+        self.assertEqual(OV._go_json_string("a<b&c>\x1f\b\f\u2028\u2029"), '"a\\u003cb\\u0026c\\u003e\\u001f\\u0008\\u000c\\u2028\\u2029"')
+        legacy_sha = OV.compute_entry_sequence_sha256([("a.go", "CG5T", "F1")], layout_mode="legacy-monolithic")
+        vol_sha = OV.compute_entry_sequence_sha256([("a.go", "CG5T", "F1")], layout_mode="volumes-v1")
+        self.assertNotEqual(legacy_sha, vol_sha)
+
+    def test_overview_parser_d3_marker_prefixed_filenames_preserved(self):
+        # D3: filenames starting with <<<, ──, or "AOCI Cognition Asset:" must not be dropped,
+        # while actual framing banners still reset section context.
+        body = (
+            "<<<AOCI_OVERVIEW_BODY_BEGIN/v1 scope=all>>>\n"
+            "──────────────────────────────\n"
+            "AOCI Cognition Asset: id=code kind=code path=aoci.code.txt sha256=" + "a" * 64 + " object_count=4\n"
+            "──────────────────────────────\n"
+            "===/<repository>/pkg/===\n"
+            "<<<odd.go[CG5T]: F:Angle prefix | R:- | A:- | S:-\n"
+            "──dash.go[CG5T]: F:Box prefix | R:- | A:- | S:-\n"
+            "AOCI Cognition Asset: x.go[CG5T]: F:Banner prefix | R:- | A:- | S:-\n"
+            "zz.go[CG5T]: F:Last | R:- | A:- | S:-\n"
+            "──────────────────────────────\n"
+            "AOCI Cognition Asset: id=meta kind=meta path=aoci.meta.txt sha256=" + "b" * 64 + " object_count=0\n"
+            "──────────────────────────────\n"
+            "example.go[CG5T]: F:Meta example outside section | R:- | A:- | S:-\n"
+            "<<<AOCI_OVERVIEW_BODY_END/v1 scope=all>>>\n"
+        )
+        seq = OV.parse_entry_sequence(body)
+        self.assertEqual(
+            [ident for ident, _, _ in seq],
+            ["pkg/<<<odd.go", "pkg/──dash.go", "pkg/AOCI Cognition Asset: x.go", "pkg/zz.go"],
+        )
+
+    def test_sweep_stale_containers_enforces_prefix_owner_and_liveness(self):
+        removed_calls = []
+        ps_out = "\n".join([
+            f"aoci-realrepo-mysql-dead1111\t1000\t999999",   # own + prefix + dead -> REMOVE
+            f"aoci-realrepo-mysql-nopid222\t1000\t",         # own + prefix + no pid -> REMOVE
+            f"aoci-realrepo-mysql-live3333\t1000\t424242",   # own + prefix + live -> KEEP
+            f"aoci-realrepo-mysql-actv4444\t1000\t999998",   # active_names -> KEEP
+            f"aoci-realrepo-mysql-other555\t2000\t999997",   # other owner -> KEEP
+            f"aoci-realrepo-mysql-nolbl666\t\t999996",       # missing owner label -> KEEP
+            f"other-mysql-7777\t1000\t999995",               # wrong prefix -> KEEP
+        ])
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:2] == ["docker", "ps"]:
+                return SimpleNamespace(returncode=0, stdout=ps_out + "\n", stderr="")
+            if cmd[:3] == ["docker", "rm", "-fv"]:
+                removed_calls.append(cmd[3])
+                return SimpleNamespace(returncode=0, stdout=cmd[3] + "\n", stderr="")
+            raise AssertionError(f"unexpected cmd: {cmd}")
+
+        removed = DB.sweep_stale_containers(
+            owner="1000",
+            active_names=["aoci-realrepo-mysql-actv4444"],
+            run_fn=fake_run,
+            pid_alive_fn=lambda pid: pid == 424242,
+        )
+        self.assertEqual(removed, ["aoci-realrepo-mysql-dead1111", "aoci-realrepo-mysql-nopid222"])
+        self.assertEqual(removed_calls, ["aoci-realrepo-mysql-dead1111", "aoci-realrepo-mysql-nopid222"])
+
+    def test_sweep_stale_secret_dirs_enforces_prefix_owner_type_and_liveness(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dead_dir = Path(tmp, "aoci-mysql-sec-999999-aaaa")
+            legacy_dir = Path(tmp, "aoci-mysql-sec-legacy1")
+            live_dir = Path(tmp, "aoci-mysql-sec-424242-bbbb")
+            active_dir = Path(tmp, "aoci-mysql-sec-888888-cccc")
+            other_uid_dir = Path(tmp, "aoci-mysql-sec-777777-dddd")
+            unrelated_dir = Path(tmp, "other-sec-999999-eeee")
+            plain_file = Path(tmp, "aoci-mysql-sec-999999-file")
+            for d in (dead_dir, legacy_dir, live_dir, active_dir, other_uid_dir, unrelated_dir):
+                d.mkdir()
+                (d / "root_pw").write_text("x", encoding="utf-8")
+            plain_file.write_text("not-a-dir", encoding="utf-8")
+            symlink_target = Path(tmp, "keep-target")
+            symlink_target.mkdir()
+            sym_path = Path(tmp, "aoci-mysql-sec-999999-link")
+            try:
+                os.symlink(str(symlink_target), str(sym_path))
+                has_symlink = True
+            except OSError:
+                has_symlink = False
+
+            real_lstat = os.lstat
+
+            def fake_lstat(path, *args, **kwargs):
+                st = real_lstat(path, *args, **kwargs)
+                if not kwargs.get("dir_fd") and isinstance(path, (str, bytes, os.PathLike)):
+                    if os.path.abspath(str(path)) == os.path.abspath(str(other_uid_dir)):
+                        vals = list(st)
+                        vals[4] = st.st_uid + 1  # st_uid != owner_uid
+                        return os.stat_result(vals)
+                return st
+
+            with patch("os.lstat", side_effect=fake_lstat):
+                removed = DB.sweep_stale_secret_dirs(
+                    temp_root=tmp,
+                    active_dirs=[str(active_dir)],
+                    owner_uid=os.getuid() if hasattr(os, "getuid") else 1000,
+                    pid_alive_fn=lambda pid: pid == 424242,
+                )
+
+            self.assertEqual(sorted(removed), sorted([os.path.abspath(str(dead_dir)), os.path.abspath(str(legacy_dir))]))
+            self.assertFalse(dead_dir.exists())
+            self.assertFalse(legacy_dir.exists())
+            self.assertTrue(live_dir.exists())
+            self.assertTrue(active_dir.exists())
+            self.assertTrue(other_uid_dir.exists())
+            self.assertTrue(unrelated_dir.exists())
+            self.assertTrue(plain_file.exists())
+            if has_symlink:
+                self.assertTrue(sym_path.is_symlink())
+                self.assertTrue(symlink_target.exists())
+
+    def test_termination_signal_unwinds_and_aborts_matrix(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp, "ev")
+            calls = []
+
+            def fake_runner(**kwargs):
+                calls.append(kwargs["name_or_path"])
+                raise realrepo.TerminationSignal(143)
+
+            opts = realrepo.parse_args(["--matrix=release", sys.executable, "--label=t", f"--evidence={evidence}"])
+            with patch.object(DB, "sweep_stale_resources"), redirect_stdout(io.StringIO()):
+                with self.assertRaises(realrepo.TerminationSignal) as ctx:
+                    realrepo.run_matrix(opts, runner=fake_runner, docker_check=lambda: True)
+            self.assertEqual(ctx.exception.code, 143)
+            self.assertEqual(len(calls), 1)
+
+    def test_compare_missing_strict_fields_in_current_report_fails(self):
+        # S1: strict fields present in baseline but missing/skipped in current report must fail.
+        base = sample_report(label="rc10")
+        base["overview"] = {
+            "skipped": False,
+            "full": {"chunk_count": 4},
+            "compaction_reload": {"chunk_count": 4},
+        }
+        base["database"] = {
+            "skipped": False,
+            "engine": "mysql",
+            "initial_build": {"rounds": 2, "entries_written": 32, "entries_removed": 0, "over_budget_rounds": 0},
+            "drift_wave": {"rounds": 2, "entries_written": 2, "entries_removed": 1, "over_budget_rounds": 0},
+        }
+
+        curr_no_ov = sample_report(label="rc11")
+        curr_no_ov["overview"] = {"skipped": True}
+        curr_no_ov["database"] = base["database"]
+        comp_ov = realrepo.compare_reports(curr_no_ov, base, "/tmp/base.json")
+        self.assertFalse(comp_ov["passed"])
+        self.assertEqual(comp_ov["status"], "fail")
+        self.assertTrue(any("overview" in r for r in comp_ov["regressions"]), comp_ov["regressions"])
+
+        curr_missing_metric = sample_report(label="rc11")
+        del curr_missing_metric["first_build"]["rounds"]
+        curr_missing_metric["overview"] = base["overview"]
+        curr_missing_metric["database"] = {"skipped": True, "engine": "mysql"}
+        comp_m = realrepo.compare_reports(curr_missing_metric, base, "/tmp/base.json")
+        self.assertFalse(comp_m["passed"])
+        self.assertTrue(any("first_build.rounds" in r for r in comp_m["regressions"]), comp_m["regressions"])
+        self.assertTrue(any("database" in r for r in comp_m["regressions"]), comp_m["regressions"])
+
+    def test_release_matrix_midrun_docker_loss_is_incomplete_not_pass(self):
+        # S2: if Docker disappears midway so a DB leg returns status=skipped, matrix is incomplete (exit 3).
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp, "evidence")
+
+            def fake_runner(**kwargs):
+                if kwargs.get("database") == "mysql":
+                    rep = {
+                        "repo": kwargs["name_or_path"],
+                        "label": kwargs["label"],
+                        "status": "skipped",
+                        "database": {"skipped": True, "reason": "docker unavailable", "engine": "mysql", "order": kwargs["database_order"]},
+                    }
+                else:
+                    rep = sample_report(
+                        repo=kwargs["name_or_path"],
+                        label=kwargs["label"],
+                        play=kwargs["play"],
+                        delay=kwargs["author_delay"],
+                    )
+                rpath = Path(kwargs["evidence_dir"], f"{kwargs['name_or_path']}-{kwargs['label']}.json")
+                rpath.write_text(json.dumps(rep), encoding="utf-8")
+                return rep, str(rpath), []
+
+            opts = realrepo.parse_args(["--matrix=release", sys.executable, "--label=rc10", f"--evidence={evidence}"])
+            with patch.object(DB, "sweep_stale_resources"), redirect_stdout(io.StringIO()):
+                summary, _, code = realrepo.run_matrix(opts, runner=fake_runner, docker_check=lambda: True)
+
+            self.assertEqual(code, realrepo.SKIP_EXIT_CODE)
+            self.assertEqual(summary["status"], "incomplete")
+            self.assertIsNone(summary["passed"])
+            self.assertEqual(summary["database_legs_skipped"], ["ruoyi-db-evidence-first", "ruoyi-db-code-first"])
+            db_runs = [r for r in summary["runs"] if r["id"] in ("ruoyi-db-evidence-first", "ruoyi-db-code-first")]
+            self.assertEqual(len(db_runs), 2)
+            for dr in db_runs:
+                self.assertEqual(dr["status"], "skipped")
+                self.assertIsNone(dr["passed"])
+
+    def test_single_repo_database_preparation_failure_writes_report_and_cleans_up(self):
+        # S3: database preparation errors (bad SQL, missing image) write a redacted failure report and clean up.
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, "demo")
+            src.mkdir()
+            (src / "sql").mkdir()
+            (src / "sql" / "bad.sql").write_text("INVALID SQL;\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(src), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(src), "config", "user.email", "t@example.invalid"], check=True)
+            subprocess.run(["git", "-C", str(src), "config", "user.name", "t"], check=True)
+            Path(src, "a.go").write_text("package main\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(src), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(src), "commit", "-q", "-m", "init"], check=True)
+
+            stopped_boxes = []
+
+            class BadSQLBox:
+                def __init__(self, image="mysql:8.4"):
+                    self.db = "aoci_realrepo"
+                    self._secret = "super-secret-value-xyz"
+
+                def start(self):
+                    return self
+
+                def apply_sql_file(self, p):
+                    raise RuntimeError(f"apply bad.sql failed near {self._secret}")
+
+                def secret_values(self):
+                    return [self._secret]
+
+                def stop(self):
+                    stopped_boxes.append(True)
+
+            def fake_run(binary, work, *args, check=False):
+                if args[:1] == ("scan",):
+                    return SimpleNamespace(returncode=0, stdout='{"fingerprint_count": 1}')
+                return SimpleNamespace(returncode=0, stdout="{}")
+
+            fake_upgrade = SimpleNamespace(run=fake_run)
+            ev_dir = Path(tmp, "ev")
+            with (
+                patch.dict(sys.modules, mcp_upgrade=fake_upgrade),
+                patch.object(DB, "sweep_stale_resources"),
+                patch.object(DB, "MySQLRealRepoBox", BadSQLBox),
+                redirect_stdout(io.StringIO()),
+            ):
+                rep, rep_path, failures = realrepo.run_single(
+                    str(src), sys.executable, "badsql", wave=0, ignored_tree=0, no_overview=True,
+                    database="mysql", database_order="evidence-first", database_sql=["sql/*.sql"],
+                    docker_check=lambda: True, work_root=str(Path(tmp, "w")), evidence_dir=str(ev_dir),
+                    allow_unpinned=True,
+                )
+
+            self.assertEqual(stopped_boxes, [True])
+            self.assertEqual(rep["status"], "fail")
+            self.assertTrue(os.path.isfile(rep_path))
+            raw_saved = Path(rep_path).read_text(encoding="utf-8")
+            self.assertNotIn("super-secret-value-xyz", raw_saved)
+            self.assertIn("[REDACTED]", raw_saved)
+            self.assertEqual(len(failures), 1)
+            self.assertIn("database preparation failed", failures[0])
+            self.assertNotIn("super-secret-value-xyz", failures[0])
+
+    def test_run_single_fails_on_entry_sequence_sha256_mismatch(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, "demo")
+            src.mkdir()
+            subprocess.run(["git", "-C", str(src), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(src), "config", "user.email", "t@example.invalid"], check=True)
+            subprocess.run(["git", "-C", str(src), "config", "user.name", "t"], check=True)
+            Path(src, "a.go").write_text("package main\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(src), "add", "a.go"], check=True)
+            subprocess.run(["git", "-C", str(src), "commit", "-q", "-m", "init"], check=True)
+
+            body_full = "<<<AOCI_OVERVIEW_BODY_BEGIN/v1 scope=all>>>\n===/<repository>/===\na.go[CG5T]: F:Alpha | R:- | A:- | S:-\n<<<AOCI_OVERVIEW_BODY_END/v1 scope=all>>>\n"
+            sha_full = hashlib.sha256(body_full.encode("utf-8")).hexdigest()
+
+            class BadSeqSHASession:
+                def __init__(self, binary, work):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def call(self, tool, args=None):
+                    args = args or {}
+                    if tool == "aoci_maintain":
+                        return json.dumps({"status": "applied", "aligned": True})
+                    if tool == "aoci_overview":
+                        if args.get("probe"):
+                            return json.dumps({"cognition_probe": {"version": "cognition-probe/v1", "digest": "p1", "ordinals": [1]}})
+                        if args.get("probe_answers"):
+                            return json.dumps({"probe_result": {"result": "pass"}})
+                        if args.get("model_cognition_attestation"):
+                            return "model_attestation: pass\ncognition_level: 4\ncognition_level_state: cognition_governed\n"
+                        return (
+                            "delivery_mode: full\ncompleted: true\nindex_sha256: " + "a" * 64 + "\n"
+                            f"entry_count: 1\nestimated_tokens: 20\n"
+                            f"body_sha256: {sha_full}\nbody_utf8_bytes: {len(body_full.encode('utf-8'))}\n"
+                            "challenge_index_sha256: " + "a" * 64 + "\nchallenge_entry_sequence_sha256: " + "0" * 64 + "\n"
+                            "challenge_entry_count: 1\nchallenge_digest: " + "c" * 64 + "\nchallenge_ordinals: 1\n"
+                            + body_full
+                        )
+                    return json.dumps({"status": "applied"})
+
+            def fake_run(binary, work, *args, check=False):
+                if args[:2] == ("config", "get"):
+                    return SimpleNamespace(returncode=0, stdout="24576\n")
+                if args[:1] == ("scan",):
+                    Path(work, "aoci.code.txt").write_text("#AOCI-CODE-VOLUME: 1\n", encoding="utf-8")
+                    return SimpleNamespace(returncode=0, stdout='{"fingerprint_count": 1}')
+                if args[:1] == ("verify",):
+                    return SimpleNamespace(returncode=0, stdout='{"governance": {"code_drift": {}, "findings": []}}')
+                return SimpleNamespace(returncode=0, stdout="{}")
+
+            fake_upgrade = SimpleNamespace(
+                Session=BadSeqSHASession,
+                run=fake_run,
+                verify_facts=lambda b, w: {"aligned": True, "code_object_count": 1},
+            )
+            with patch.dict(sys.modules, mcp_upgrade=fake_upgrade), redirect_stdout(io.StringIO()):
+                rep, _, failures = realrepo.run_single(
+                    str(src), sys.executable, "badsha", wave=0, ignored_tree=0,
+                    work_root=str(Path(tmp, "w")), evidence_dir=str(Path(tmp, "ev")), allow_unpinned=True,
+                )
+            self.assertFalse(rep["overview"]["full"]["entry_sequence_sha256_match"])
+            self.assertTrue(any("entry_sequence_sha256 mismatch" in f for f in failures), failures)
 
 
 if __name__ == "__main__":
