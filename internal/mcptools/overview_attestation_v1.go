@@ -125,12 +125,18 @@ type overviewAttestationResult struct {
 func legacyOverviewSequence(document *index.Document, content string) ([]overviewChallengeTarget, error) {
 	targets := make([]overviewChallengeTarget, 0)
 	if document != nil {
+		var lineIndex overviewLineIndex
+		lineIndexReady := false
 		for _, section := range document.Sections {
 			if section.AbsPath == "" {
 				continue
 			}
 			for _, entry := range section.Entries {
-				offset, err := overviewObjectLineOffset(content, entry.LineNo, entry.FullLine)
+				if !lineIndexReady {
+					lineIndex = newOverviewLineIndex(content)
+					lineIndexReady = true
+				}
+				offset, err := lineIndex.lineOffset(entry.LineNo, entry.FullLine)
 				if err != nil {
 					return nil, err
 				}
@@ -146,23 +152,43 @@ func legacyOverviewSequence(document *index.Document, content string) ([]overvie
 	return targets, nil
 }
 
-func overviewObjectLineOffset(content string, lineNumber int, expectedLine string) (int, error) {
+// overviewLineIndex precomputes 1-based line start byte offsets in a single
+// linear pass so resolving every Entry's byte offset in a volume is O(N + E)
+// instead of O(E^2) while matching the exact byte and error semantics of a
+// per-line scan from offset 0.
+type overviewLineIndex struct {
+	content string
+	starts  []int
+}
+
+func newOverviewLineIndex(content string) overviewLineIndex {
+	starts := make([]int, 1, strings.Count(content, "\n")+1)
+	starts[0] = 0
+	offset := 0
+	for {
+		newline := strings.IndexByte(content[offset:], '\n')
+		if newline < 0 {
+			break
+		}
+		offset += newline + 1
+		starts = append(starts, offset)
+	}
+	return overviewLineIndex{content: content, starts: starts}
+}
+
+func (idx overviewLineIndex) lineOffset(lineNumber int, expectedLine string) (int, error) {
 	if lineNumber < 1 {
 		return 0, fmt.Errorf("overview_cognition_sequence_line_invalid")
 	}
-	offset := 0
-	for line := 1; line < lineNumber; line++ {
-		newline := strings.IndexByte(content[offset:], '\n')
-		if newline < 0 {
-			return 0, fmt.Errorf("overview_cognition_sequence_line_missing")
-		}
-		offset += newline + 1
+	if lineNumber > len(idx.starts) {
+		return 0, fmt.Errorf("overview_cognition_sequence_line_missing")
 	}
-	end := len(content)
-	if newline := strings.IndexByte(content[offset:], '\n'); newline >= 0 {
-		end = offset + newline
+	offset := idx.starts[lineNumber-1]
+	end := len(idx.content)
+	if lineNumber < len(idx.starts) {
+		end = idx.starts[lineNumber] - 1
 	}
-	actual := strings.TrimSuffix(content[offset:end], "\r")
+	actual := strings.TrimSuffix(idx.content[offset:end], "\r")
 	if actual != expectedLine {
 		return 0, fmt.Errorf("overview_cognition_sequence_line_mismatch")
 	}

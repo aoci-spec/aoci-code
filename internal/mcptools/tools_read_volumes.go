@@ -443,12 +443,17 @@ func buildVolumeOverviewBody(view cognition.ScopeView) (string, []overviewChalle
 			asset.Descriptor.ID, asset.Descriptor.Kind, asset.Descriptor.Path, asset.SHA256, asset.ObjectCount)
 		assetStart := builder.Len()
 		builder.Write(asset.Raw)
-		raw := string(asset.Raw)
+		var lineIndex overviewLineIndex
+		lineIndexReady := false
 		for _, object := range asset.Objects {
 			if object.Entry == nil {
 				continue
 			}
-			offset, err := overviewObjectLineOffset(raw, object.SourceLineNumber, object.Entry.FullLine)
+			if !lineIndexReady {
+				lineIndex = newOverviewLineIndex(string(asset.Raw))
+				lineIndexReady = true
+			}
+			offset, err := lineIndex.lineOffset(object.SourceLineNumber, object.Entry.FullLine)
 			if err != nil {
 				return "", nil, err
 			}

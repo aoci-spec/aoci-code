@@ -200,6 +200,7 @@ FUZZ_TARGETS := \
 	./internal/mcptools:FuzzDecodeOverviewCursor \
 	./internal/mcptools:FuzzOverviewCursorChain \
 	./internal/mcptools:FuzzOverviewAttestationInput \
+	./internal/mcptools:FuzzOverviewLineIndexMatchesReference \
 	./internal/jsonstrict:FuzzRejectDuplicateKeys \
 	./internal/jsonstrict:FuzzRejectDuplicateKeysFold \
 	./internal/bootstrapapply:FuzzStrictDecode \
