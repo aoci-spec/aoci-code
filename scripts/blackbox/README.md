@@ -463,6 +463,63 @@ python3 scripts/blackbox/realrepo.py RuoYi build/aoci --label=rc10 --fetch --evi
 python3 scripts/blackbox/realrepo.py /path/to/any/clone build/aoci --label=rc10 --allow-unpinned
 ```
 
+## Scale performance track
+
+`perf_scale.py` is the synthetic scale and multi-subrepo container performance
+harness (report schema `perf-scale/v1`, registered as `perf-scale` in
+`ladder.json` at `release` cadence). It builds deterministic non-Git container
+directories holding `N` child Git repositories (`--repos=1,10,50` by default)
+with `F` total Go source files (`--files=6000` by default; `--files=24000` for
+manual deep stress runs). Directory structure, file bytes, commit metadata, and
+file mtimes (pinned to `2025-01-01T00:00:00Z`, outside the 2-second fingerprint
+cache racy window) are fully deterministic from `(files, repos)` with no
+randomness or wall-clock dependence. Fixtures and reports default to a
+disk-backed directory (`--work`, default `~/.cache/aoci-perf-scale` or
+`$AOCI_PERF_SCALE_WORK`) rather than `/tmp`, because `/tmp` is often RAM-backed
+(`tmpfs`).
+
+**Checkpoint methodology:** rather than authoring every file continuously from
+0, `perf_scale.py` reaches each Entry checkpoint `E` (`--checkpoints`, default
+`1000,5000,10000,20000,all`, filtered to `E <= F`) by writing `E` canonical
+template Entries into `aoci.code.txt` and rebuilding `.aoci/baseline.json` via
+real `aoci scan --json`. Every report records `"methodology":
+"checkpoint_fast_forward"` and this disclosure. At each checkpoint it measures
+`aoci_overview` (`check_only=true`), `aoci verify --json`, `aoci status`,
+no-argument `aoci_maintain` (aligned idle at `all`), and two consecutive real
+`aoci_maintain` -> `aoci_update_entry` rounds (authoring missing candidates
+below `all`, and two deterministic 50-file stale waves at `all`), recording
+two repetitions per read probe, batch sizes, 1-minute load average, and on-disk
+asset sizes (`aoci.code.txt`, `.aoci/baseline.json`, `.aoci/fingerprints.json`).
+
+Passing `--count-git` executes a separate PATH-prepended `git` wrapper pass
+*after* the clean timing pass so wrapper spawn overhead (~25 ms per spawn) never
+pollutes measured wall-clock latencies. `--compare=<prev.json>` prints per-cell
+percentage deltas for timings and asset byte sizes as **advisory hints only**
+(never failing on machine load jitter), while **strictly** comparing
+deterministic counts (`git` subprocess counts per call and, when emitted by the
+binary, per-batch full-volume parse counts) and exiting non-zero on any
+increase unless `--accept-regression="<reason>"` records an explicit reason.
+
+**Known `v0.2.0-rc9` baseline (Linux `tmpfs` investigation for issue #224):**
+at `E = 24,000` Entries across `N = 50` child Git repositories,
+`aoci_update_entry` takes ~10–12 s (at `n = 47` missing entries; ~5.8 s for
+`n = 16` stale entries under the 24 KiB transport budget),
+`aoci_overview check_only` takes ~4–6 s, and each `aoci_update_entry` spawns
+600–800 sequential `git` subprocesses (`602` non-final, `803` final aligned).
+
+```bash
+# Release-cadence 6,000-file run (ladder contract: perf-scale)
+python3 scripts/blackbox/perf_scale.py --binary=build/aoci-<label> --label=<label> --files=6000 --repos=1,10,50 --count-git
+
+# Compare against a previous release report
+python3 scripts/blackbox/perf_scale.py --binary=build/aoci-<label> --label=<label> --count-git \
+  --compare=~/.cache/aoci-perf-scale/perf-scale-<prev>-f6000.json
+
+# Manual 24,000-file deep stress test
+python3 scripts/blackbox/perf_scale.py --binary=build/aoci-<label> --label=<label> \
+  --files=24000 --repos=50 --checkpoints=1000,5000,10000,20000,all --count-git
+```
+
 ## Real-host testing
 
 `hosttest.py` automates the setup and result collection around a real coding

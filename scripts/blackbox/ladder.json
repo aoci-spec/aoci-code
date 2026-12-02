@@ -194,6 +194,19 @@
    }
   },
   {
+   "id": "perf-scale",
+   "cadence": "release",
+   "command": "python3 scripts/blackbox/perf_scale.py --binary=build/aoci-<label> --label=<label> --files=6000 --repos=1,10,50 --count-git",
+   "proves": "Checkpoint scale latency (overview check_only, verify, status, idle maintain, and two real maintain -> update_entry rounds) and deterministic git subprocess counts across 1, 10, and 50 child Git repositories inside a non-Git container at 6,000 files; --compare prints advisory timing percentage deltas and fails strictly on deterministic counter regressions",
+   "preconditions": [
+    "a built binary (--binary, AOCI_BIN, or build/aoci)",
+    "python3 and git",
+    "writable disk work directory (~/.cache/aoci-perf-scale by default; avoid RAM-backed /tmp)"
+   ],
+   "runs_in": [],
+   "last_verified": null
+  },
+  {
    "id": "opengauss-replay",
    "cadence": "manual",
    "command": "go test -tags=integration -run '^TestOpenGaussRealCatalogCollectionAndDrift$' ./internal/dbevidence",
