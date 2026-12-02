@@ -8,6 +8,9 @@ response is measured in bytes and checked against the transport budget. The
 template Entries carry no semantics, so this track proves transport, batching,
 alignment and timing on real trees, never cognition quality.
 
+The scan report keeps its historical `seconds` total from init through scan.
+`command_seconds` times init, config (when --parallel is set), and scan individually.
+
 It is a run-by-name contract (scripts/blackbox/ladder.json), not a CI gate: it
 needs local clones of the repositories (RuoYi and excalidraw are the two the
 release record compares) and takes a few minutes per repository.
@@ -128,13 +131,20 @@ if IGNORED_TREE > 0:
         if not planted_tree_ignored():
             sys.exit(f"the planted node_modules tree is still not ignored in {work}; a negation rule overrides node_modules/")
 t0 = time.time()
-p = U.run(BIN, work, "init", "--locale", "en-US", check=True)
+init_start = time.perf_counter()
+U.run(BIN, work, "init", "--locale", "en-US", check=True)
+command_seconds = {"init": round(time.perf_counter() - init_start, 3)}
 if PARALLEL is not None:
+    config_start = time.perf_counter()
     U.run(BIN, work, "config", "set", "code_cognition_parallel_batches", str(PARALLEL), check=True)
+    command_seconds["config"] = round(time.perf_counter() - config_start, 3)
+scan_start = time.perf_counter()
 p = U.run(BIN, work, "scan", "--json", check=True)
+command_seconds["scan"] = round(time.perf_counter() - scan_start, 3)
 scan = json.loads(p.stdout)
 report["scan"] = {"fingerprints": scan.get("fingerprint_count"), "skipped_sources": scan.get("skipped_sources"),
-                  "authoring_estimate": scan.get("authoring_estimate"), "seconds": round(time.time() - t0, 1)}
+                  "authoring_estimate": scan.get("authoring_estimate"), "seconds": round(time.time() - t0, 1),
+                  "command_seconds": command_seconds}
 p = U.run(BIN, work, "scope", "status", "--json", check=False)
 try:
     st = json.loads(p.stdout); ev = st.get("evaluation") or {}; summ = ev.get("safe_inventory") or {}

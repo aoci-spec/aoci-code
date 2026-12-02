@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-02T06:46:00Z",
+  "updated_at": "2026-12-02T07:13:33Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -23,9 +23,9 @@
     },
     ".github/workflows/ci.yml": {
       "role": "index",
-      "sha256": "6b5eea487252a7a3a1d6a9696d0c67473c9c8eb4ab0241a40cdd47e094a159b7",
-      "size": 11190,
-      "normalized_sha256": "6b5eea487252a7a3a1d6a9696d0c67473c9c8eb4ab0241a40cdd47e094a159b7"
+      "sha256": "5c696a14a692c507461f5b0f5dfcff2dc993bf0fa53e63cbab5f8d8a2fd161d4",
+      "size": 11483,
+      "normalized_sha256": "5c696a14a692c507461f5b0f5dfcff2dc993bf0fa53e63cbab5f8d8a2fd161d4"
     },
     ".github/workflows/full-confidence.yml": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "91c2ae22de147180701058b1adbf7d0e762d6dc83f3386b8f12e8290fca1e4f7",
-      "size": 245263,
-      "normalized_sha256": "91c2ae22de147180701058b1adbf7d0e762d6dc83f3386b8f12e8290fca1e4f7"
+      "sha256": "a070f0d2aea3a8fe0a1ed88082cff9fcb4b316c867b89a16695113e3ebf9b921",
+      "size": 245253,
+      "normalized_sha256": "a070f0d2aea3a8fe0a1ed88082cff9fcb4b316c867b89a16695113e3ebf9b921"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -7806,9 +7806,9 @@
     },
     "scripts/blackbox/ladder.json": {
       "role": "index",
-      "sha256": "b54876d322b220e8c138a902af525eba98c943ff98f84cdb766ba92356a85b81",
-      "size": 15700,
-      "normalized_sha256": "b54876d322b220e8c138a902af525eba98c943ff98f84cdb766ba92356a85b81"
+      "sha256": "c09101510b68507df91276845c09da00606febdfd3fc0ba413847eb1494ddbfb",
+      "size": 15750,
+      "normalized_sha256": "c09101510b68507df91276845c09da00606febdfd3fc0ba413847eb1494ddbfb"
     },
     "scripts/blackbox/ladder.py": {
       "role": "index",
@@ -7876,9 +7876,9 @@
     },
     "scripts/blackbox/realrepo.py": {
       "role": "index",
-      "sha256": "71f54d8de3a4701f41f47622bb717425aa67859036bbca957228f381581220f1",
-      "size": 25700,
-      "normalized_sha256": "71f54d8de3a4701f41f47622bb717425aa67859036bbca957228f381581220f1"
+      "sha256": "d2c0fb41df0d6a7567582dd584c727eedd5cf2bdcf4cfd3bf2fde383897fecb6",
+      "size": 26236,
+      "normalized_sha256": "d2c0fb41df0d6a7567582dd584c727eedd5cf2bdcf4cfd3bf2fde383897fecb6"
     },
     "scripts/blackbox/stdio_capture.py": {
       "role": "index",
@@ -7909,6 +7909,12 @@
       "sha256": "b693be367a469dbc045dd5b55917b520ef82a221168388dded073fc09bd2eb27",
       "size": 4128,
       "normalized_sha256": "b693be367a469dbc045dd5b55917b520ef82a221168388dded073fc09bd2eb27"
+    },
+    "scripts/blackbox/test_realrepo_timings.py": {
+      "role": "observe",
+      "sha256": "53fbdf3e68c25e99d9251d570d0e911a8772c8837ae6f8f1192ccf68fbcf85b6",
+      "size": 2493,
+      "normalized_sha256": "53fbdf3e68c25e99d9251d570d0e911a8772c8837ae6f8f1192ccf68fbcf85b6"
     },
     "scripts/blackbox/test_stdio_capture.py": {
       "role": "observe",
