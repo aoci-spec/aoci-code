@@ -146,6 +146,9 @@ VERSION() selects two queries of the inventory; everything else is shared by
 every supported release. The CHECK constraint query runs only from 8.0.16,
 where information_schema.CHECK_CONSTRAINTS exists; an older server parses a
 CHECK clause and stores nothing, so its empty check list is the exact fact.
+If a selected table has a NOT ENFORCED CHECK, collection fails with
+unsupported_catalog_feature (catalog_query_checks_mysql_check_not_enforced)
+before producing Evidence. CHECKs on excluded tables do not block collection.
 The index query reads STATISTICS.EXPRESSION from 8.0.13 and
 STATISTICS.IS_VISIBLE from 8.0.0; an older server runs a projection of the
 same shape that records NULL and YES, which is all it can have. Canonical

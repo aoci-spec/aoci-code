@@ -279,6 +279,11 @@ forks are not supported.
 excluded as object namespaces. MySQL v1 intentionally treats one configured
 database as the source namespace.
 
+On MySQL 8.0.16 and later, a `NOT ENFORCED` check on a selected table stops
+collection with `unsupported_catalog_feature` (`catalog_query_checks_mysql_check_not_enforced`).
+Table Evidence v1 records the check expression and has no field for enforcement.
+Excluding that table allows collection of the remaining tables.
+
 A selected table with named subpartitions stops collection with
 `unsupported_catalog_feature` (`catalog_query_partitions_mysql_subpartition`)
 and reports the table name before producing any Evidence.

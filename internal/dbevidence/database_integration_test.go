@@ -219,6 +219,26 @@ func TestMySQLRealCatalogCollectionAndDrift(t *testing.T) {
 	if unchanged.Summary.Unchanged != len(first.Tables) || unchanged.Summary.New+unchanged.Summary.Changed+unchanged.Summary.Removed != 0 {
 		t.Fatalf("unexpected MySQL unchanged report: %+v", unchanged.Summary)
 	}
+	if serverVersion.atLeast(mysqlCheckConstraintVersion) {
+		t.Run("unenforced_check", func(t *testing.T) {
+			execIntegrationSQL(t, admin, []string{`ALTER TABLE accounts ALTER CHECK accounts_status_check NOT ENFORCED`})
+			defer execIntegrationSQL(t, admin, []string{`ALTER TABLE accounts ALTER CHECK accounts_status_check ENFORCED`})
+
+			_, snapshot, evidence, err := collector.Snapshot(context.Background(), source)
+			var sourceErr *SourceError
+			if !errors.As(err, &sourceErr) || sourceErr.Code != "unsupported_catalog_feature" ||
+				sourceErr.Op != "catalog_query_checks_mysql_check_not_enforced" || sourceErr.Object != "accounts" ||
+				len(snapshot.Tables) != 0 || len(evidence) != 0 {
+				t.Fatalf("expected unenforced CHECK on accounts to stop collection, got %v", err)
+			}
+			filtered := source
+			filtered.ExcludeTables = []string{"accounts"}
+			_, selected, _, err := collector.Snapshot(context.Background(), filtered)
+			if err != nil || len(selected.Tables) != len(first.Tables)-1 {
+				t.Fatalf("excluding accounts collected %d tables, want %d, error %v", len(selected.Tables), len(first.Tables)-1, err)
+			}
+		})
+	}
 	assertMySQLVisibilityBoundary(t, adminDSN, credentialSentinel, collector, source)
 	assertRealSourceFaults(t, EngineMySQL, adminDSN, credentialSentinel, collector, source)
 	assertMySQLCollectorInterruption(t, admin, adminDSN, credentialSentinel, collector, source)
