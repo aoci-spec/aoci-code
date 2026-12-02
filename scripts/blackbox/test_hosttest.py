@@ -36,6 +36,12 @@ def _git(repo, *args):
     return proc.stdout
 
 
+def _touch_fresh_report(report_path, prepared_at_epoch):
+    """Ensure report mtime is strictly newer than prepared_at_epoch across clock/FS ticks."""
+    fresh_t = max(time.time(), float(prepared_at_epoch)) + 1.0
+    os.utime(report_path, (fresh_t, fresh_t))
+
+
 def _init_sample_repo(repo_dir, commit_host_configs=False):
     repo_dir.mkdir(parents=True, exist_ok=True)
     _git(repo_dir, "init")
@@ -72,15 +78,17 @@ def _init_sample_repo(repo_dir, commit_host_configs=False):
         (repo_dir / ".pi").mkdir()
         (repo_dir / ".pi" / "mcp.json").write_text(json.dumps(mcp_payload, indent=2) + "\n", encoding="utf-8")
         (repo_dir / ".codex").mkdir()
+        repo_toml = json.dumps(str(repo_dir.resolve()))
+        codex_hook_cmd_toml = json.dumps(f"/old/bin/aoci --repo {repo_dir.resolve()} hook codex-compact")
         (repo_dir / ".codex" / "config.toml").write_text(
             "# aoci:codex-compact-prompt:v1\n"
             'compact_prompt = """\nCompaction rule.\n"""\n\n'
-            f'[mcp_servers.aoci]\ncommand = "/old/bin/aoci"\nargs = ["--repo", "{repo_dir.resolve()}", "mcp"]\n\n'
+            f'[mcp_servers.aoci]\ncommand = "/old/bin/aoci"\nargs = ["--repo", {repo_toml}, "mcp"]\n\n'
             "# aoci:codex-compact-hook:v1\n"
             '[[hooks.SessionStart]]\nmatcher = "^compact$"\n\n'
             "[[hooks.SessionStart.hooks]]\n"
             'type = "command"\n'
-            f'command = "/old/bin/aoci --repo {repo_dir.resolve()} hook codex-compact"\n',
+            f"command = {codex_hook_cmd_toml}\n",
             encoding="utf-8",
         )
         (repo_dir / ".claude").mkdir()
@@ -491,13 +499,16 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
             self.assertIn("--hooks", init_cmds[0])
             self.assertNotIn("--locale", init_cmds[0])
 
-            # Parse JSON (Windows-safe: never raw string search on JSON).
+            # Parse JSON (Windows-safe: normcase + realpath, never raw string search on JSON).
             mcp_after = json.loads((d2_repo / ".mcp.json").read_text(encoding="utf-8"))
             self.assertIn("aoci-board", mcp_after["mcpServers"])
-            self.assertEqual(os.path.realpath(mcp_after["mcpServers"]["aoci"]["command"]), kit_bin)
             self.assertEqual(
-                os.path.realpath(mcp_after["mcpServers"]["aoci"]["args"][1]),
-                os.path.realpath(str(d2_repo)),
+                os.path.normcase(os.path.realpath(mcp_after["mcpServers"]["aoci"]["command"])),
+                os.path.normcase(kit_bin),
+            )
+            self.assertEqual(
+                os.path.normcase(os.path.realpath(mcp_after["mcpServers"]["aoci"]["args"][1])),
+                os.path.normcase(os.path.realpath(str(d2_repo))),
             )
             # Unrelated user hook preserved alongside rebound AOCI hook!
             settings_after = json.loads((d2_repo / ".claude" / "settings.json").read_text(encoding="utf-8"))
@@ -553,10 +564,14 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
             d2_repo = pathlib.Path(d2["repo_dir"])
             kit_bin = d2["kit_binary"]
 
-            # (a) JSON \u002f escape in .cursor/mcp.json
+            # (a) JSON \uXXXX escape in .cursor/mcp.json (works on both POSIX '/' and Windows '\').
             cursor_dir = d2_repo / ".cursor"
             cursor_dir.mkdir()
-            escaped_src = str(source.resolve()).replace("/", "\\u002f")
+            escaped_src = (
+                json.dumps(str(source.resolve()))[1:-1]
+                .replace("/", "\\u002f")
+                .replace("\\\\", "\\u005c")
+            )
             (cursor_dir / "mcp.json").write_text(
                 '{"mcpServers":{"x":{"args":["' + escaped_src + '"]}}}\n',
                 encoding="utf-8",
@@ -566,10 +581,10 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
             self.assertIn(".cursor/mcp.json", str(ctx.exception))
             (cursor_dir / "mcp.json").unlink()
 
-            # (b) file:// percent-encoded URL in .claude/settings.local.json
+            # (b) file:// percent-encoded URL in .claude/settings.local.json (Path.as_uri() for Windows).
             claude_dir = d2_repo / ".claude"
             claude_dir.mkdir(exist_ok=True)
-            encoded_uri = "file://" + str(source.resolve()).replace("-", "%2D")
+            encoded_uri = source.resolve().as_uri().replace("-", "%2D")
             (claude_dir / "settings.local.json").write_text(
                 json.dumps({"note": encoded_uri}),
                 encoding="utf-8",
@@ -711,20 +726,23 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # A DIFFERENT label with --replace CANNOT delete run-a's owned 'active' dir!
-            with self.assertRaises(ValueError) as ctx:
+            # Unowned directory (not listed in any manifest) CANNOT be deleted even with --replace!
+            unowned_dir = work / "unowned-slot"
+            unowned_dir.mkdir()
+            (unowned_dir / "keep.txt").write_text("precious\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_unowned:
                 hosttest.prepare_hosttest(
                     source=str(source),
-                    label="run-b",
-                    dir_name="active",
+                    label="run-a",
+                    dir_name="unowned-slot",
                     replace=True,
                     binary=str(fake_bin),
                     readme=str(fake_readme),
                     scenario="first-build",
                     work=str(work),
                 )
-            self.assertIn("ownership manifest", str(ctx.exception))
-            self.assertTrue(ro_file.exists())
+            self.assertIn("ownership manifest", str(ctx_unowned.exception))
+            self.assertTrue((unowned_dir / "keep.txt").is_file())
 
             # Without --replace, existing report/repo/kit/task refuses.
             with self.assertRaises(FileExistsError):
@@ -755,6 +773,23 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
             self.assertIsNotNone(info2["archived_report"])
             self.assertTrue(pathlib.Path(info2["archived_report"]).is_file())
             self.assertIn("old-run-model", pathlib.Path(info2["archived_report"]).read_text(encoding="utf-8"))
+
+            # A brand-new label CAN reuse an owned fixed slot (--dir-name=active) with --replace,
+            # invalidating the prior label's repo_dir entry in its manifest (S2).
+            info_b = hosttest.prepare_hosttest(
+                source=str(source),
+                label="run-b",
+                dir_name="active",
+                replace=True,
+                binary=str(fake_bin),
+                readme=str(fake_readme),
+                scenario="first-build",
+                work=str(work),
+            )
+            self.assertTrue(pathlib.Path(info_b["repo_dir"]).is_dir())
+            old_owner_a = json.loads(pathlib.Path(info2["owner_manifest_path"]).read_text(encoding="utf-8"))
+            self.assertIsNone(old_owner_a["repo_dir"])
+            self.assertEqual(old_owner_a["repo_dir_reassigned_to"], "run-b")
 
     def test_day2_and_collect_copy_only_git_visible_files_and_warn_without_opening(self):
         # Locks review2 item G & surviving mutation 5 (git-ignored condition dropped).
@@ -815,6 +850,7 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
             (d2_repo / ".envrc").write_text("IGNORED_AT_COLLECT\n", encoding="utf-8")
             report = pathlib.Path(d2["report_path"])
             report.write_text("# Report\n", encoding="utf-8")
+            _touch_fresh_report(report, d2["ledger_baseline"]["prepared_at_epoch"])
             seen_in_tmp = {}
 
             def check_runner(cmd, cwd=None, timeout=120):
@@ -878,6 +914,19 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
             ext_agents_content = "# External\n<!-- aoci:begin -->\nKEEP ME\n<!-- aoci:end -->\n"
             ext_agents.write_text(ext_agents_content, encoding="utf-8")
 
+            # Direct unit check of clean_aoci_assets on real symlinks (works even if Git has core.symlinks=false).
+            direct = root / "direct-symlink-repo"
+            direct.mkdir()
+            try:
+                os.symlink(str(ext_agents), str(direct / "AGENTS.md"))
+                os.symlink(str(ext), str(direct / ".claude"), target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks are not permitted in this environment")
+            hosttest.clean_aoci_assets(str(direct))
+            self.assertEqual(ext_agents.read_text(encoding="utf-8"), ext_agents_content)
+            self.assertFalse((direct / "AGENTS.md").exists())
+            self.assertFalse((direct / ".claude").exists())
+
             source = root / "src-repo"
             source.mkdir()
             _git(source, "init")
@@ -885,13 +934,16 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
             _git(source, "config", "user.email", "tester@example.invalid")
             _git(source, "config", "commit.gpgsign", "false")
             (source / "main.py").write_text("print(1)\n", encoding="utf-8")
-            try:
-                os.symlink(str(ext_agents), str(source / "AGENTS.md"))
-                os.symlink(str(ext), str(source / ".claude"), target_is_directory=True)
-            except (OSError, NotImplementedError):
-                self.skipTest("symlinks are not permitted in this environment")
+            os.symlink(str(ext_agents), str(source / "AGENTS.md"))
+            os.symlink(str(ext), str(source / ".claude"), target_is_directory=True)
             _git(source, "add", "-A")
             _git(source, "commit", "-m", "commit symlinks")
+
+            # Probe whether git clone actually materializes symlinks (core.symlinks=false on Windows
+            # checks them out as plain text files).
+            probe = root / "clone-probe"
+            subprocess.run(["git", "clone", "--no-hardlinks", str(source), str(probe)], check=True, capture_output=True)
+            git_materialized_symlinks = (probe / "AGENTS.md").is_symlink() and (probe / ".claude").is_symlink()
 
             fake_bin = root / "aoci"
             fake_bin.write_text("bin", encoding="utf-8")
@@ -903,8 +955,9 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
                 readme=str(fake_readme), scenario="first-build", work=str(root / "work"),
             )
             self.assertEqual(ext_agents.read_text(encoding="utf-8"), ext_agents_content)
-            self.assertFalse((pathlib.Path(fb["repo_dir"]) / "AGENTS.md").exists())
-            self.assertFalse((pathlib.Path(fb["repo_dir"]) / ".claude").exists())
+            if git_materialized_symlinks:
+                self.assertFalse((pathlib.Path(fb["repo_dir"]) / "AGENTS.md").exists())
+                self.assertFalse((pathlib.Path(fb["repo_dir"]) / ".claude").exists())
 
     def test_agy_server_names_are_collision_free(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1019,6 +1072,7 @@ class HosttestCollectTests(unittest.TestCase):
             runner = self._fake_runner(self._sample_verify(True), self._sample_check(True))
             report = root / "custom-report.md"
             report.write_text("# Fresh report\n", encoding="utf-8")
+            _touch_fresh_report(report, d2["ledger_baseline"]["prepared_at_epoch"])
 
             # 1) Missing baseline (custom report name, no --kit, no --no-baseline) MUST fail closed!
             with self.assertRaises(FileNotFoundError):
@@ -1275,6 +1329,429 @@ class HosttestCollectTests(unittest.TestCase):
             deep.write_text('```json\n{"version":"hosttest-result/v1"}\n```\n', encoding="utf-8")
             with mock.patch("hosttest.json.loads", side_effect=RecursionError("maximum recursion depth exceeded")):
                 self.assertEqual(hosttest.parse_report_result(str(deep))[1]["status"], "invalid_json")
+
+
+class HosttestFinalRoundRegressionsTests(unittest.TestCase):
+    def test_claude_hook_command_tokenization_posix_and_windows(self):
+        # M1a: pure-function tests covering POSIX and Windows hook command forms.
+        positive_cases = (
+            "/home/u/src-repo/.aoci/hooks/claude-pretool.sh",
+            "'/home/u/my repo/.aoci/hooks/claude-pretool.sh'",
+            '"/home/u/my repo/.aoci/hooks/claude-pretool.sh"',
+            "/home/u/my repo/.aoci/hooks/claude-pretool.sh",
+            ".aoci/hooks/claude-pretool.sh",
+            ".aoci\\hooks\\claude-pretool.sh",
+            r"C:\Users\runneradmin\AppData\Local\Temp\src-repo\.aoci\hooks\claude-pretool.sh",
+            r'"C:\Users\My User\src-repo\.aoci\hooks\claude-pretool.sh"',
+            r"C:\Users\My User\src-repo\.aoci\hooks\claude-pretool.sh",
+            r"\\server\share\repo\.aoci\hooks\claude-pretool.sh",
+            r"C:\kit\aoci.exe --repo C:\copy hook pretool",
+            r'"C:\Program Files\aoci\aoci.exe" --repo "C:\My Work\copy" hook pretool',
+            "/opt/kit/aoci --repo /tmp/copy hook pretool",
+            "'/opt/my kit/aoci' --repo '/tmp/my copy' hook pretool",
+        )
+        for cmd in positive_cases:
+            with self.subTest(expected=True, cmd=cmd):
+                self.assertTrue(hosttest.is_aoci_claude_hook_command(cmd))
+
+        negative_cases = (
+            "",
+            "   ",
+            None,
+            "/opt/tools/aoci-notes/pre-commit-hook.sh",
+            "/home/u/aoci-hosttest/repo/tools/lint.sh",
+            r"C:\Users\runneradmin\aoci-hosttest\repo\tools\lint.sh",
+            r"C:\Users\runneradmin\repo\.aoci\hooks\custom-hook.sh",
+            r"C:\kit\aoci.exe --repo C:\copy verify",
+            r"C:\kit\my-aoci.exe --repo C:\copy hook pretool",
+        )
+        for cmd in negative_cases:
+            with self.subTest(expected=False, cmd=cmd):
+                self.assertFalse(hosttest.is_aoci_claude_hook_command(cmd))
+
+    def test_git_visible_copy_preserves_backslash_filenames_and_fails_on_unexpected_missing(self):
+        # M2: backslash filenames must not be rewritten or silently dropped, while
+        # worktree-deleted tracked files are skipped and unexpected missing files fail closed.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src"
+            _init_sample_repo(source)
+            (source / "deleted.txt").write_text("will be deleted\n", encoding="utf-8")
+            _git(source, "add", "deleted.txt")
+            _git(source, "commit", "-m", "add deleted.txt")
+            (source / "deleted.txt").unlink()
+
+            has_backslash_file = False
+            if os.name != "nt":
+                sub = source / "sub"
+                sub.mkdir()
+                (sub / "back\\slash.txt").write_text("literal backslash\n", encoding="utf-8")
+                (source / "untracked\\back.txt").write_text("untracked backslash\n", encoding="utf-8")
+                _git(source, "add", "sub/back\\slash.txt")
+                _git(source, "commit", "-m", "add literal backslash filename")
+                has_backslash_file = True
+
+            dst = root / "copy"
+            hosttest.copy_git_visible_repo(str(source), str(dst))
+            self.assertFalse((dst / "deleted.txt").exists())
+            if has_backslash_file:
+                self.assertTrue((dst / "sub" / "back\\slash.txt").is_file())
+                self.assertTrue((dst / "untracked\\back.txt").is_file())
+
+            # Any listed path missing on disk that is NOT in `git ls-files -d` MUST fail closed.
+            dst_fail = root / "copy-fail"
+            with mock.patch.object(
+                hosttest, "_git_visible_relpaths", return_value=["main.py", "phantom/missing.txt"]
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    hosttest.copy_git_visible_repo(str(source), str(dst_fail))
+            self.assertIn("phantom/missing.txt", str(ctx.exception))
+
+    def test_cursor_and_vscode_mcp_stripped_in_day2_and_first_build_runs_negative_scan(self):
+        # S1 & S6(first-build): strip mcpServers.aoci (.cursor/mcp.json) and servers.aoci (.vscode/mcp.json).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src-repo"
+            _init_sample_repo(source, commit_host_configs=True)
+            (source / ".cursor").mkdir()
+            (source / ".cursor" / "mcp.json").write_text(
+                json.dumps({
+                    "mcpServers": {
+                        "aoci": {"command": "/old/aoci", "args": ["--repo", str(source.resolve()), "mcp"]},
+                        "user-cursor": {"command": "/usr/bin/my-mcp", "args": []},
+                    }
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            (source / ".vscode").mkdir()
+            (source / ".vscode" / "mcp.json").write_text(
+                json.dumps({
+                    "servers": {
+                        "aoci": {"command": "/old/aoci", "args": ["--repo", str(source.resolve()), "mcp"]},
+                        "user-vscode": {"command": "/usr/bin/vs-mcp", "args": []},
+                    }
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            _git(source, "add", "-A")
+            _git(source, "commit", "-m", "add cursor and vscode mcp configs")
+
+            fake_bin = root / "aoci"
+            fake_bin.write_text("bin", encoding="utf-8")
+            fake_readme = root / "README.md"
+            fake_readme.write_text("readme", encoding="utf-8")
+            work = root / "work"
+
+            # day2 succeeds: strips aoci from .cursor/mcp.json & .vscode/mcp.json, preserves user servers.
+            d2 = hosttest.prepare_hosttest(
+                source=str(source), label="s1-d2", binary=str(fake_bin), readme=str(fake_readme),
+                scenario="day2", work=str(work), runner=_make_day2_init_runner(),
+            )
+            d2_repo = pathlib.Path(d2["repo_dir"])
+            cursor_after = json.loads((d2_repo / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
+            self.assertNotIn("aoci", cursor_after["mcpServers"])
+            self.assertIn("user-cursor", cursor_after["mcpServers"])
+            vscode_after = json.loads((d2_repo / ".vscode" / "mcp.json").read_text(encoding="utf-8"))
+            self.assertNotIn("aoci", vscode_after["servers"])
+            self.assertIn("user-vscode", vscode_after["servers"])
+
+            # first-build also strips aoci from .cursor/mcp.json & .vscode/mcp.json and passes negative scan.
+            fb = hosttest.prepare_hosttest(
+                source=str(source), label="s1-fb", binary=str(fake_bin), readme=str(fake_readme),
+                scenario="first-build", work=str(work),
+            )
+            fb_repo = pathlib.Path(fb["repo_dir"])
+            self.assertNotIn("aoci", json.loads((fb_repo / ".cursor" / "mcp.json").read_text(encoding="utf-8"))["mcpServers"])
+            self.assertNotIn("aoci", json.loads((fb_repo / ".vscode" / "mcp.json").read_text(encoding="utf-8"))["servers"])
+
+            # If a non-aoci server in tracked .cursor/mcp.json points into source, first-build MUST fail negative scan!
+            (source / ".cursor" / "mcp.json").write_text(
+                json.dumps({
+                    "mcpServers": {
+                        "custom-leak": {"command": "/usr/bin/x", "args": ["--dir", str(source.resolve())]},
+                    }
+                }) + "\n",
+                encoding="utf-8",
+            )
+            _git(source, "add", ".cursor/mcp.json")
+            _git(source, "commit", "-m", "add leaking custom cursor server")
+            with self.assertRaises(RuntimeError) as ctx_fb:
+                hosttest.prepare_hosttest(
+                    source=str(source), label="s1-fb-leak", binary=str(fake_bin), readme=str(fake_readme),
+                    scenario="first-build", work=str(work),
+                )
+            self.assertIn(".cursor/mcp.json", str(ctx_fb.exception))
+            self.assertFalse((work / "s1-fb-leak").exists())
+
+    def test_replace_stale_manifest_refusal_not_listed_guard_and_atomic_rollback(self):
+        # S2 & S10: stale manifest refusal, not-listed guard on own targets, and atomic rollback on failure.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src-repo"
+            _init_sample_repo(source)
+            fake_bin = root / "aoci"
+            fake_bin.write_text("bin", encoding="utf-8")
+            fake_readme = root / "README.md"
+            fake_readme.write_text("readme", encoding="utf-8")
+            work = root / "work"
+
+            # 1) Prepare A in fixed slot 'active', backdate A's manifest timestamp by 30s,
+            #    delete 'active' by hand, then prepare B in 'active'.
+            info_a = hosttest.prepare_hosttest(
+                source=str(source), label="run-a", dir_name="active", binary=str(fake_bin),
+                readme=str(fake_readme), scenario="day2", work=str(work), runner=_make_day2_init_runner(),
+            )
+            owner_a_path = pathlib.Path(info_a["owner_manifest_path"])
+            doc_a = json.loads(owner_a_path.read_text(encoding="utf-8"))
+            doc_a["prepared_at_epoch"] = float(doc_a["prepared_at_epoch"]) - 30.0
+            owner_a_path.write_text(json.dumps(doc_a, indent=2) + "\n", encoding="utf-8")
+
+            hosttest._rmtree_readonly_safe(info_a["repo_dir"])
+
+            info_b = hosttest.prepare_hosttest(
+                source=str(source), label="run-b", dir_name="active", binary=str(fake_bin),
+                readme=str(fake_readme), scenario="day2", work=str(work), runner=_make_day2_init_runner(),
+            )
+            b_marker = pathlib.Path(info_b["repo_dir"]) / "b-marker.txt"
+            b_marker.write_text("belongs-to-b\n", encoding="utf-8")
+
+            # Stale label A trying --replace on 'active' MUST be refused because B's manifest is newer!
+            with self.assertRaises(ValueError) as ctx_stale:
+                hosttest.prepare_hosttest(
+                    source=str(source), label="run-a", dir_name="active", replace=True,
+                    binary=str(fake_bin), readme=str(fake_readme), scenario="day2", work=str(work),
+                    runner=_make_day2_init_runner(),
+                )
+            self.assertIn("newer prepare timestamp", str(ctx_stale.exception))
+            self.assertTrue(b_marker.is_file(), "B's copy must remain intact")
+
+            # 2) Own-label not-listed guard (kills mutation skipping the own-manifest check):
+            #    remove task_path from B's manifest and verify --replace refuses!
+            owner_b_path = pathlib.Path(info_b["owner_manifest_path"])
+            orig_doc_b = json.loads(owner_b_path.read_text(encoding="utf-8"))
+            tampered_b = dict(orig_doc_b, task_path=str(work / "task-other.md"))
+            owner_b_path.write_text(json.dumps(tampered_b, indent=2) + "\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_notlisted:
+                hosttest.prepare_hosttest(
+                    source=str(source), label="run-b", dir_name="active", replace=True,
+                    binary=str(fake_bin), readme=str(fake_readme), scenario="day2", work=str(work),
+                    runner=_make_day2_init_runner(),
+                )
+            self.assertIn("not listed", str(ctx_notlisted.exception))
+            owner_b_path.write_text(json.dumps(orig_doc_b, indent=2) + "\n", encoding="utf-8")
+
+            # 3) S10 atomic rollback: write a report for B, then run B --replace with a failing
+            #    self-check (leak_source=source) AND with fail_init=True. Previous repo, kit, task,
+            #    and report MUST all be restored untouched, with no .prev-* archive created!
+            rep_b = pathlib.Path(info_b["report_path"])
+            rep_b.write_text("ORIGINAL_REPORT_B\n", encoding="utf-8")
+            orig_task_b = pathlib.Path(info_b["task_path"]).read_text(encoding="utf-8")
+            orig_bl_b = pathlib.Path(info_b["ledger_baseline_path"]).read_text(encoding="utf-8")
+
+            for runner_case in (
+                _make_day2_init_runner(leak_source=source),
+                _make_day2_init_runner(fail_init=True),
+            ):
+                with self.assertRaises(RuntimeError):
+                    hosttest.prepare_hosttest(
+                        source=str(source), label="run-b", dir_name="active", replace=True,
+                        binary=str(fake_bin), readme=str(fake_readme), scenario="day2", work=str(work),
+                        runner=runner_case,
+                    )
+                self.assertEqual(b_marker.read_text(encoding="utf-8"), "belongs-to-b\n")
+                self.assertEqual(rep_b.read_text(encoding="utf-8"), "ORIGINAL_REPORT_B\n")
+                self.assertEqual(pathlib.Path(info_b["task_path"]).read_text(encoding="utf-8"), orig_task_b)
+                self.assertEqual(pathlib.Path(info_b["ledger_baseline_path"]).read_text(encoding="utf-8"), orig_bl_b)
+                self.assertEqual(list(work.glob("report-run-b.md.prev-*")), [])
+                self.assertEqual(list(work.glob(".hosttest-*")), [])
+
+    def test_day2_removes_git_worktrees_warns_credential_keys_and_reports_rebind_changes(self):
+        # S3 & S4: delete .git/worktrees, warn credential config key names without values, report rebind diff.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src-repo"
+            _init_sample_repo(source, commit_host_configs=True)
+            linked_wt = root / "linked-wt"
+            _git(source, "worktree", "add", "-b", "extra-wt", str(linked_wt))
+            self.assertTrue((source / ".git" / "worktrees").is_dir())
+
+            secret_header_val = "AUTHORIZATION: bearer SUPER_SECRET_TOKEN_999"
+            _git(source, "config", "http.https://example.invalid/.extraheader", secret_header_val)
+            _git(source, "config", "credential.helper", "store")
+            _git(source, "config", "url.https://user:RAW_PW_SECRET@example.invalid/.insteadof", "ssh://example.invalid/")
+
+            fake_bin = root / "aoci"
+            fake_bin.write_text("bin", encoding="utf-8")
+            fake_readme = root / "README.md"
+            fake_readme.write_text("readme", encoding="utf-8")
+            work = root / "work"
+
+            buf = io.StringIO()
+            d2 = hosttest.prepare_hosttest(
+                source=str(source), label="s34-run", binary=str(fake_bin), readme=str(fake_readme),
+                scenario="day2", work=str(work), runner=_make_day2_init_runner(),
+            )
+            d2_repo = pathlib.Path(d2["repo_dir"])
+            self.assertFalse((d2_repo / ".git" / "worktrees").exists())
+            self.assertTrue((source / ".git" / "worktrees").is_dir(), "source .git/worktrees must stay intact")
+
+            cred_warnings = d2["git_config_credential_warnings"]
+            self.assertIn("http.https://example.invalid/.extraheader", cred_warnings)
+            self.assertIn("credential.helper", cred_warnings)
+            self.assertTrue(any("<redacted>" in k and "insteadof" in k for k in cred_warnings))
+            joined = " ".join(cred_warnings)
+            self.assertNotIn("SUPER_SECRET_TOKEN_999", joined)
+            self.assertNotIn("RAW_PW_SECRET", joined)
+
+            # S4: rebind_changed_files captures stripped/rebound files.
+            rcf = d2["rebind_changed_files"]
+            self.assertIn(".codex/config.toml", rcf["removed"])
+            self.assertIn(".mcp.json", rcf["modified"])
+
+            # Verify CLI main() prints both S3 warnings (without values) and S4 changed files list.
+            with mock.patch.object(hosttest, "prepare_hosttest", return_value=d2), \
+                 contextlib.redirect_stdout(buf):
+                rc = hosttest.main([
+                    "prepare", f"--source={source}", "--label=s34-run", f"--binary={fake_bin}",
+                    f"--readme={fake_readme}", "--scenario=day2", f"--work={work}",
+                ])
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("Files changed by rebinding:", out)
+            self.assertIn("credential-bearing git config keys", out)
+            self.assertNotIn("SUPER_SECRET_TOKEN_999", out)
+            self.assertNotIn("RAW_PW_SECRET", out)
+
+    def test_baseline_validation_explicit_errors_for_repo_realpath_epoch_and_label(self):
+        # S7: non-string repo_realpath, missing/non-numeric prepared_at_epoch, and label mismatch all raise ValueError.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src-repo"
+            _init_sample_repo(source)
+            fake_bin = root / "aoci"
+            fake_bin.write_text("bin", encoding="utf-8")
+            fake_readme = root / "README.md"
+            fake_readme.write_text("readme", encoding="utf-8")
+            work = root / "work"
+
+            d2 = hosttest.prepare_hosttest(
+                source=str(source), label="s7-run", dir_name="slot", binary=str(fake_bin),
+                readme=str(fake_readme), scenario="day2", work=str(work), runner=_make_day2_init_runner(),
+            )
+            report = pathlib.Path(d2["report_path"])
+            report.write_text("# Fresh\n", encoding="utf-8")
+            _touch_fresh_report(report, d2["ledger_baseline"]["prepared_at_epoch"])
+            runner = HosttestCollectTests._fake_runner(
+                HosttestCollectTests._sample_verify(True), HosttestCollectTests._sample_check(True)
+            )
+            bl_path = pathlib.Path(d2["ledger_baseline_path"])
+            orig = json.loads(bl_path.read_text(encoding="utf-8"))
+
+            # 1) Non-string repo_realpath -> ValueError (never TypeError).
+            for bad_rp in (123, ["a"], {"p": "x"}, ""):
+                bl_path.write_text(json.dumps(dict(orig, repo_realpath=bad_rp)), encoding="utf-8")
+                with self.assertRaises(ValueError) as ctx:
+                    hosttest.collect_hosttest(
+                        repo=d2["repo_dir"], report=str(report), binary=str(fake_bin),
+                        kit=d2["kit_dir"], runner=runner,
+                    )
+                self.assertIn("repo_realpath", str(ctx.exception))
+
+            # 2) Missing or non-numeric / boolean prepared_at_epoch -> ValueError.
+            for bad_ep in (None, "1700000000", True, -1, 0):
+                patched = dict(orig)
+                if bad_ep is None:
+                    patched.pop("prepared_at_epoch", None)
+                else:
+                    patched["prepared_at_epoch"] = bad_ep
+                bl_path.write_text(json.dumps(patched), encoding="utf-8")
+                with self.assertRaises(ValueError) as ctx:
+                    hosttest.collect_hosttest(
+                        repo=d2["repo_dir"], report=str(report), binary=str(fake_bin),
+                        kit=d2["kit_dir"], runner=runner,
+                    )
+                self.assertIn("prepared_at_epoch", str(ctx.exception))
+
+            # 3) Missing or mismatched baseline label -> ValueError (both kit-implied and report-implied independently).
+            custom_report = root / "custom-report.md"
+            custom_report.write_text("# Fresh\n", encoding="utf-8")
+            _touch_fresh_report(custom_report, orig["prepared_at_epoch"])
+            for bad_lbl in (None, "", 42, "other-label"):
+                patched = dict(orig)
+                if bad_lbl is None:
+                    patched.pop("label", None)
+                else:
+                    patched["label"] = bad_lbl
+                bl_path.write_text(json.dumps(patched), encoding="utf-8")
+                with self.assertRaises(ValueError) as ctx:
+                    hosttest.collect_hosttest(
+                        repo=d2["repo_dir"], report=str(custom_report), binary=str(fake_bin),
+                        kit=d2["kit_dir"], runner=runner,
+                    )
+                self.assertIn("label", str(ctx.exception))
+
+            # Restore valid baseline, then pass mismatched report filename report-wrong.md with --baseline.
+            bl_path.write_text(json.dumps(orig), encoding="utf-8")
+            wrong_report = work / "report-other-label.md"
+            wrong_report.write_text("# Fresh\n", encoding="utf-8")
+            _touch_fresh_report(wrong_report, orig["prepared_at_epoch"])
+            with self.assertRaises(ValueError) as ctx_rep:
+                hosttest.collect_hosttest(
+                    repo=d2["repo_dir"], report=str(wrong_report), binary=str(fake_bin),
+                    baseline=str(bl_path), runner=runner,
+                )
+            self.assertIn("label mismatch", str(ctx_rep.exception))
+
+    def test_collect_refuses_tmpdir_env_inside_repo_and_nongit_warning_wording(self):
+        # S8 & S11: TMPDIR inside --repo refused when --tmp-dir omitted; non-git warning omits 'git-visible'.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo = root / "nongit-repo"
+            HosttestCollectTests._write_synthetic_ledger(repo)
+            (repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+            inner_tmp = repo / "subtmp"
+            inner_tmp.mkdir()
+            report = root / "report.md"
+            report.write_text("# Report\n", encoding="utf-8")
+            runner = HosttestCollectTests._fake_runner(
+                HosttestCollectTests._sample_verify(True), HosttestCollectTests._sample_check(True)
+            )
+
+            # S8: TMPDIR inside --repo MUST raise ValueError!
+            with mock.patch.dict(os.environ, {"TMPDIR": str(inner_tmp)}), \
+                 mock.patch.object(tempfile, "tempdir", None):
+                with self.assertRaises(ValueError) as ctx:
+                    hosttest.collect_hosttest(
+                        repo=str(repo), report=str(report), binary="/fake/aoci",
+                        no_baseline=True, runner=runner,
+                    )
+            self.assertIn("TMPDIR", str(ctx.exception))
+
+            # S11: non-git collect warning must NOT say 'git-visible'.
+            summary = hosttest.collect_hosttest(
+                repo=str(repo), report=str(report), binary="/fake/aoci",
+                no_baseline=True, runner=runner,
+            )
+            self.assertFalse(summary["is_git_repo"])
+            self.assertEqual(summary["visible_sensitive_warnings"], [".env"])
+
+            fake_bin = root / "aoci"
+            fake_bin.write_text("bin", encoding="utf-8")
+            for extra_args, check_stream in (
+                ([f"--out={root / 'sum.json'}"], "stdout"),
+                ([], "stderr"),
+            ):
+                out_buf, err_buf = io.StringIO(), io.StringIO()
+                with mock.patch.object(hosttest, "collect_hosttest", return_value=summary), \
+                     contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                    rc = hosttest.main([
+                        "collect", f"--repo={repo}", f"--report={report}", f"--binary={fake_bin}",
+                        "--no-baseline", *extra_args,
+                    ])
+                self.assertEqual(rc, 0)
+                text = out_buf.getvalue() if check_stream == "stdout" else err_buf.getvalue()
+                self.assertIn("visible sensitive-shaped files (non-git repository)", text)
+                self.assertNotIn("git-visible", text)
 
 
 if __name__ == "__main__":

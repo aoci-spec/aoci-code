@@ -44,6 +44,7 @@ import datetime
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -62,8 +63,13 @@ LEDGER_BASELINE_VERSION = "hosttest-ledger-baseline/v1"
 OWNER_MANIFEST_VERSION = "hosttest-owner/v1"
 SUPPORTED_HOSTS = ("claude", "agy")
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 120
+STALE_REPORT_TOLERANCE_SECONDS = 2.0
 
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+URL_USERINFO_RE = re.compile(r"(://)([^/@\s]+)(@)")
+CREDENTIAL_GIT_KEY_RE = re.compile(
+    r"(^|[._-])(token|password|passwd|secret|apikey|auth|credential|credentials|privatekey|extraheader)($|[._-])"
+)
 AOCI_BEGIN_MARKER = b"<!-- aoci:begin -->"
 AOCI_END_MARKER = b"<!-- aoci:end -->"
 CODEX_MCP_HEADER_RE = re.compile(
@@ -190,8 +196,8 @@ def validate_label(label):
 
 
 def _path_is_within(parent, child):
-    real_parent = os.path.realpath(parent)
-    real_child = os.path.realpath(child)
+    real_parent = os.path.normcase(os.path.realpath(parent))
+    real_child = os.path.normcase(os.path.realpath(child))
     try:
         return os.path.commonpath([real_parent, real_child]) == real_parent
     except ValueError:
@@ -200,8 +206,8 @@ def _path_is_within(parent, child):
 
 def _paths_overlap(path_a, path_b):
     """Return True if path_a and path_b are equal or either contains the other."""
-    real_a = os.path.realpath(path_a)
-    real_b = os.path.realpath(path_b)
+    real_a = os.path.normcase(os.path.realpath(path_a))
+    real_b = os.path.normcase(os.path.realpath(path_b))
     if real_a == real_b:
         return True
     try:
@@ -363,16 +369,73 @@ def write_owner_manifest(kit_dir, label, repo_dir, task_path, report_path, prepa
     return owner_path, owner
 
 
+def _manifest_prepared_epoch(doc):
+    """Extract numeric prepared_at_epoch from an ownership manifest (0.0 if absent)."""
+    val = doc.get("prepared_at_epoch") if isinstance(doc, dict) else None
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+        return float(val)
+    return 0.0
+
+
+def scan_work_owner_manifests(work_dir):
+    """Scan all <work>/*-kit/hosttest-owner.json manifests and return (path, doc) tuples."""
+    results = []
+    if not os.path.isdir(work_dir):
+        return results
+    try:
+        entries = sorted(os.listdir(work_dir))
+    except OSError:
+        return results
+    for entry in entries:
+        if not entry.casefold().endswith("-kit"):
+            continue
+        kit_path = os.path.join(work_dir, entry)
+        if os.path.islink(kit_path) or not os.path.isdir(kit_path):
+            continue
+        owner_path = os.path.join(kit_path, "hosttest-owner.json")
+        if os.path.islink(owner_path) or not os.path.isfile(owner_path):
+            continue
+        try:
+            with open(owner_path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except (ValueError, RecursionError, OSError):
+            continue
+        if isinstance(doc, dict) and doc.get("version") == OWNER_MANIFEST_VERSION:
+            results.append((owner_path, doc))
+    return results
+
+
+def invalidate_owner_manifest_repo_dir(owner_path, new_label, reassigned_at):
+    """Clear repo_dir from a superseded ownership manifest after another label reuses the slot."""
+    if os.path.islink(owner_path) or not os.path.isfile(owner_path):
+        return
+    with open(owner_path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    if not isinstance(doc, dict) or doc.get("version") != OWNER_MANIFEST_VERSION:
+        return
+    doc["repo_dir"] = None
+    doc["repo_dir_reassigned_to"] = new_label
+    doc["repo_dir_reassigned_at"] = reassigned_at
+    with open(owner_path, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+
+
 def archive_previous_report(work_dir, report_path):
     """Rename an existing report-<label>.md to report-<label>.md.prev-<UTC-ts>."""
     _assert_safe_replace_path(work_dir, report_path)
+    return _move_report_to_archive(report_path, report_path)
+
+
+def _move_report_to_archive(src_path, canonical_report_path):
+    """Rename src_path to <canonical_report_path>.prev-<UTC-ts>."""
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    dest = f"{report_path}.prev-{stamp}"
+    dest = f"{canonical_report_path}.prev-{stamp}"
     idx = 2
     while os.path.lexists(dest):
-        dest = f"{report_path}.prev-{stamp}-{idx}"
+        dest = f"{canonical_report_path}.prev-{stamp}-{idx}"
         idx += 1
-    os.rename(report_path, dest)
+    os.rename(src_path, dest)
     return dest
 
 
@@ -486,10 +549,70 @@ def is_sensitive_filename(rel_path):
     return False
 
 
+def _sanitize_git_config_key(key):
+    """Redact any embedded URL userinfo inside a git config key name."""
+    return URL_USERINFO_RE.sub(r"\1<redacted>\3", key)
+
+
+def is_credential_git_config_key(key):
+    """Return True if a local git config key name is likely credential-bearing."""
+    if not isinstance(key, str) or not key:
+        return False
+    kl = key.lower()
+    if kl.startswith("credential."):
+        return True
+    if kl in (
+        "http.extraheader",
+        "http.proxy",
+        "https.proxy",
+        "http.sslkey",
+        "http.cookiefile",
+        "sendemail.smtppass",
+        "sendemail.smtpuser",
+    ):
+        return True
+    if kl.startswith("http.") and (
+        kl.endswith(".extraheader")
+        or kl.endswith(".proxy")
+        or kl.endswith(".sslkey")
+        or kl.endswith(".sslkeypasswordprotected")
+        or kl.endswith(".cookiefile")
+    ):
+        return True
+    if kl.startswith("url.") and (kl.endswith(".insteadof") or kl.endswith(".pushinsteadof")):
+        if "://" in kl and "@" in kl.split("://", 1)[1].split("/", 1)[0]:
+            return True
+    return bool(CREDENTIAL_GIT_KEY_RE.search(kl))
+
+
+def detect_credential_git_config_keys(
+    repo_dir, runner=default_command_runner, timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS
+):
+    """Inspect local git config key names (never values) for credential-bearing entries."""
+    dot_git = os.path.join(repo_dir, ".git")
+    if not os.path.isdir(dot_git) or os.path.islink(dot_git):
+        return []
+    rc, stdout, _ = _run_cmd(
+        runner,
+        ["git", "-C", repo_dir, "config", "--local", "--list", "--name-only"],
+        timeout=timeout,
+    )
+    if rc != 0:
+        return []
+    found = set()
+    for line in stdout.splitlines():
+        key = line.strip()
+        if is_credential_git_config_key(key):
+            found.add(_sanitize_git_config_key(key))
+    return sorted(found)
+
+
 def _git_visible_relpaths(src_dir, timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS):
     """List git-visible relative paths (`git ls-files -co --exclude-standard -z`).
 
-    Fails closed if git fails — never falls back to guessing or excluding files.
+    Git always emits `/` as the directory separator even on Windows, so any
+    backslash in the output is a literal filename character and must NOT be
+    rewritten. Fails closed if git fails.
     """
     try:
         proc = subprocess.run(
@@ -511,21 +634,47 @@ def _git_visible_relpaths(src_dir, timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS):
     for raw_item in proc.stdout.split(b"\0"):
         if not raw_item:
             continue
-        rel = raw_item.decode("utf-8", errors="surrogateescape").replace("\\", "/")
+        rel = raw_item.decode("utf-8", errors="surrogateescape")
         if rel not in seen:
             seen.add(rel)
             ordered.append(rel)
     return ordered
 
 
+def _git_deleted_relpaths(src_dir, timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS):
+    """List tracked files deleted in the working tree (`git ls-files -d -z`)."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", src_dir, "ls-files", "-d", "-z"],
+            capture_output=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise HosttestTimeoutError(
+            f"git ls-files -d timed out after {timeout}s in {src_dir}"
+        ) from exc
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            f"git ls-files -d failed in {src_dir} (exit {proc.returncode}): {err}"
+        )
+    deleted = set()
+    for raw_item in proc.stdout.split(b"\0"):
+        if not raw_item:
+            continue
+        deleted.add(raw_item.decode("utf-8", errors="surrogateescape"))
+    return deleted
+
+
 def copy_git_visible_repo(src_dir, dst_dir, timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS, require_git=True, runner=default_command_runner):
-    """Copy a repository as `.git` + git-visible files + `.aoci/`.
+    """Copy a repository as `.git` (without `.git/worktrees`) + git-visible files + `.aoci/`.
 
     Git-ignored files (local host configs, build outputs, local secrets) are
     never copied. Files exposed to Git (tracked or untracked-not-ignored) are
     copied verbatim (symlinks preserved) so verify/check conclusions never
     change; any sensitive-shaped filenames among them are returned as warnings
-    without ever opening their contents.
+    without ever opening their contents. Any listed path that cannot be copied
+    fails closed unless it is a tracked file deleted in the working tree.
 
     When require_git=False (collect on a pure non-git directory without `.git`),
     copies the directory preserving symlinks and warns on sensitive-shaped names.
@@ -554,9 +703,14 @@ def copy_git_visible_repo(src_dir, dst_dir, timeout=DEFAULT_COMMAND_TIMEOUT_SECO
 
     assert_git_toplevel_matches(src_dir, runner=runner, timeout=timeout)
     relpaths = _git_visible_relpaths(src_dir, timeout=timeout)
+    deleted_relpaths = _git_deleted_relpaths(src_dir, timeout=timeout)
 
     os.makedirs(dst_dir, exist_ok=True)
-    shutil.copytree(dot_git, os.path.join(dst_dir, ".git"), symlinks=True)
+    dst_dot_git = os.path.join(dst_dir, ".git")
+    shutil.copytree(dot_git, dst_dot_git, symlinks=True)
+    dst_worktrees = os.path.join(dst_dot_git, "worktrees")
+    if os.path.lexists(dst_worktrees):
+        _unlink_or_rmtree(dst_worktrees)
 
     sensitive_warnings = []
     for rel in relpaths:
@@ -564,10 +718,15 @@ def copy_git_visible_repo(src_dir, dst_dir, timeout=DEFAULT_COMMAND_TIMEOUT_SECO
             continue
         parts = [p for p in rel.split("/") if p]
         if not parts or any(p == ".." for p in parts):
-            continue
+            raise RuntimeError(f"refusing unsafe git-listed relative path: {rel!r}")
         src_path = os.path.join(src_dir, *parts)
         if not os.path.lexists(src_path):
-            continue
+            if rel in deleted_relpaths:
+                continue
+            raise RuntimeError(
+                f"git-listed path cannot be copied (missing on disk and not a worktree deletion): "
+                f"{rel!r} ({src_path})"
+            )
         dst_path = os.path.join(dst_dir, *parts)
         parent = os.path.dirname(dst_path)
         if parent:
@@ -628,7 +787,7 @@ def clean_aoci_assets(repo_dir, runner=default_command_runner, timeout=DEFAULT_C
 
     # Unlink symlinked host integration directories inside the copy so no
     # subsequent init can traverse into external paths.
-    for host_dir in (".claude", ".pi", ".codex", ".agents"):
+    for host_dir in (".claude", ".pi", ".codex", ".agents", ".cursor", ".vscode"):
         hp = os.path.join(repo_dir, host_dir)
         if os.path.islink(hp):
             os.unlink(hp)
@@ -669,6 +828,26 @@ def clean_aoci_assets(repo_dir, runner=default_command_runner, timeout=DEFAULT_C
         target = os.path.join(repo_dir, *parts)
         if os.path.lexists(target):
             _unlink_or_rmtree(target)
+            removed.append(rel)
+
+    # Strip AOCI MCP entries from tracked .cursor/mcp.json and .vscode/mcp.json
+    # (preserving unrelated user servers; unlinking if AOCI was the only server or a symlink).
+    for rel, container_key in ((".cursor/mcp.json", "mcpServers"), (".vscode/mcp.json", "servers")):
+        parts = rel.split("/")
+        cur = repo_dir
+        parent_is_link = False
+        for part in parts[:-1]:
+            cur = os.path.join(cur, part)
+            if os.path.islink(cur):
+                parent_is_link = True
+                break
+        if parent_is_link:
+            continue
+        target = os.path.join(repo_dir, *parts)
+        if os.path.islink(target):
+            os.unlink(target)
+            removed.append(f"{rel}(symlink)")
+        elif os.path.isfile(target) and _strip_json_mcp_aoci(target, container_key):
             removed.append(rel)
 
     agents_path = os.path.join(repo_dir, "AGENTS.md")
@@ -789,29 +968,48 @@ def stage_agy_workspace_plugin(repo_dir, kit_binary, label):
     }
 
 
+def _strip_outer_quotes(tok):
+    """Strip matching outer single or double quotes from a token without eating backslashes."""
+    while len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
+        tok = tok[1:-1]
+    return tok
+
+
 def _tokenize_command(cmd_str):
-    """Best-effort shell tokenization of a hook command string."""
+    """Best-effort command tokenization preserving Windows backslashes and POSIX/Windows quotes."""
     if not isinstance(cmd_str, str) or not cmd_str.strip():
         return []
     try:
-        return shlex.split(cmd_str, posix=True)
+        raw_tokens = shlex.split(cmd_str, posix=False)
     except ValueError:
-        return cmd_str.split()
+        raw_tokens = cmd_str.split()
+    tokens = []
+    for tok in raw_tokens:
+        cleaned = _strip_outer_quotes(tok)
+        if cleaned:
+            tokens.append(cleaned)
+    return tokens
 
 
 def is_aoci_claude_hook_command(cmd_str):
     """Return True ONLY when cmd_str invokes AOCI's claude-pretool.sh or `aoci ... hook pretool`.
 
-    Never matches unrelated user hooks whose paths happen to contain 'aoci'
-    (for example under ~/aoci-hosttest or /opt/tools/aoci-notes/).
+    Works on both POSIX and Windows command forms (including unquoted Windows
+    drive-letter backslash paths and bare paths containing spaces). Never
+    matches unrelated user hooks whose paths happen to contain 'aoci' (for
+    example under ~/aoci-hosttest or /opt/tools/aoci-notes/).
     """
+    if not isinstance(cmd_str, str) or not cmd_str.strip():
+        return False
     tokens = _tokenize_command(cmd_str)
     if not tokens:
         return False
 
     # Case 1: script path ending in /.aoci/hooks/claude-pretool.sh (or relative .aoci/hooks/claude-pretool.sh).
-    for tok in tokens:
-        norm = tok.replace("\\", "/")
+    # Also test the whole stripped string to handle unquoted paths containing spaces.
+    candidates = [_strip_outer_quotes(cmd_str.strip())] + tokens
+    for tok in candidates:
+        norm = tok.replace("\\", "/").lower()
         if norm == ".aoci/hooks/claude-pretool.sh" or norm.endswith("/.aoci/hooks/claude-pretool.sh"):
             return True
 
@@ -1055,6 +1253,8 @@ def _remove_backup_files(repo_dir):
         ".pi/mcp.json.backup.*",
         ".codex/config.toml.backup.*",
         ".claude/settings.json.backup.*",
+        ".cursor/mcp.json.backup.*",
+        ".vscode/mcp.json.backup.*",
         ".aoci/backups/*",
     )
     for pat in backup_globs:
@@ -1073,6 +1273,49 @@ def _remove_backup_files(repo_dir):
             _unlink_or_rmtree(match)
 
 
+def _snapshot_repo_file_digests(repo_dir):
+    """Hash every non-.git file/symlink under repo_dir for before/after rebind comparison."""
+    digests = {}
+    for dirpath, dirnames, filenames in os.walk(repo_dir, followlinks=False):
+        rel_dir = os.path.relpath(dirpath, repo_dir)
+        kept_dirs = []
+        for d in sorted(dirnames):
+            if rel_dir == "." and d == ".git":
+                continue
+            dp = os.path.join(dirpath, d)
+            rel_d = d if rel_dir == "." else os.path.join(rel_dir, d).replace("\\", "/")
+            if os.path.islink(dp):
+                digests[rel_d] = ("link", os.readlink(dp))
+            else:
+                kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+        for fn in sorted(filenames):
+            fp = os.path.join(dirpath, fn)
+            rel_f = fn if rel_dir == "." else os.path.join(rel_dir, fn).replace("\\", "/")
+            if os.path.islink(fp):
+                digests[rel_f] = ("link", os.readlink(fp))
+            else:
+                h = hashlib.sha256()
+                with open(fp, "rb") as fh:
+                    while True:
+                        chunk = fh.read(65536)
+                        if not chunk:
+                            break
+                        h.update(chunk)
+                digests[rel_f] = ("file", h.hexdigest())
+    return digests
+
+
+def _diff_file_digests(before, after):
+    """Compute added, modified, and removed file lists between two digest snapshots."""
+    before_keys = set(before)
+    after_keys = set(after)
+    added = sorted(after_keys - before_keys)
+    removed = sorted(before_keys - after_keys)
+    modified = sorted(k for k in (before_keys & after_keys) if before[k] != after[k])
+    return {"added": added, "modified": modified, "removed": removed}
+
+
 def rebind_day2_host_configs(
     repo_dir,
     source_dir,
@@ -1085,7 +1328,9 @@ def rebind_day2_host_configs(
     """Rebind ONLY the selected --host integration in a day2 copy.
 
     1. Delete `.aoci/hooks/` and `.aoci/backups/` (init will recreate what is needed).
-    2. Strip AOCI entries from any git-tracked host config files present in the copy.
+    2. Strip AOCI entries from any git-tracked host config files present in the copy
+       (`.mcp.json`, `.pi/mcp.json`, `opencode.json`, `.cursor/mcp.json`,
+       `.vscode/mcp.json`, `.claude/settings.json`, `.codex/config.toml`).
     3. Run ONLY the selected host's init (`init --agent claude [--hooks]` for claude;
        AGY workspace plugin for agy).
     4. Remove any `*.backup.*` files created during rebinding.
@@ -1109,7 +1354,13 @@ def rebind_day2_host_configs(
         )
 
     # 3. Strip AOCI entries from any tracked host config files that entered the copy.
-    for rel, key in ((".mcp.json", "mcpServers"), (".pi/mcp.json", "mcpServers"), ("opencode.json", "mcp")):
+    for rel, key in (
+        (".mcp.json", "mcpServers"),
+        (".pi/mcp.json", "mcpServers"),
+        ("opencode.json", "mcp"),
+        (".cursor/mcp.json", "mcpServers"),
+        (".vscode/mcp.json", "servers"),
+    ):
         full = os.path.join(repo_dir, *rel.split("/"))
         if os.path.lexists(full):
             assert_no_symlink_components_under(repo_dir, rel)
@@ -1209,8 +1460,9 @@ def _verify_positive_host_binding(repo_dir, kit_binary, host, expect_claude_hook
                             continue
                         cmd_str = h.get("command")
                         if is_aoci_claude_hook_command(cmd_str):
-                            for tok in _tokenize_command(cmd_str):
-                                norm = tok.replace("\\", "/")
+                            candidates = [_strip_outer_quotes(cmd_str.strip())] + _tokenize_command(cmd_str)
+                            for tok in candidates:
+                                norm = tok.replace("\\", "/").lower()
                                 if norm.endswith("/.aoci/hooks/claude-pretool.sh") or norm == ".aoci/hooks/claude-pretool.sh":
                                     cand = tok if os.path.isabs(tok) else os.path.join(repo_dir, tok)
                                     if _path_is_within(real_repo, cand):
@@ -1371,12 +1623,15 @@ def _path_lands_in_source(cand, repo_dir, real_src, real_repo, src_drive_norm):
             return True
 
     if os.path.isabs(cand):
-        resolved = os.path.realpath(cand)
+        resolved = os.path.normcase(os.path.realpath(cand))
     else:
-        resolved = os.path.realpath(os.path.join(repo_dir, cand))
+        resolved = os.path.normcase(os.path.realpath(os.path.join(repo_dir, cand)))
+
+    norm_src = os.path.normcase(real_src)
+    norm_repo = os.path.normcase(real_repo)
 
     try:
-        in_src = os.path.commonpath([real_src, resolved]) == real_src
+        in_src = os.path.commonpath([norm_src, resolved]) == norm_src
     except ValueError:
         return False
     if not in_src:
@@ -1384,29 +1639,14 @@ def _path_lands_in_source(cand, repo_dir, real_src, real_repo, src_drive_norm):
     # If repo_dir itself happens to be outside real_src (always enforced), any
     # path resolving inside real_repo is safe; otherwise it points into source!
     try:
-        in_repo = os.path.commonpath([real_repo, resolved]) == real_repo
+        in_repo = os.path.commonpath([norm_repo, resolved]) == norm_repo
     except ValueError:
         in_repo = False
     return not in_repo
 
 
-def verify_day2_host_configs(
-    repo_dir,
-    source_dir,
-    kit_binary,
-    host,
-    expect_claude_hooks=False,
-    agy_server_name=None,
-):
-    """Run structured positive AND negative self-checks on all host configs in repo_dir."""
-    positive_checked = _verify_positive_host_binding(
-        repo_dir,
-        kit_binary,
-        host,
-        expect_claude_hooks=expect_claude_hooks,
-        agy_server_name=agy_server_name,
-    )
-
+def verify_no_source_path_leaks(repo_dir, source_dir, context="day2"):
+    """Negative self-check: scan all known host config files/dirs for paths landing in source_dir."""
     real_src = os.path.realpath(source_dir)
     real_repo = os.path.realpath(repo_dir)
     src_drive_norm = _normalize_drive_path(source_dir) or _normalize_drive_path(real_src)
@@ -1477,9 +1717,29 @@ def verify_day2_host_configs(
 
     if leaks:
         raise RuntimeError(
-            "day2 host-config self-check failed; isolated copy still references source repository: "
+            f"{context} host-config self-check failed; isolated copy still references source repository: "
             + "; ".join(leaks)
         )
+    return checked
+
+
+def verify_day2_host_configs(
+    repo_dir,
+    source_dir,
+    kit_binary,
+    host,
+    expect_claude_hooks=False,
+    agy_server_name=None,
+):
+    """Run structured positive AND negative self-checks on all host configs in repo_dir."""
+    positive_checked = _verify_positive_host_binding(
+        repo_dir,
+        kit_binary,
+        host,
+        expect_claude_hooks=expect_claude_hooks,
+        agy_server_name=agy_server_name,
+    )
+    checked = verify_no_source_path_leaks(repo_dir, source_dir, context="day2")
     return {"positive": positive_checked, "scanned": checked}
 
 
@@ -1844,10 +2104,11 @@ def prepare_hosttest(
         with open(db_src, encoding="utf-8") as fh:
             database_note = fh.read()
 
-    # Check existing targets up front.
+    # Check existing targets up front BEFORE modifying or deleting anything.
     existing_rm = [p for p in (repo_dir, kit_dir, task_path) if os.path.lexists(p)]
     report_exists = os.path.lexists(report_path)
     archived_report = None
+    manifests_to_invalidate = []
 
     if existing_rm or report_exists:
         if not replace:
@@ -1857,62 +2118,149 @@ def prepare_hosttest(
                 + ", ".join(all_existing)
                 + " (pass --replace to overwrite owned targets)"
             )
-        # --replace requires a valid ownership manifest for the SAME label,
-        # and refuses to touch any path not recorded in that manifest.
-        owner_doc = load_owner_manifest(kit_dir, expected_label=label)
-        owned_casefold = {
-            os.path.abspath(owner_doc[k]).casefold()
-            for k in ("repo_dir", "kit_dir", "task_path", "report_path")
-            if isinstance(owner_doc.get(k), str) and owner_doc[k]
-        }
-        for target in existing_rm + ([report_path] if report_exists else []):
-            _assert_safe_replace_path(work_dir, target)
-            if os.path.abspath(target).casefold() not in owned_casefold:
+
+        # Own-label targets (kit_dir, task_path, report_path) require a valid
+        # ownership manifest for the SAME label listing every existing target.
+        own_targets_existing = [p for p in (kit_dir, task_path, report_path) if os.path.lexists(p)]
+        own_manifest = None
+        if own_targets_existing:
+            own_manifest = load_owner_manifest(kit_dir, expected_label=label)
+            owned_casefold = {
+                os.path.abspath(own_manifest[k]).casefold()
+                for k in ("repo_dir", "kit_dir", "task_path", "report_path")
+                if isinstance(own_manifest.get(k), str) and own_manifest[k]
+            }
+            for target in own_targets_existing:
+                _assert_safe_replace_path(work_dir, target)
+                if os.path.abspath(target).casefold() not in owned_casefold:
+                    raise ValueError(
+                        f"refusing --replace on {target}: path is not listed in {label}-kit/hosttest-owner.json"
+                    )
+
+        # repo_dir may be replaced if it is claimed by at least one ownership
+        # manifest under --work AND no other label's manifest claims it with a
+        # newer prepare timestamp than the calling label's own manifest.
+        if os.path.lexists(repo_dir):
+            _assert_safe_replace_path(work_dir, repo_dir)
+            repo_cf = os.path.abspath(repo_dir).casefold()
+            all_manifests = scan_work_owner_manifests(work_dir)
+            claiming = [
+                (opath, odoc)
+                for opath, odoc in all_manifests
+                if isinstance(odoc.get("repo_dir"), str)
+                and odoc["repo_dir"]
+                and os.path.abspath(odoc["repo_dir"]).casefold() == repo_cf
+            ]
+            if not claiming:
                 raise ValueError(
-                    f"refusing --replace on {target}: path is not listed in {label}-kit/hosttest-owner.json"
+                    f"refusing --replace on {repo_dir}: path is not listed in any ownership manifest under {work_dir}"
                 )
-        # Archive previous report (never delete or leave stale in place).
-        if report_exists:
-            archived_report = archive_previous_report(work_dir, report_path)
-        for target in existing_rm:
-            safe_remove_replace_target(work_dir, target)
+            if own_manifest is not None:
+                own_epoch = _manifest_prepared_epoch(own_manifest)
+                newer_others = [
+                    (opath, odoc)
+                    for opath, odoc in claiming
+                    if odoc.get("label") != label and _manifest_prepared_epoch(odoc) > own_epoch
+                ]
+                if newer_others:
+                    other_labels = ", ".join(sorted({str(odoc.get("label")) for _, odoc in newer_others}))
+                    raise ValueError(
+                        f"refusing --replace on {repo_dir}: claimed with a newer prepare timestamp "
+                        f"by ownership manifest(s) for label(s): {other_labels}"
+                    )
+            manifests_to_invalidate = [
+                opath for opath, odoc in claiming if odoc.get("label") != label
+            ]
 
     os.makedirs(work_dir, exist_ok=True)
-    created_paths = []
-    try:
-        os.makedirs(kit_dir, exist_ok=False)
-        created_paths.append(kit_dir)
+    stage_root = tempfile.mkdtemp(prefix=".hosttest-stage-", dir=work_dir)
+    prev_root = None
+    backed_up = []  # list of (orig_path, backup_path, kind)
+    activated_paths = []
 
-        kit_binary = os.path.join(kit_dir, os.path.basename(binary_src))
-        kit_readme = os.path.join(kit_dir, os.path.basename(readme_src))
-        shutil.copy2(binary_src, kit_binary)
-        shutil.copy2(readme_src, kit_readme)
+    try:
+        # Phase 1: Stage kit and repo copy under a temporary name inside --work
+        # BEFORE touching any pre-existing targets.
+        stage_kit = os.path.join(stage_root, "kit")
+        os.makedirs(stage_kit, exist_ok=False)
+        stage_repo = os.path.join(stage_root, "repo")
+
+        kit_binary_name = os.path.basename(binary_src)
+        kit_readme_name = os.path.basename(readme_src)
+        shutil.copy2(binary_src, os.path.join(stage_kit, kit_binary_name))
+        shutil.copy2(readme_src, os.path.join(stage_kit, kit_readme_name))
 
         cleaned_assets = []
         visible_sensitive_warnings = []
+        git_config_credential_warnings = []
         rebound_host_configs = []
+        rebind_changed_files = {"added": [], "modified": [], "removed": []}
         self_check = None
         agy_plugin = None
+        fb_neg_scanned = []
 
         if scenario == "first-build":
-            created_paths.append(repo_dir)
             rc, _, stderr = _run_cmd(
-                runner, ["git", "clone", "--no-hardlinks", source_dir, repo_dir], timeout=timeout
+                runner, ["git", "clone", "--no-hardlinks", source_dir, stage_repo], timeout=timeout
             )
             if rc != 0:
                 raise RuntimeError(f"git clone --no-hardlinks failed: {stderr.strip()}")
-            assert_git_toplevel_matches(repo_dir, runner=runner, timeout=timeout)
-            remove_git_remotes(repo_dir, runner=runner, timeout=timeout)
-            cleaned_assets = clean_aoci_assets(repo_dir, runner=runner, timeout=timeout)
+            assert_git_toplevel_matches(stage_repo, runner=runner, timeout=timeout)
+            remove_git_remotes(stage_repo, runner=runner, timeout=timeout)
+            git_config_credential_warnings = detect_credential_git_config_keys(
+                stage_repo, runner=runner, timeout=timeout
+            )
+            cleaned_assets = clean_aoci_assets(stage_repo, runner=runner, timeout=timeout)
+            fb_neg_scanned = verify_no_source_path_leaks(stage_repo, source_dir, context="first-build")
+        else:
+            visible_sensitive_warnings = copy_git_visible_repo(
+                source_dir, stage_repo, timeout=timeout, require_git=True, runner=runner
+            )
+            assert_git_toplevel_matches(stage_repo, runner=runner, timeout=timeout)
+            remove_git_remotes(stage_repo, runner=runner, timeout=timeout)
+            git_config_credential_warnings = detect_credential_git_config_keys(
+                stage_repo, runner=runner, timeout=timeout
+            )
+
+        # Phase 2: Move any existing targets into a same-filesystem rollback
+        # directory inside --work so final-path rebinding & self-check can run
+        # with exact final paths while keeping complete rollback safety on error.
+        if existing_rm or report_exists:
+            prev_root = tempfile.mkdtemp(prefix=".hosttest-prev-", dir=work_dir)
+            for kind, orig_path in (
+                ("repo", repo_dir),
+                ("kit", kit_dir),
+                ("task", task_path),
+                ("report", report_path),
+            ):
+                if os.path.lexists(orig_path):
+                    _assert_safe_replace_path(work_dir, orig_path)
+                    bpath = os.path.join(prev_root, kind)
+                    os.rename(orig_path, bpath)
+                    backed_up.append((orig_path, bpath, kind))
+
+        # Activate staged kit and repo at their final paths.
+        os.rename(stage_kit, kit_dir)
+        activated_paths.append(kit_dir)
+        os.rename(stage_repo, repo_dir)
+        activated_paths.append(repo_dir)
+
+        kit_binary = os.path.join(kit_dir, kit_binary_name)
+        kit_readme = os.path.join(kit_dir, kit_readme_name)
+
+        # Phase 3: Final-path host integration & structured self-checks.
+        if scenario == "first-build":
             if host == "agy":
                 agy_plugin = stage_agy_workspace_plugin(repo_dir, kit_binary, label)
+                pos = _verify_positive_host_binding(
+                    repo_dir, kit_binary, host, agy_server_name=agy_plugin["server_name"]
+                )
+                scanned = verify_no_source_path_leaks(repo_dir, source_dir, context="first-build")
+                self_check = {"positive": pos, "scanned": scanned}
+            else:
+                self_check = {"positive": None, "scanned": fb_neg_scanned}
         else:
-            created_paths.append(repo_dir)
-            visible_sensitive_warnings = copy_git_visible_repo(
-                source_dir, repo_dir, timeout=timeout, require_git=True, runner=runner
-            )
-            assert_git_toplevel_matches(repo_dir, runner=runner, timeout=timeout)
-            remove_git_remotes(repo_dir, runner=runner, timeout=timeout)
+            before_rebind = _snapshot_repo_file_digests(repo_dir)
             rebound_host_configs, agy_plugin, expect_hooks = rebind_day2_host_configs(
                 repo_dir,
                 source_dir,
@@ -1922,6 +2270,8 @@ def prepare_hosttest(
                 runner=runner,
                 timeout=timeout,
             )
+            after_rebind = _snapshot_repo_file_digests(repo_dir)
+            rebind_changed_files = _diff_file_digests(before_rebind, after_rebind)
             self_check = verify_day2_host_configs(
                 repo_dir,
                 source_dir,
@@ -1956,9 +2306,25 @@ def prepare_hosttest(
             task_text=task_text,
             database_note=database_note,
         )
-        created_paths.append(task_path)
+        activated_paths.append(task_path)
         with open(task_path, "w", encoding="utf-8") as fh:
             fh.write(task_content)
+
+        # Phase 4: Commit — archive previous report, invalidate superseded
+        # manifests, and remove rollback/staging directories.
+        for orig_path, bpath, kind in backed_up:
+            if kind == "report" and os.path.lexists(bpath):
+                archived_report = _move_report_to_archive(bpath, orig_path)
+
+        for old_owner_path in manifests_to_invalidate:
+            invalidate_owner_manifest_repo_dir(old_owner_path, label, prepared_at)
+
+        if prev_root and os.path.lexists(prev_root):
+            _rmtree_readonly_safe(prev_root)
+            prev_root = None
+        if stage_root and os.path.lexists(stage_root):
+            _rmtree_readonly_safe(stage_root)
+            stage_root = None
 
         return {
             "host": host,
@@ -1974,17 +2340,32 @@ def prepare_hosttest(
             "ledger_baseline": ledger_baseline,
             "cleaned_assets": cleaned_assets,
             "visible_sensitive_warnings": visible_sensitive_warnings,
+            "git_config_credential_warnings": git_config_credential_warnings,
             "rebound_host_configs": rebound_host_configs,
+            "rebind_changed_files": rebind_changed_files,
             "self_check": self_check,
             "agy_plugin": agy_plugin,
             "starter_prompt": build_starter_prompt(locale, task_path),
         }
     except BaseException:
-        # Clean up any partial copy, kit, or task sheet created during this failed attempt.
-        for path in reversed(created_paths):
+        # Roll back: remove newly activated partial targets and restore all
+        # previous targets untouched.
+        for path in reversed(activated_paths):
             if os.path.lexists(path):
                 try:
                     _unlink_or_rmtree(path)
+                except OSError:
+                    pass
+        for orig_path, bpath, _ in reversed(backed_up):
+            if os.path.lexists(bpath) and not os.path.lexists(orig_path):
+                try:
+                    os.rename(bpath, orig_path)
+                except OSError:
+                    pass
+        for tmp_dir_path in (stage_root, prev_root):
+            if tmp_dir_path and os.path.lexists(tmp_dir_path):
+                try:
+                    _rmtree_readonly_safe(tmp_dir_path)
                 except OSError:
                     pass
         raise
@@ -2068,14 +2449,59 @@ def _resolve_and_validate_baseline(repo_dir, report_path, kit_dir=None, explicit
     if not isinstance(prefix_sha, str) or len(prefix_sha) != 64:
         raise ValueError(f"invalid baseline prefix_sha256 in {chosen}")
 
-    expected_real = doc.get("repo_realpath") or (
-        os.path.realpath(doc["repo_dir"]) if isinstance(doc.get("repo_dir"), str) else None
-    )
+    raw_repo_realpath = doc.get("repo_realpath")
+    if "repo_realpath" in doc and raw_repo_realpath is not None:
+        if not isinstance(raw_repo_realpath, str) or not raw_repo_realpath.strip():
+            raise ValueError(f"invalid baseline repo_realpath ({raw_repo_realpath!r}) in {chosen}")
+        expected_real = raw_repo_realpath
+    else:
+        raw_repo_dir = doc.get("repo_dir")
+        if not isinstance(raw_repo_dir, str) or not raw_repo_dir.strip():
+            raise ValueError(f"missing or invalid baseline repo_realpath/repo_dir in {chosen}")
+        expected_real = os.path.realpath(raw_repo_dir)
+
     actual_real = os.path.realpath(repo_dir)
-    if not expected_real or os.path.normcase(expected_real) != os.path.normcase(actual_real):
+    if os.path.normcase(expected_real) != os.path.normcase(actual_real):
         raise ValueError(
             f"baseline repo mismatch: baseline {chosen} is for {expected_real!r}, not {actual_real!r}"
         )
+
+    prepared_epoch = doc.get("prepared_at_epoch")
+    if (
+        isinstance(prepared_epoch, bool)
+        or not isinstance(prepared_epoch, (int, float))
+        or not math.isfinite(prepared_epoch)
+        or prepared_epoch <= 0
+    ):
+        raise ValueError(
+            f"missing or invalid baseline prepared_at_epoch ({prepared_epoch!r}) in {chosen}"
+        )
+
+    bl_label = doc.get("label")
+    if not isinstance(bl_label, str) or not bl_label:
+        raise ValueError(f"missing or invalid baseline label ({bl_label!r}) in {chosen}")
+    try:
+        validate_label(bl_label)
+    except ValueError as exc:
+        raise ValueError(f"invalid baseline label ({bl_label!r}) in {chosen}: {exc}") from exc
+
+    parent_dir_name = os.path.basename(os.path.dirname(chosen))
+    if parent_dir_name.casefold().endswith("-kit") and len(parent_dir_name) > 4:
+        kit_implied_label = parent_dir_name[:-4]
+        if bl_label != kit_implied_label:
+            raise ValueError(
+                f"baseline label mismatch: baseline {chosen} has label {bl_label!r}, "
+                f"but kit directory implies {kit_implied_label!r}"
+            )
+
+    report_base = os.path.basename(report_path)
+    if report_base.startswith("report-") and report_base.endswith(".md"):
+        report_implied_label = report_base[len("report-") : -len(".md")]
+        if report_implied_label and bl_label != report_implied_label:
+            raise ValueError(
+                f"baseline label mismatch: baseline {chosen} has label {bl_label!r}, "
+                f"but report filename implies {report_implied_label!r}"
+            )
 
     return chosen, doc
 
@@ -2858,6 +3284,23 @@ def collect_hosttest(
         tmp_parent = os.path.abspath(os.path.expanduser(tmp_dir))
         if _path_is_within(repo_dir, tmp_parent):
             raise ValueError(f"--tmp-dir ({tmp_parent}) must not be inside or equal to --repo ({repo_dir})")
+    else:
+        for env_key in ("TMPDIR", "TEMP", "TMP"):
+            env_val = os.environ.get(env_key)
+            if env_val:
+                env_tmp = os.path.abspath(os.path.expanduser(env_val))
+                if _path_is_within(repo_dir, env_tmp):
+                    raise ValueError(
+                        f"{env_key} ({env_tmp}) must not be inside or equal to --repo ({repo_dir}); "
+                        "pass --tmp-dir outside --repo"
+                    )
+                break
+        effective_tmp = os.path.abspath(tempfile.gettempdir())
+        if _path_is_within(repo_dir, effective_tmp):
+            raise ValueError(
+                f"default temp directory ({effective_tmp}) must not be inside or equal to --repo ({repo_dir}); "
+                "pass --tmp-dir outside --repo"
+            )
 
     # Validate --previous up front before copying the repository or running CLI checks.
     prev_path = None
@@ -2885,19 +3328,16 @@ def collect_hosttest(
     )
 
     # Stale report guard: refuse reports whose mtime predates prepare timestamp.
-    if (
-        isinstance(baseline_doc, dict)
-        and isinstance(baseline_doc.get("prepared_at_epoch"), (int, float))
-        and os.path.isfile(report_path)
-    ):
+    if isinstance(baseline_doc, dict) and os.path.isfile(report_path):
         report_mtime = os.path.getmtime(report_path)
         prepared_epoch = float(baseline_doc["prepared_at_epoch"])
-        if report_mtime < prepared_epoch - 0.001:
+        if report_mtime < prepared_epoch - STALE_REPORT_TOLERANCE_SECONDS:
             raise ValueError(
                 f"stale report detected: {report_path} mtime ({report_mtime:.3f}) predates "
                 f"prepare time ({prepared_epoch:.3f}, {baseline_doc.get('prepared_at')})"
             )
 
+    is_git_repo = os.path.lexists(os.path.join(repo_dir, ".git"))
     audit_before = _snapshot_audit_guard(repo_dir)
 
     # Read ledger directly from repo_dir first (strictly validating baseline),
@@ -2939,6 +3379,7 @@ def collect_hosttest(
         "collected_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "repo": repo_dir,
         "report": report_path,
+        "is_git_repo": is_git_repo,
         "timed_out": bool(verify_to or check_to),
         "visible_sensitive_warnings": visible_sensitive_warnings,
         "measured": measured,
@@ -3004,7 +3445,7 @@ def build_parser():
     prep.add_argument(
         "--replace",
         action="store_true",
-        help="Replace existing targets owned by the same label's hosttest-owner.json (archives previous report).",
+        help="Replace existing owned targets safely (validates manifests, stages new copy before replacing, archives previous report).",
     )
     prep.add_argument("--focus", action="append", default=[], help="Observation focus sentence (repeatable).")
     prep.add_argument("--task-file", default=None, help="Optional file containing scenario business task text.")
@@ -3092,11 +3533,26 @@ def main(argv=None):
                 print(f"  Cleaned pre-existing AOCI assets:   {', '.join(info['cleaned_assets'])}")
             if info["rebound_host_configs"]:
                 print(f"  Rebound day2 host configs:          {', '.join(info['rebound_host_configs'])}")
+            rcf = info.get("rebind_changed_files") or {}
+            rcf_parts = (
+                [f"+{p}" for p in rcf.get("added", [])]
+                + [f"~{p}" for p in rcf.get("modified", [])]
+                + [f"-{p}" for p in rcf.get("removed", [])]
+            )
+            if rcf_parts:
+                print(f"  Files changed by rebinding:         {', '.join(rcf_parts)}")
             if info["self_check"]:
                 sc = info["self_check"]
+                pos_str = sc["positive"] if sc["positive"] is not None else "none"
+                scanned_str = ", ".join(sc["scanned"]) if sc["scanned"] else "(none)"
                 print(
-                    f"  Host-config self-check passed:      positive={sc['positive']} "
-                    f"scanned={', '.join(sc['scanned'])}"
+                    f"  Host-config self-check passed:      positive={pos_str} "
+                    f"scanned={scanned_str}"
+                )
+            if info.get("git_config_credential_warnings"):
+                print(
+                    "  WARNING credential-bearing git config keys in copy (values not printed): "
+                    + ", ".join(info["git_config_credential_warnings"])
                 )
             if info["visible_sensitive_warnings"]:
                 print(
@@ -3124,6 +3580,11 @@ def main(argv=None):
         led = summary["measured"]["ledger"]
         ver = summary["measured"]["verify"]
         chk = summary["measured"]["check"]
+        vis_scope_label = (
+            "git-visible sensitive-shaped files"
+            if summary.get("is_git_repo", True)
+            else "visible sensitive-shaped files (non-git repository)"
+        )
         if args.out:
             print(f"Wrote {SUMMARY_VERSION} to {os.path.abspath(os.path.expanduser(args.out))}")
             bl = led["baseline"]
@@ -3137,7 +3598,7 @@ def main(argv=None):
                 print(f"Ledger baseline: disabled (--no-baseline, total_events={led['total_events']})")
             if summary["visible_sensitive_warnings"]:
                 print(
-                    f"WARNING git-visible sensitive-shaped files ({len(summary['visible_sensitive_warnings'])}): "
+                    f"WARNING {vis_scope_label} ({len(summary['visible_sensitive_warnings'])}): "
                     + ", ".join(summary["visible_sensitive_warnings"])
                 )
             if summary["timed_out"]:
@@ -3160,7 +3621,7 @@ def main(argv=None):
             print(json.dumps(summary, indent=2, ensure_ascii=False))
             if summary["visible_sensitive_warnings"]:
                 print(
-                    "[hosttest] WARNING git-visible sensitive-shaped files: "
+                    f"[hosttest] WARNING {vis_scope_label}: "
                     + ", ".join(summary["visible_sensitive_warnings"]),
                     file=sys.stderr,
                 )

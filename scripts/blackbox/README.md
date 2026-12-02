@@ -403,32 +403,48 @@ python3 scripts/blackbox/hosttest.py prepare \
   (case-insensitive) or `.`, must not match `task-*.md` / `report-*.md`, and
   must not collide (casefolded) with the kit, task, or report paths. `prepare`
   records `<work>/<label>-kit/hosttest-owner.json`; if any target already
-  exists, `prepare` fails unless `--replace` is passed, and `--replace` refuses
-  to delete any path not listed in the same label's ownership manifest (or any
-  symlink, `--work` itself, or path outside `--work`), archives any prior
-  `report-<label>.md` to `report-<label>.md.prev-<UTC-timestamp>`, and clears
+  exists, `prepare` fails unless `--replace` is passed. With `--replace`,
+  own-label targets (`<label>-kit`, `task-<label>.md`, `report-<label>.md`)
+  must be listed in `<label>-kit/hosttest-owner.json`, and an existing copy
+  directory must be claimed by at least one ownership manifest under `--work`
+  (any unowned directory, symlink, `--work` itself, or path outside `--work` is
+  refused). A stale manifest is refused if another label's manifest claims the
+  same copy directory with a newer `prepared_at_epoch`; a new label may reuse an
+  owned slot with `--replace`, which invalidates `repo_dir` in the superseded
+  manifest after the new preparation succeeds. Replacement stages the new copy
+  and kit inside `--work` and rolls back all previous targets intact if cloning,
+  copying, rebinding, or self-checks fail; on success it archives any prior
+  `report-<label>.md` to `report-<label>.md.prev-<UTC-timestamp>` and clears
   read-only bits on Windows git objects.
 - `--scenario=first-build` creates a detached `git clone --no-hardlinks`,
   asserts git top-level equals the copy, removes all git remotes, clears any
-  pre-existing AOCI assets and host integration configs (without following
-  symlinks, and unlinking tracked symlinked host directories), and writes a
-  zero-offset `ledger-baseline.json`.
+  pre-existing AOCI assets and tracked host integration configs (including
+  `mcpServers.aoci` in `.cursor/mcp.json` and `servers.aoci` in
+  `.vscode/mcp.json`, without following symlinks and unlinking tracked symlinked
+  host directories), runs the negative path-leak self-check across known host
+  configs, and writes a zero-offset `ledger-baseline.json`.
 - `--scenario=day2` requires a standalone Git repository (top-level equal to
   `--source`; `--source` may live in the same `--work` directory as long as it
   does not overlap any of the four prepare targets). The copy contains strictly
-  `.git` + git-visible files (`git ls-files -co --exclude-standard`, symlinks
-  preserved) + `.aoci/`; git-ignored files are never copied, while files the
-  repository itself exposes to Git enter the copy verbatim (so `verify`/`check`
-  conclusions never change, and any sensitive-shaped filenames among them are
-  listed as warnings without opening their contents). After stripping remotes,
-  `.aoci/hooks/`, `.aoci/backups/`, and AOCI entries from any git-tracked host
-  configs (preserving unrelated user hooks and MCP servers), `prepare` rebinds
-  ONLY the requested `--host` (`init --agent claude [--hooks]` or AGY plugin),
+  `.git` (with `.git/worktrees` removed) + git-visible files (`git ls-files -co
+  --exclude-standard -z`, symlinks preserved, failing closed if any listed path
+  other than a worktree-deleted tracked file cannot be copied) + `.aoci/`;
+  git-ignored files are never copied, while files the repository itself exposes
+  to Git enter the copy verbatim (so `verify`/`check` conclusions never change,
+  and any sensitive-shaped filenames among them are listed as warnings without
+  opening their contents). After stripping remotes (and warning on any
+  credential-bearing local git config key names without printing their
+  values), `.aoci/hooks/`, `.aoci/backups/`, and AOCI entries from any
+  git-tracked host configs (`.mcp.json`, `.pi/mcp.json`, `opencode.json`,
+  `.cursor/mcp.json`, `.vscode/mcp.json`, `.claude/settings.json`,
+  `.codex/config.toml`, preserving unrelated user hooks and MCP servers),
+  `prepare` rebinds ONLY the requested `--host` (`init --agent claude [--hooks]`
+  or AGY plugin), prints the list of files added/modified/removed by rebinding,
   removes `*.backup.*` files, runs structured positive and negative path-leak
   self-checks across all known host config locations, and writes
   `<work>/<label>-kit/ledger-baseline.json` (with `byte_offset`, `line_count`,
-  `prefix_sha256`, `repo_realpath`, and `prepared_at`). Any failure cleans up
-  the newly created copy and kit directory before exiting.
+  `prefix_sha256`, `repo_realpath`, `label`, and `prepared_at`). Any failure
+  cleans up newly created staging/targets and preserves prior replaced targets.
 - `--database-note-file` embeds the caller's plain-text note verbatim and
   automatically adds the rule forbidding printing or writing credentials.
   `--timeout=<seconds>` controls per-command timeouts (default `120`s).
@@ -447,17 +463,43 @@ python3 scripts/blackbox/hosttest.py collect \
 ```
 
 `collect` first verifies there are no symlinks under `.aoci/` or AOCI index
-files and that `--out` and `--tmp-dir` lie outside `--repo`. Unless
+files and that `--out`, `--tmp-dir`, and the effective temp directory
+(`TMPDIR`/`TEMP`/`TMP` when `--tmp-dir` is omitted) lie outside `--repo`. Unless
 `--no-baseline` is explicitly passed, `collect` requires and validates
 `ledger-baseline.json` (from `--kit`, `--baseline`, or inferred `<label>-kit`):
-missing baseline, negative/invalid offset, mismatched `repo_realpath`, ledger
-shorter than baseline, prefix SHA-256 mismatch, or a report whose mtime
-predates `prepared_at` all fail closed. It then copies `--repo` using the same
-git-visible + `.aoci/` rule into a disposable temporary directory before
-invoking `aoci verify --json` and `aoci check --json`, deleting the temporary
-copy afterwards (on CLI timeout, partial results are still written and marked
-`timed_out: true`). It stores `measured` and `reported` separately, records any
-conflict in `mismatches`, prints metric deltas when `--previous` is supplied,
-and supports `--strict` to exit non-zero on parse errors, mismatches,
+missing baseline, negative/invalid offset, invalid or mismatched `repo_realpath`,
+missing or non-numeric `prepared_at_epoch`, missing or mismatched `label`,
+ledger shorter than baseline, prefix SHA-256 mismatch, or a report whose mtime
+predates `prepared_at` by more than 2 seconds all fail closed. It then copies
+`--repo` using the same git-visible + `.aoci/` rule into a disposable temporary
+directory before invoking `aoci verify --json` and `aoci check --json`, deleting
+the temporary copy afterwards (on CLI timeout, partial results are still written
+and marked `timed_out: true`). It stores `measured` and `reported` separately,
+records any conflict in `mismatches`, prints metric deltas when `--previous` is
+supplied, and supports `--strict` to exit non-zero on parse errors, mismatches,
 timeouts, or unaligned verification.
+
+### Known limitations
+
+- `.aoci/` is copied whole, including its git-ignored runtime files (Ledger,
+  fingerprints, drafts, transactions, database evidence); "ignored files are
+  never copied" applies to everything outside `.aoci/`.
+- The copy's `.git` is a byte copy with only remotes and `.git/worktrees`
+  removed: local branches, stashes, reflogs, git hooks, submodule URLs, and
+  non-remote config come with it, and submodule working trees arrive empty.
+- Rebinding edits the copy: tracked host configs are rewritten,
+  `.aoci/config.json` records the Claude integration, and a source never
+  integrated with Claude also gets the `.gitignore` block and a moved Baseline.
+- The self-check resolves literal paths in the listed host-config files only;
+  `~`/`$VAR` forms, colon-separated path lists, and other tools' config files
+  are not covered.
+- `strip_codex_aoci_config` removes AOCI's `# aoci:codex-compact-hook:v1` block
+  by consuming subsequent `[[hooks.SessionStart]]` and
+  `[[hooks.SessionStart.hooks]]` tables until the next unrelated TOML table
+  header, so a user's own `[[hooks.SessionStart]]` tables placed directly after
+  the AOCI hook block are also consumed.
+- Ownership manifest path matching uses `os.path.abspath` + `casefold`:
+  invoking `--replace` through a symlinked alias of `--work` is refused, and on
+  case-sensitive filesystems two directory names differing only in letter case
+  compare equal in manifest checks.
 
