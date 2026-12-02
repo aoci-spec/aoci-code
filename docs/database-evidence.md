@@ -186,6 +186,11 @@ use stable synthetic names because SQLite's catalog PRAGMAs do not expose
 their declared constraint names. Unique constraints use the backing index name.
 Views and SQLite-owned tables are excluded.
 
+In a column default, CRLF and LF inside a quoted string yield different
+fingerprints. Changing only SQL or comment line endings leaves the fingerprint
+unchanged. Older snapshots remain readable. If an older snapshot folded a
+literal CRLF to LF, review the corrected snapshot before accepting its digest.
+
 Selected virtual tables (including FTS), generated columns, CHECK constraints,
 DEFERRABLE clauses, ON CONFLICT clauses, STRICT or WITHOUT ROWID tables,
 expression or partial indexes, explicit column COLLATE clauses, and non-BINARY

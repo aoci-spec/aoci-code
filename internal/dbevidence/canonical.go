@@ -101,6 +101,10 @@ func allStringsUTF8(value reflect.Value) bool {
 }
 
 func canonicalizeTable(table *TableEvidence) error {
+	normalizeDefault := normalizeCatalogText
+	if table.Engine == EngineSQLite {
+		normalizeDefault = normalizeSQLiteDefault
+	}
 	for index := range table.Columns {
 		column := &table.Columns[index]
 		if column.Ordinal < 1 {
@@ -117,7 +121,7 @@ func canonicalizeTable(table *TableEvidence) error {
 		// MySQL COLUMN_DEFAULT can be an unquoted literal value. Its
 		// whitespace and line endings are data, not SQL formatting.
 		if column.DefaultExpression != nil && table.Engine != EngineMySQL {
-			normalized := normalizeCatalogText(*column.DefaultExpression)
+			normalized := normalizeDefault(*column.DefaultExpression)
 			column.DefaultExpression = &normalized
 		}
 		column.Identity = normalizeCatalogText(column.Identity)
