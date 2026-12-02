@@ -84,10 +84,14 @@ field.
 Every server collection uses one connection and one repeatable-read, read-only
 transaction with context cancellation and explicit timeouts. Production query
 text is centralized in the engine-specific query inventories under
-internal/dbevidence. Except for engine version, compatibility mode, and
+internal/dbevidence. Except for database identity, engine version, compatibility mode, and
 case-semantics facts, queries are limited to information_schema and the
 necessary PostgreSQL or openGauss pg_catalog objects. Collectors never query a
 user table, read rows, count rows, sample values, or execute DDL/DML.
+
+PostgreSQL compares current_database() with the declared database name before
+reading table metadata. A mismatch makes source inspect, snapshot, and live
+verify fail. The last saved Evidence and accepted Baseline remain available.
 
 SQLite uses one deferred read-only transaction over mode=ro with query_only
 and trusted_schema disabled. An authorizer permits only catalog reads and

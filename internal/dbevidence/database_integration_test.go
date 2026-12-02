@@ -118,6 +118,9 @@ func TestPostgreSQLRealCatalogCollectionAndDrift(t *testing.T) {
 		t.Fatalf("unexpected PostgreSQL unchanged report: %+v", unchanged.Summary)
 	}
 	assertPostgreSQLVisibilityBoundary(t, adminDSN, credentialSentinel, collector, source)
+	wrongDatabase := source
+	wrongDatabase.Database = "Postgres" // The live reader is connected to "postgres".
+	assertSourceErrorCode(t, collector, wrongDatabase, "unsupported_catalog_feature")
 	assertRealSourceFaults(t, EnginePostgreSQL, adminDSN, credentialSentinel, collector, source)
 	assertPostgreSQLCollectorInterruption(t, admin, readerDSN, collector, source)
 	assertSavedEvidenceSurvivesFailure(t, root, collector, source, first.SourceSnapshotSHA256)
