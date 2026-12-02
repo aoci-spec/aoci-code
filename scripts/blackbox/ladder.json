@@ -384,6 +384,18 @@
     "date": "2026-12-03",
     "evidence": ".aoci/dev-tools/gates-020rc9/index-quality.log (build/aoci-rc9 at the rc9 cut tree: 503 Entries, 10 floors, 0 broken)"
    }
+  },
+  {
+   "id": "hosttest",
+   "cadence": "release",
+   "command": "python3 scripts/blackbox/hosttest.py prepare --source=<repo> --label=<label> --binary=<release-aoci> --readme=<release-readme> --scenario=first-build|day2 && python3 scripts/blackbox/hosttest.py collect --repo=<work>/<label> --report=<work>/report-<label>.md --binary=<release-aoci> --out=<work>/summary-<label>.json",
+   "proves": "A real coding-assistant host session using only the release binary and accompanying README completes a first-build or day-2 maintenance lifecycle on an isolated real repository, with objective Ledger and CLI verification separated from model-reported friction and outcome fields",
+   "preconditions": [
+    "a person opens a fresh coding-assistant host session inside the prepared isolated repository directory",
+    "a release aoci binary, its accompanying README, and a local real repository clone"
+   ],
+   "runs_in": [],
+   "last_verified": null
   }
  ]
 }

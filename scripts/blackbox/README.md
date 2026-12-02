@@ -360,3 +360,55 @@ python3 scripts/blackbox/realrepo.py RuoYi build/aoci --label=rc21 --ignored-tre
 python3 scripts/blackbox/realrepo.py /path/to/any/clone build/aoci --label=rc21
 ```
 
+## Real-host testing
+
+`hosttest.py` automates the setup and result collection around a real coding
+assistant session that acts as a regular user holding only the published `aoci`
+binary and its accompanying README. It is a release-cadence ladder contract
+(`hosttest` in `ladder.json`) because a person still opens a fresh host session
+in the prepared directory and performs any host-level approvals.
+
+1. **Prepare** an isolated repository copy, release kit (`<work>/<label>-kit/`),
+   and bilingual task sheet (`--locale=en-US` or `zh-CN`) with the required
+   `hosttest-result/v1` fenced JSON block:
+
+```bash
+python3 scripts/blackbox/hosttest.py prepare \
+  --source=/path/to/real-repo \
+  --label=rc9-ruoyi \
+  --binary=/path/to/release/aoci \
+  --readme=/path/to/release/README.md \
+  --scenario=first-build \
+  --work=~/aoci-hosttest \
+  --locale=en-US \
+  --focus="Check first-run onboarding guidance"
+```
+
+- `--scenario=first-build` creates a detached `git clone --no-hardlinks`,
+  removes all git remotes, and clears any pre-existing AOCI assets so the host
+  starts clean.
+- `--scenario=day2` copies an already-indexed directory wholesale (preserving
+  its AOCI assets) while removing git remotes, and accepts `--task-file` for
+  the business task text.
+- `--database-note-file` embeds the caller's plain-text note verbatim and
+  automatically adds the rule forbidding printing or writing credentials; the
+  script itself never reads `.env` files or database credentials.
+
+2. **Collect** objective facts and model-reported results into
+   `hosttest-summary/v1` after the host session finishes writing its report:
+
+```bash
+python3 scripts/blackbox/hosttest.py collect \
+  --repo=~/aoci-hosttest/rc9-ruoyi \
+  --report=~/aoci-hosttest/report-rc9-ruoyi.md \
+  --binary=/path/to/release/aoci \
+  --previous=~/aoci-hosttest/summary-rc8-ruoyi.json \
+  --out=~/aoci-hosttest/summary-rc9-ruoyi.json
+```
+
+`collect` reads `.aoci/ledger.jsonl` before invoking `aoci verify --json` and
+`aoci check --json` so its own CLI checks never skew Ledger timestamps or call
+counts. It stores `measured` and `reported` separately, records any conflict in
+`mismatches`, reports missing or malformed result blocks cleanly without
+crashing, and prints metric deltas when `--previous` is supplied.
+
