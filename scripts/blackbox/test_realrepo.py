@@ -1487,6 +1487,19 @@ class RealRepoDatabaseTests(unittest.TestCase):
         self.assertEqual(removed, ["aoci-realrepo-mysql-dead1111", "aoci-realrepo-mysql-nopid222"])
         self.assertEqual(removed_calls, ["aoci-realrepo-mysql-dead1111", "aoci-realrepo-mysql-nopid222"])
 
+    def test_pid_liveness_never_signals_on_windows(self):
+        # os.kill(pid, 0) terminates the target on Windows, so the probe must
+        # take the query-only path there.
+        from unittest.mock import patch
+
+        with patch.object(DB.os, "name", "nt"), \
+                patch.object(DB.os, "kill", side_effect=AssertionError("os.kill used as a probe on Windows")), \
+                patch.object(DB, "_windows_pid_is_alive", return_value=False) as probe:
+            self.assertFalse(DB._pid_is_alive(424242))
+            probe.assert_called_once_with(424242)
+        self.assertTrue(DB._pid_is_alive(os.getpid()))
+        self.assertFalse(DB._pid_is_alive(0))
+
     def test_sweep_stale_secret_dirs_enforces_prefix_owner_type_and_liveness(self):
         from unittest.mock import patch
 
@@ -1526,7 +1539,9 @@ class RealRepoDatabaseTests(unittest.TestCase):
                 removed = DB.sweep_stale_secret_dirs(
                     temp_root=tmp,
                     active_dirs=[str(active_dir)],
-                    owner_uid=os.getuid() if hasattr(os, "getuid") else 1000,
+                    # The directory's own recorded owner, so the check also runs
+                    # where os.getuid does not exist and st_uid is always 0.
+                    owner_uid=real_lstat(tmp).st_uid,
                     pid_alive_fn=lambda pid: pid == 424242,
                 )
 

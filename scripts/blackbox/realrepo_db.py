@@ -43,12 +43,38 @@ def current_owner_id():
     return os.environ.get("USERNAME") or getpass.getuser()
 
 
+def _windows_pid_is_alive(pid):
+    """Query a Windows process without signalling it; unknown reads as alive."""
+    try:
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            # 87 = ERROR_INVALID_PARAMETER: no such process. Anything else
+            # (access denied included) is treated as alive, so nothing is swept.
+            return ctypes.get_last_error() != 87
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - a failed probe must never look dead
+        return True
+
+
 def _pid_is_alive(pid):
     """Return True if a local process with the given positive PID appears alive."""
     if not isinstance(pid, int) or pid <= 0:
         return False
     if pid == os.getpid():
         return True
+    if os.name == "nt":
+        # os.kill(pid, 0) is not a probe on Windows: any signal other than the
+        # two console events terminates the target process.
+        return _windows_pid_is_alive(pid)
     try:
         os.kill(pid, 0)
         return True
