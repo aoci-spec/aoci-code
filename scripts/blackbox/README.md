@@ -389,26 +389,41 @@ python3 scripts/blackbox/hosttest.py prepare \
   restarts or reloads after `aoci init` writes `.mcp.json`.
 - `--host=agy` additionally generates a test-preparation workspace plugin at
   `.agents/plugins/aoci/{plugin.json,mcp_config.json}` (with explicit
-  `--repo <isolated-repo>` and a label-unique server name pointing at the
-  staged kit binary) and tailors the human-step instructions to opening a fresh
-  AGY conversation in the isolated directory. Those plugin files are harness
-  preparation artifacts, not an AOCI product feature.
+  `--repo <isolated-repo>` and a collision-free label-hashed server name
+  pointing at the staged kit binary) and tailors the human-step instructions to
+  opening a fresh Google Antigravity (AGY) conversation in the isolated
+  directory. Google Antigravity (AGY) is simply one host supported by this test
+  harness, and those generated plugin files are harness preparation artifacts,
+  not an AOCI product feature.
 - `--dir-name=<name>` places the isolated repository copy at `<work>/<name>`
   instead of `<work>/<label>`, while keeping `<work>/<label>-kit/`,
   `task-<label>.md`, and `report-<label>.md` named after `--label` (useful when
-  reusing a fixed host project slot such as `--dir-name=active`). If the target
-  directory already exists, `prepare` fails unless `--replace` is passed, and
-  `--replace` refuses to delete any symlink, `--work` itself, or any path
-  resolving outside `--work`.
+  reusing a fixed host project slot such as `--dir-name=active`). Both `--label`
+  and `--dir-name` must match `[A-Za-z0-9._-]+`, must not end with `-kit`, and
+  must not collide with the kit, task, or report paths. If the target directory,
+  kit directory, or task sheet already exists, `prepare` fails unless
+  `--replace` is passed, and `--replace` refuses to delete any symlink, `--work`
+  itself, or any path resolving outside `--work`.
 - `--scenario=first-build` creates a detached `git clone --no-hardlinks`,
-  removes all git remotes, and clears any pre-existing AOCI assets so the host
-  starts clean.
-- `--scenario=day2` copies an already-indexed directory wholesale (preserving
-  its AOCI assets) while removing git remotes, and accepts `--task-file` for
+  removes all git remotes, and clears any pre-existing AOCI assets and host
+  integration configs (`.mcp.json`, `.pi/mcp.json`, `.codex/config.toml`,
+  `opencode.json`, `.claude/settings.json`, `.agents/plugins/aoci`, and the
+  managed block in `AGENTS.md`, without following symlinks) so the host starts
+  clean.
+- `--scenario=day2` copies a standalone already-indexed directory (refusing
+  linked git worktrees and nested `--work`/`--source` layouts, and excluding
+  git-ignored sensitive files such as `.env`, keys, and certificates while
+  printing only excluded filenames), removes git remotes, rebinds any copied
+  host configs to the isolated copy and kit binary via `aoci --repo <copy> init
+  --agent <agent> [--hooks]` followed by a strict self-check that no host
+  config still references `--source`, records `<work>/<label>-kit/ledger-baseline.json`
+  so `collect` counts only post-prepare events, and accepts `--task-file` for
   the business task text.
 - `--database-note-file` embeds the caller's plain-text note verbatim and
-  automatically adds the rule forbidding printing or writing credentials; the
-  script itself never reads `.env` files or database credentials.
+  automatically adds the rule forbidding printing or writing credentials.
+  `hosttest.py` never opens or reads `.env` or credential file contents and
+  excludes git-ignored sensitive files from both `day2` copies and `collect`
+  temporary copies.
 
 2. **Collect** objective facts and model-reported results into
    `hosttest-summary/v1` after the host session finishes writing its report:
@@ -422,11 +437,19 @@ python3 scripts/blackbox/hosttest.py collect \
   --out=~/aoci-hosttest/summary-rc9-ruoyi.json
 ```
 
-`collect` reads `.aoci/ledger.jsonl` directly and then copies `--repo` into a
-disposable temporary directory before invoking `aoci verify --json` and
-`aoci check --json`, deleting the temporary copy afterwards. That keeps the
-tested repository strictly write-free even when Ledger or Verify History writes
-are enabled. It stores `measured` and `reported` separately, records any
-conflict in `mismatches`, reports missing or malformed result blocks cleanly
-without crashing, and prints metric deltas when `--previous` is supplied.
+`collect` first verifies there are no symlinks under `.aoci/` or AOCI index
+files, reads `.aoci/ledger.jsonl` starting after any recorded prepare baseline
+(auto-discovered from `<label>-kit/ledger-baseline.json` or passed via
+`--baseline`), and copies `--repo` (excluding git-ignored sensitive files) into
+a disposable temporary directory (`--tmp-dir` optional) before invoking
+`aoci verify --json` and `aoci check --json`, deleting the temporary copy
+afterwards. That keeps the tested repository strictly write-free even when
+Ledger or Verify History writes are enabled. It stores `measured` (including
+`maintain_calls`, `maintain_distinct_batches`, `update_batches_applied`,
+`agent_events_from`/`agent_events_to`, and last-chain overview counts) and
+`reported` separately, records any conflict in `mismatches`, reports missing,
+unfilled-template, unclosed-fence, unsupported-version, or malformed result
+blocks cleanly without crashing, prints metric deltas when `--previous` is
+supplied, and supports `--strict` to exit non-zero on parse errors,
+mismatches, or unaligned verification.
 
