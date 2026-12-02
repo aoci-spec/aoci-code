@@ -35,6 +35,7 @@ def sample_report(
         "mcp_calls": 50,
         "sibling_deliveries": 16,
         "maintain_bytes_max": 23000,
+        "maintain_bytes_avg": 16700,
         "over_budget_rounds": 0,
         "entries_written": 512,
         "seconds": 12.0,
@@ -51,6 +52,7 @@ def sample_report(
         "mcp_calls": 8,
         "sibling_deliveries": 2,
         "maintain_bytes_max": 22500,
+        "maintain_bytes_avg": 18800,
         "over_budget_rounds": 0,
         "entries_written": 47,
         "seconds": 2.0,
@@ -195,6 +197,32 @@ class RealRepoCompareTests(unittest.TestCase):
         comp = realrepo.compare_reports(curr, base, "/tmp/RuoYi-rc9.json")
         self.assertFalse(comp["passed"])
         self.assertTrue(any("first_build.entries_written: 512 -> 510 (-2)" in r for r in comp["regressions"]))
+
+    def test_maintain_bytes_max_and_avg_are_advisory_only(self):
+        base = sample_report()
+        curr = sample_report(
+            label="rc10",
+            fb_overrides={"maintain_bytes_max": 23850, "maintain_bytes_avg": 17500},
+            uw_overrides={"maintain_bytes_max": 23900, "maintain_bytes_avg": 19500},
+        )
+        comp = realrepo.compare_reports(curr, base, "/tmp/RuoYi-rc9.json")
+        self.assertEqual(comp["status"], "pass")
+        self.assertTrue(comp["passed"])
+        self.assertEqual(comp["regressions"], [])
+        self.assertEqual(comp["phases"]["first_build"]["bytes"]["maintain_bytes_max"]["delta"], 850)
+        self.assertEqual(comp["phases"]["first_build"]["bytes"]["maintain_bytes_avg"]["delta"], 800)
+        rendered = realrepo.format_comparison(comp)
+        self.assertIn("first_build bytes (advisory)", rendered)
+        self.assertIn("maintain_bytes_max=23000->23850(+850", rendered)
+        self.assertIn("maintain_bytes_avg=16700->17500(+800", rendered)
+
+    def test_over_budget_rounds_increase_still_fails(self):
+        base = sample_report()
+        curr = sample_report(label="rc10", fb_overrides={"over_budget_rounds": 1})
+        comp = realrepo.compare_reports(curr, base, "/tmp/RuoYi-rc9.json")
+        self.assertEqual(comp["status"], "fail")
+        self.assertFalse(comp["passed"])
+        self.assertTrue(any("first_build.over_budget_rounds: 0 -> 1 (+1)" in r for r in comp["regressions"]))
 
     def test_directory_resolution_prefers_summary_and_handles_multi_label_dir(self):
         with tempfile.TemporaryDirectory() as tmp:

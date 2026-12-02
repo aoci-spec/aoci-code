@@ -394,14 +394,15 @@ absent (honoring ambient `https_proxy`).
 report JSON and one `summary.json` into `--evidence=DIR` and exiting non-zero
 if any leg fails. `--compare=<report.json or evidence-dir>` compares
 deterministic `first_build` and `update_wave` counts (`rounds`, `mcp_calls`,
-`sibling_deliveries`, `maintain_bytes_max`, `over_budget_rounds`,
-`entries_written`) plus strict `overview.full.chunk_count` and
-`overview.compaction_reload.chunk_count` against a previous release and fails
-on regression unless `--accept-regression="<reason>"` records the reason in the
-report; timings (`seconds`, `call_seconds`), Overview byte/timing stats, and
-`overview.delta` mode/fallback changes are advisory only and never fail, and
-fields or sections absent from an older baseline (such as `overview` in rc9
-records) are skipped with a note.
+`sibling_deliveries`, `over_budget_rounds`, `entries_written`) plus strict
+`overview.full.chunk_count` and `overview.compaction_reload.chunk_count`
+against a previous release and fails on regression unless
+`--accept-regression="<reason>"` records the reason in the report;
+`maintain_bytes_max` and `maintain_bytes_avg` (where `over_budget_rounds` is
+the hard transport-budget gate), timings (`seconds`, `call_seconds`), Overview
+byte/timing stats, and `overview.delta` mode/fallback changes are advisory only
+and print deltas without failing, and fields or sections absent from an older
+baseline (such as `overview` in rc9 records) are skipped with a note.
 
 ```bash
 export AOCI_REALREPO_SOURCES=~/aoci-demo-cand        # directory holding the clones

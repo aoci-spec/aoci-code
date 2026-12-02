@@ -58,17 +58,20 @@ LONG_S = (
 )
 
 # Deterministic metrics compared between releases for first_build and update_wave.
-# Higher counts are regressions for the first five; any change is a regression
-# for entries_written on the same frozen repository.
+# Higher counts are regressions for the first four (over_budget_rounds is the
+# hard transport-budget gate); any change is a regression for entries_written
+# on the same frozen repository. maintain_bytes_max and maintain_bytes_avg are
+# advisory only because they fluctuate near the budget ceiling with clone label
+# length and batch ordering.
 COMPARE_PHASES = ("first_build", "update_wave")
 DETERMINISTIC_METRICS = (
     ("rounds", "max"),
     ("mcp_calls", "max"),
     ("sibling_deliveries", "max"),
-    ("maintain_bytes_max", "max"),
     ("over_budget_rounds", "max"),
     ("entries_written", "equal"),
 )
+ADVISORY_BYTE_METRICS = ("maintain_bytes_max", "maintain_bytes_avg")
 
 RELEASE_MATRIX = (
     {"id": "ruoyi-fetch", "repo": "RuoYi", "label_suffix": "", "play": "fetch", "author_delay": 0.0},
@@ -237,7 +240,7 @@ def compare_reports(current, baseline, baseline_path, accept_regression=None):
     for phase in COMPARE_PHASES:
         curr_phase = current.get(phase)
         base_phase = baseline.get(phase)
-        phase_info = {"metrics": {}, "timings": {}, "skipped": []}
+        phase_info = {"metrics": {}, "bytes": {}, "timings": {}, "skipped": []}
         if not isinstance(curr_phase, dict):
             note = f"{phase}: missing in current report"
             skipped.append(note)
@@ -274,6 +277,27 @@ def compare_reports(current, baseline, baseline_path, accept_regression=None):
             }
             if regressed:
                 regressions.append(f"{phase}.{field}: {bval} -> {cval} ({delta:+d})")
+
+        # Byte comparisons: advisory only, never fail (over_budget_rounds is the hard gate).
+        for field in ADVISORY_BYTE_METRICS:
+            if field not in base_phase or base_phase.get(field) is None:
+                note = f"{phase}.{field}: missing in baseline"
+                skipped.append(note)
+                phase_info["skipped"].append(note)
+                continue
+            if field not in curr_phase or curr_phase.get(field) is None:
+                note = f"{phase}.{field}: missing in current report"
+                skipped.append(note)
+                phase_info["skipped"].append(note)
+                continue
+            bval = base_phase[field]
+            cval = curr_phase[field]
+            phase_info["bytes"][field] = {
+                "baseline": bval,
+                "current": cval,
+                "delta": cval - bval,
+                "pct_change": _pct_delta(float(bval), float(cval)),
+            }
 
         # Timing comparisons: advisory only, never fail.
         if "seconds" in base_phase and base_phase.get("seconds") is not None and curr_phase.get("seconds") is not None:
@@ -539,6 +563,17 @@ def format_comparison(comp):
                 tag = "!" if m["status"] == "regression" else ""
                 parts.append(f"{field}={m['baseline']}->{m['current']}({m['delta']:+d}){tag}")
             lines.append(f"  {phase} counts: " + ", ".join(parts))
+        byte_stats = pinfo.get("bytes") or {}
+        if byte_stats:
+            bparts = []
+            for field in ADVISORY_BYTE_METRICS:
+                if field not in byte_stats:
+                    continue
+                b = byte_stats[field]
+                pct = f", {b['pct_change']:+.1f}%" if b["pct_change"] is not None else ""
+                bparts.append(f"{field}={b['baseline']}->{b['current']}({b['delta']:+d}{pct})")
+            if bparts:
+                lines.append(f"  {phase} bytes (advisory): " + ", ".join(bparts))
         timings = pinfo.get("timings") or {}
         tparts = []
         if "seconds" in timings:
