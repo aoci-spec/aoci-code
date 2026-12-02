@@ -346,18 +346,34 @@ moment, which is what found the three-session defects of 2026-11;
 compare by wall clock, `--bare` submits only path and Entry; `rounds` counts
 no-argument Maintains and `sibling_deliveries` the rest), touches a wave of files and re-aligns, runs
 one cognition optimization batch, and probes the PreToolUse hook on an
-indexed file, with
-every Maintain response measured against the transport budget. Template
+indexed file, with every Maintain response measured against the clone's
+effective `maintain_transport_budget_bytes` (read from `aoci config get`).
+Options are parsed with `argparse` (both `--opt=value` and `--opt value` work;
+unknown options fail instead of becoming positional arguments). Template
 Entries carry no semantics, so the track proves transport, batching, alignment
 and timing on real trees, never cognition quality. It is a release-cadence
 ladder entry, not a CI gate: it needs local clones and a few minutes per
-repository. The release record compares RuoYi and excalidraw against the
-previous release.
+repository.
+
+`--matrix=release` runs all four release legs in one command (`RuoYi` fetch,
+`excalidraw` fetch, `excalidraw` `--play=alone --author-delay=0.1`, and
+`excalidraw` `--play=concurrent --author-delay=0.1`), writing every per-run
+report JSON and one `summary.json` into `--evidence=DIR` and exiting non-zero
+if any leg fails. `--compare=<report.json or evidence-dir>` compares
+deterministic `first_build` and `update_wave` counts (`rounds`, `mcp_calls`,
+`sibling_deliveries`, `maintain_bytes_max`, `over_budget_rounds`,
+`entries_written`) against a previous release and fails on regression unless
+`--accept-regression="<reason>"` records the reason in the report; timings
+(`seconds`, `call_seconds`) print percentage changes only and never fail, and
+fields absent from an older baseline are skipped with a note.
 
 ```bash
 export AOCI_REALREPO_SOURCES=~/aoci-demo-cand        # directory holding the clones
-python3 scripts/blackbox/realrepo.py RuoYi build/aoci --label=rc21 --ignored-tree=3000
-python3 scripts/blackbox/realrepo.py /path/to/any/clone build/aoci --label=rc21
+python3 scripts/blackbox/realrepo.py --matrix=release build/aoci-<label> --label=<label> \
+  --evidence=.aoci/dev-tools/gates-<label>/realrepo \
+  --compare=.aoci/dev-tools/gates-<prev>/realrepo
+python3 scripts/blackbox/realrepo.py RuoYi build/aoci --label=rc10 --evidence=/tmp/ev --compare=/path/to/RuoYi-rc9.json
+python3 scripts/blackbox/realrepo.py /path/to/any/clone build/aoci --label=rc10
 ```
 
 ## Real-host testing
