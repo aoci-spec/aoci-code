@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -62,6 +63,53 @@ var exchangeAtomicPathsPlatform = exchangeAtomicPaths
 // refused because the volume lacks the platform's atomic replacement (ReFS
 // on Windows, #210). The bracketed suffix names the file system.
 const AtomicExchangeUnsupportedFilesystem = "atomic_exchange_unsupported_filesystem"
+
+type atomicCASOperationError struct {
+	operation string
+	error
+}
+
+func (err *atomicCASOperationError) Unwrap() error { return err.error }
+
+type unsupportedAtomicExchangeFilesystemError struct {
+	name string
+	error
+}
+
+func (err *unsupportedAtomicExchangeFilesystemError) Unwrap() error { return err.error }
+
+// AtomicCASFailureFacts returns the failed CAS operation and bounded machine
+// facts without copying native error text or filesystem paths.
+func AtomicCASFailureFacts(err error) string {
+	var failure *atomicCASOperationError
+	if !errors.As(err, &failure) {
+		return ""
+	}
+	facts := "operation=" + failure.operation
+	var unsupported *unsupportedAtomicExchangeFilesystemError
+	switch {
+	case errors.As(err, &unsupported):
+		facts += " " + AtomicExchangeUnsupportedFilesystem
+		name := unsupported.name
+		if len(name) <= 32 && name != "" && !strings.ContainsFunc(name, func(r rune) bool {
+			return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9')
+		}) {
+			facts += "[" + name + "]"
+		}
+		facts += " required_filesystem=NTFS"
+	case errors.Is(err, ErrLockTimeout):
+		facts += " reason=lock_timeout"
+	case errors.Is(err, ErrAtomicCASRecovery):
+		facts += " reason=recovery_required"
+	case errors.Is(err, os.ErrPermission):
+		facts += " reason=permission_denied"
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) && errno != 0 {
+		facts += fmt.Sprintf(" os_error=%d", errno)
+	}
+	return facts
+}
 
 var beforeAtomicCreatePublish = func(string) {}
 var publishAtomicCreatePlatform = publishAtomicCreate
@@ -259,19 +307,19 @@ func AtomicWriteCAS(targetPath string, data []byte, expectedSHA256 string) error
 	}
 	absTarget, err := filepath.Abs(targetPath)
 	if err != nil {
-		return fmt.Errorf("解析CAS目标路径失败: %w", err)
+		return &atomicCASOperationError{"resolve_target", fmt.Errorf("解析CAS目标路径失败: %w", err)}
 	}
 	lockPath := atomicCASLockPath(absTarget)
 	lock, err := acquireLockWith(lockPath, DefaultLockTimeout, 0)
 	if err != nil {
-		return fmt.Errorf("获取CAS互斥锁失败: %w", err)
+		return &atomicCASOperationError{"acquire_lock", fmt.Errorf("获取CAS互斥锁失败: %w", err)}
 	}
 	defer lock.Release()
 
 	intentPath := absTarget + ".aoci-cas.intent"
 	swapPath := absTarget + ".aoci-cas.swap"
 	if err := recoverAtomicCAS(absTarget, swapPath, intentPath); err != nil {
-		return err
+		return &atomicCASOperationError{"settle_recovery", err}
 	}
 	currentSHA, err := atomicFileSHA256(absTarget)
 	if err != nil || currentSHA != expectedSHA256 {
@@ -279,7 +327,7 @@ func AtomicWriteCAS(targetPath string, data []byte, expectedSHA256 string) error
 	}
 	targetInfo, err := os.Stat(absTarget)
 	if err != nil {
-		return fmt.Errorf("读取CAS目标权限失败: %w", err)
+		return &atomicCASOperationError{"stat_target", fmt.Errorf("读取CAS目标权限失败: %w", err)}
 	}
 	targetPerm := targetInfo.Mode().Perm()
 	newDigest := sha256.Sum256(data)
@@ -296,12 +344,12 @@ func AtomicWriteCAS(targetPath string, data []byte, expectedSHA256 string) error
 	// recoverAtomicCAS clears with zero writes; the other order left a swap
 	// without an intent, which recovery refuses forever (audit G1-01).
 	if err := AtomicWrite(intentPath, intentData); err != nil {
-		return fmt.Errorf("写入CAS恢复意图失败: %w", err)
+		return &atomicCASOperationError{"write_intent", fmt.Errorf("写入CAS恢复意图失败: %w", err)}
 	}
 	afterAtomicCASIntent(absTarget)
 	if err := atomicWriteWithPerm(swapPath, data, &targetPerm); err != nil {
 		_ = os.Remove(intentPath)
-		return fmt.Errorf("准备CAS交换文件失败: %w", err)
+		return &atomicCASOperationError{"stage_swap", fmt.Errorf("准备CAS交换文件失败: %w", err)}
 	}
 
 	beforeAtomicCASExchange(absTarget)
@@ -312,9 +360,9 @@ func AtomicWriteCAS(targetPath string, data []byte, expectedSHA256 string) error
 			return nil
 		}
 		if recoveryErr != nil {
-			return recoveryErr
+			return &atomicCASOperationError{"settle_recovery", recoveryErr}
 		}
-		return fmt.Errorf("%w: 原子交换目标失败: %v", ErrAtomicCASUnavailable, err)
+		return &atomicCASOperationError{"exchange", fmt.Errorf("%w: 原子交换目标失败: %w", ErrAtomicCASUnavailable, err)}
 	}
 	capturedSHA, err := atomicFileSHA256(swapPath)
 	if err != nil {

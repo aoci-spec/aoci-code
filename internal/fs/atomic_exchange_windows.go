@@ -43,8 +43,11 @@ func exchangeAtomicPaths(first, second string) error {
 		// performs it (#210). Name the volume instead of leaving a failure
 		// that reads like a lock or permission problem.
 		if name := volumeFileSystemName(first); name != "" && !strings.EqualFold(name, "NTFS") {
-			return fmt.Errorf("%s[%s]: this volume does not support the atomic file replacement AOCI's governed writes need; keep the repository on an NTFS volume (ReplaceFileW: %w)",
-				AtomicExchangeUnsupportedFilesystem, name, callErr)
+			return &unsupportedAtomicExchangeFilesystemError{
+				name: name,
+				error: fmt.Errorf("%s[%s]: this volume does not support the atomic file replacement AOCI's governed writes need; keep the repository on an NTFS volume (ReplaceFileW: %w)",
+					AtomicExchangeUnsupportedFilesystem, name, callErr),
+			}
 		}
 		return fmt.Errorf("ReplaceFileW失败: %w", callErr)
 	}

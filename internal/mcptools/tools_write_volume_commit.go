@@ -1468,7 +1468,13 @@ func commitCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan
 				if errors.Is(writeErr, afs.ErrAtomicCASConflict) {
 					code = errWriteConflict
 				}
-				return "", false, &Fail{Code: code, Msg: writeMessage("entry.batch.index_write_failed", localeSafeWriteDetail(writeErr.Error())), Hint: writeMessage("entry.write.hint.disk_permissions")}
+				detail := afs.AtomicCASFailureFacts(writeErr)
+				if detail == "" {
+					detail = localeSafeWriteDetail(writeErr.Error())
+				} else {
+					detail = writeMessage("entry.write.localized_detail_with_facts", detail)
+				}
+				return "", false, &Fail{Code: code, Msg: writeMessage("entry.batch.index_write_failed", detail), Hint: writeMessage("entry.write.hint.disk_permissions")}
 			}
 			volumePlan.formalWritesStarted = true
 			return writeMessage("entry.volume.recovery_required"), false, nil
