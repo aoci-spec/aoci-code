@@ -104,6 +104,12 @@ func TestCatalogQueriesStayInsideMetadataBoundary(t *testing.T) {
 	}
 }
 
+func TestPostgreSQLFactsPinTransactionSearchPath(t *testing.T) {
+	if !strings.Contains(postgresFactsSQL, "pg_catalog.set_config('search_path', 'pg_catalog', true)") {
+		t.Fatal("PostgreSQL catalog queries must use a transaction-local pg_catalog search_path")
+	}
+}
+
 func TestOpenGaussUnsupportedConstraintStateUsesNativeMatchDefault(t *testing.T) {
 	if !strings.Contains(openGaussUnsupportedSQL, "k.confmatchtype <> 'u'") || strings.Contains(openGaussUnsupportedSQL, "k.confmatchtype <> 's'") {
 		t.Fatal("openGauss default MATCH UNSPECIFIED catalog code was treated as unsupported")
