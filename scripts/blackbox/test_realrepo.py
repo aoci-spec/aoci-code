@@ -957,15 +957,24 @@ class RealRepoDatabaseTests(unittest.TestCase):
         )
         self.assertTrue(comp_adv["passed"])
 
-        # Higher rounds or changed table counts fail.
+        # Higher rounds, changed table counts, or over-budget rounds fail.
         comp_fail = realrepo.compare_reports(
-            with_db(sample_report(label="tb3"), rounds=3, written=31),
-            with_db(sample_report(label="tb2"), rounds=2, written=32),
+            with_db(sample_report(label="tb3"), rounds=3, written=31, removed=0),
+            with_db(sample_report(label="tb2"), rounds=2, written=32, removed=1),
             "/tmp/base.json",
         )
         self.assertFalse(comp_fail["passed"])
         self.assertTrue(any("database.initial_build.rounds: 2 -> 3 (+1)" in r for r in comp_fail["regressions"]))
         self.assertTrue(any("database.initial_build.entries_written: 32 -> 31 (-1)" in r for r in comp_fail["regressions"]))
+        self.assertTrue(any("database.drift_wave.entries_removed: 1 -> 0 (-1)" in r for r in comp_fail["regressions"]))
+
+        over_curr = with_db(sample_report(label="tb3"))
+        over_curr["database"]["initial_build"]["over_budget_rounds"] = 1
+        over_curr["database"]["drift_wave"]["over_budget_rounds"] = 1
+        comp_over = realrepo.compare_reports(over_curr, with_db(sample_report(label="tb2")), "/tmp/base.json")
+        self.assertFalse(comp_over["passed"])
+        self.assertTrue(any("database.initial_build.over_budget_rounds: 0 -> 1 (+1)" in r for r in comp_over["regressions"]))
+        self.assertTrue(any("database.drift_wave.over_budget_rounds: 0 -> 1 (+1)" in r for r in comp_over["regressions"]))
 
         # Lower rounds (improvement) pass and mark improved.
         comp_imp = realrepo.compare_reports(
@@ -983,6 +992,8 @@ class RealRepoDatabaseTests(unittest.TestCase):
             "README.md[CD3T]: F:Project readme | R:- | A:- | S:-\n"
             "===Primary tables/database://primary/aoci_realrepo/===\n"
             "sys_user[EB5T]: F:Stores sys user records | R:- | A:- | S:-\n"
+            "===Malformed/database://primary/aoci_realrepo/ (trailing note)===\n"
+            "ignored_table[EB5T]: F:Ignored | R:- | A:- | S:-\n"
             "<<<AOCI_OVERVIEW_BODY_END/v1 scope=all>>>\n"
         )
         self.assertEqual(
@@ -992,6 +1003,343 @@ class RealRepoDatabaseTests(unittest.TestCase):
                 ("database://primary/aoci_realrepo/sys_user", "EB5T", "Stores sys user records"),
             ],
         )
+
+    def test_overview_parser_duplicate_hash_annotated_header_truncated_root_and_subdir_delta(self):
+        # 1. Duplicate #-prefixed entries in the same section collapse to last copy (parser.go:307-321).
+        dup_body = (
+            "===/<repository>/===\n"
+            "#dup.txt[CG5T]: F:Stale comment copy | R:- | A:- | S:-\n"
+            "#dup.txt[CG5T]: F:Active last copy | R:- | A:- | S:-\n"
+            "a.go[CG5T]: F:Alpha | R:- | A:- | S:-\n"
+        )
+        self.assertEqual(
+            OV.parse_entry_sequence(dup_body),
+            [
+                ("#dup.txt", "CG5T", "Active last copy"),
+                ("a.go", "CG5T", "Alpha"),
+            ],
+        )
+
+        # 2. Annotated directory header strips trailing note (parser.go matchDirHeader).
+        ann_body = (
+            "===/old/repo/===\n"
+            "main.go[CG5T]: F:Main | R:- | A:- | S:-\n"
+            "===/old/repo/pkg/ (pkg note)===\n"
+            "u.go[CG5T]: F:Util | R:- | A:- | S:-\n"
+        )
+        self.assertEqual(
+            OV.parse_entry_sequence(ann_body),
+            [
+                ("main.go", "CG5T", "Main"),
+                ("pkg/u.go", "CG5T", "Util"),
+            ],
+        )
+
+        # 3. Truncated legacy root (oldWriterReadings: spaced root in first section, truncated prefix in later sections).
+        trunc_body = (
+            "===/tmp/example project/repo/===\n"
+            "root.go[CG5T]: F:Root | R:- | A:- | S:-\n"
+            "===/tmp/example/pkg/===\n"
+            "sub.go[CG5T]: F:Sub | R:- | A:- | S:-\n"
+        )
+        self.assertEqual(
+            OV.parse_entry_sequence(trunc_body),
+            [
+                ("root.go", "CG5T", "Root"),
+                ("pkg/sub.go", "CG5T", "Sub"),
+            ],
+        )
+
+        # 4. Recorded-root subdir-only delta preserves pkg/sub/ when given code_root from full body.
+        full_rec_body = (
+            "===/old/machine/myrepo/===\n"
+            "main.go[CG5T]: F:Main | R:- | A:- | S:-\n"
+            "===/old/machine/myrepo/pkg/sub/===\n"
+            "a.go[CG5T]: F:Orig A | R:- | A:- | S:-\n"
+        )
+        code_root = OV.extract_recorded_root(full_rec_body)
+        self.assertEqual(code_root, "/old/machine/myrepo")
+        delta_body = "===/old/machine/myrepo/pkg/sub/===\na.go[CG5T]: F:Updated A | R:- | A:- | S:-\n"
+        ans = OV.answers_from_delta([2], delta_body, {"delta_changed_ordinals": "2"}, code_root=code_root)
+        self.assertEqual(ans[0]["object_identity"], "pkg/sub/a.go")
+        self.assertEqual(ans[0]["core_f"], "Updated A")
+
+    def test_release_matrix_without_docker_is_incomplete_and_exits_3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp, "evidence")
+
+            def fake_runner(**kwargs):
+                rep = sample_report(
+                    repo=kwargs["name_or_path"],
+                    label=kwargs["label"],
+                    play=kwargs["play"],
+                    delay=kwargs["author_delay"],
+                )
+                rpath = Path(kwargs["evidence_dir"], f"{kwargs['name_or_path']}-{kwargs['label']}.json")
+                rpath.write_text(json.dumps(rep), encoding="utf-8")
+                return rep, str(rpath), []
+
+            opts = realrepo.parse_args(["--matrix=release", sys.executable, "--label=rc10", f"--evidence={evidence}"])
+            with redirect_stdout(io.StringIO()):
+                summary, _, code = realrepo.run_matrix(opts, runner=fake_runner, docker_check=lambda: False)
+
+            self.assertEqual(code, realrepo.SKIP_EXIT_CODE)
+            self.assertEqual(summary["status"], "incomplete")
+            self.assertIsNone(summary["passed"])
+            self.assertEqual(summary["database_legs_skipped"], ["ruoyi-db-evidence-first", "ruoyi-db-code-first"])
+
+    def test_mysql_box_uses_rm_fv_and_password_file_cleaned_on_readiness_and_stop(self):
+        from unittest.mock import patch
+
+        box = DB.MySQLRealRepoBox(image="mysql:8.4")
+        seen_cmds = []
+        seen_envs = []
+        observed_secret_file = []
+
+        def fake_run(cmd, **kwargs):
+            seen_cmds.append(list(cmd))
+            seen_envs.append(dict(kwargs.get("env") or {}))
+            if len(cmd) >= 2 and cmd[0] == "docker" and cmd[1] == "run":
+                # Secret file must exist with 0600 inside 0700 dir during docker run.
+                sf = box._secret_file
+                self.assertIsNotNone(sf)
+                self.assertTrue(os.path.isfile(sf))
+                self.assertEqual(os.stat(sf).st_mode & 0o777, 0o600)
+                self.assertEqual(os.stat(os.path.dirname(sf)).st_mode & 0o777, 0o700)
+                observed_secret_file.append(sf)
+                return SimpleNamespace(returncode=0, stdout="cid\n", stderr="")
+            if "SELECT VERSION()" in cmd:
+                return SimpleNamespace(returncode=0, stdout="8.4.11\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch("subprocess.run", side_effect=fake_run):
+            box.start(timeout=30)
+            # Secret file must be deleted immediately after readiness.
+            self.assertEqual(len(observed_secret_file), 1)
+            self.assertFalse(os.path.exists(observed_secret_file[0]))
+            self.assertFalse(os.path.exists(os.path.dirname(observed_secret_file[0])))
+            box.stop()
+
+        run_idx = next(i for i, c in enumerate(seen_cmds) if c[:2] == ["docker", "run"])
+        run_cmd = seen_cmds[run_idx]
+        run_env = seen_envs[run_idx]
+        self.assertIn("MYSQL_ROOT_PASSWORD_FILE=/run/secrets/aoci_mysql_root_pw", run_cmd)
+        self.assertNotIn("MYSQL_ROOT_PASSWORD", run_cmd)
+        self.assertNotIn("MYSQL_ROOT_PASSWORD", run_env)
+        self.assertNotIn(box._root_pw, " ".join(run_cmd))
+        rm_cmds = [c for c in seen_cmds if c[:2] == ["docker", "rm"]]
+        self.assertGreaterEqual(len(rm_cmds), 2)
+        for c in rm_cmds:
+            self.assertEqual(c[2], "-fv")
+
+    def test_orphan_remove_stops_recorded_and_failed_delta_attestation_fails_run(self):
+        from unittest.mock import patch
+
+        # 1. Verify orphan_remove_stops records stopped + explicit_orphan_remove_or_resolve_blocker.
+        step = [0]
+
+        class OrphanStopSession:
+            def call(self, tool, args=None):
+                if tool == "aoci_maintain":
+                    step[0] += 1
+                    if step[0] == 1:
+                        return json.dumps({
+                            "status": "stopped",
+                            "result": "blocked",
+                            "next_action": "explicit_orphan_remove_or_resolve_blocker",
+                            "candidates": [],
+                            "orphan_remove_candidates": ["database://primary/aoci_realrepo/old_tbl"],
+                        })
+                    return json.dumps({"status": "applied", "aligned": True})
+                return json.dumps({"status": "applied", "removed": 1})
+
+        res = DB.author_database_rounds(OrphanStopSession(), "RuoYi", 24576)
+        self.assertIsNone(res["stopped"])
+        self.assertEqual(len(res["orphan_remove_stops"]), 1)
+        self.assertEqual(res["orphan_remove_stops"][0]["status"], "stopped")
+        self.assertEqual(res["orphan_remove_stops"][0]["next_action"], "explicit_orphan_remove_or_resolve_blocker")
+        self.assertEqual(res["orphan_remove_stops"][0]["refs"], ["database://primary/aoci_realrepo/old_tbl"])
+
+        # 2. Verify run_single fails when overview.delta has challenge_present=True and model_attestation=partial.
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, "demo")
+            src.mkdir()
+            subprocess.run(["git", "-C", str(src), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(src), "config", "user.email", "t@example.invalid"], check=True)
+            subprocess.run(["git", "-C", str(src), "config", "user.name", "t"], check=True)
+            Path(src, "a.go").write_text("package main\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(src), "add", "a.go"], check=True)
+            subprocess.run(["git", "-C", str(src), "commit", "-q", "-m", "init"], check=True)
+
+            body_full = "<<<AOCI_OVERVIEW_BODY_BEGIN/v1 scope=all>>>\n===/<repository>/===\na.go[CG5T]: F:Alpha | R:- | A:- | S:-\n<<<AOCI_OVERVIEW_BODY_END/v1 scope=all>>>\n"
+            sha_full = hashlib.sha256(body_full.encode("utf-8")).hexdigest()
+            delta_body = "<<<AOCI_OVERVIEW_BODY_BEGIN/v1 scope=all>>>\n===/<repository>/===\na.go[CG5T]: F:Alpha v2 | R:- | A:- | S:-\n<<<AOCI_OVERVIEW_BODY_END/v1 scope=all>>>\n"
+            sha_delta = hashlib.sha256(delta_body.encode("utf-8")).hexdigest()
+
+            class DeltaFailSession:
+                def __init__(self, binary, work):
+                    self.last_kind = None
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def call(self, tool, args=None):
+                    args = args or {}
+                    if tool == "aoci_maintain":
+                        return json.dumps({"status": "applied", "aligned": True})
+                    if tool == "aoci_overview":
+                        if args.get("probe"):
+                            return json.dumps({"cognition_probe": {"version": "cognition-probe/v1", "digest": "p1", "ordinals": [1]}})
+                        if args.get("probe_answers"):
+                            return json.dumps({"probe_result": {"result": "pass"}})
+                        if args.get("model_cognition_attestation"):
+                            att_val = "partial" if self.last_kind == "delta" else "pass"
+                            return f"model_attestation: {att_val}\ncognition_level: 4\ncognition_level_state: cognition_governed\n"
+                        if args.get("delta_since"):
+                            self.last_kind = "delta"
+                            return (
+                                "delivery_mode: delta\ncompleted: true\nindex_sha256: " + "d" * 64 + "\n"
+                                f"entry_count: 1\ndelta_object_count: 1\ndelta_changed_ordinals: 1\n"
+                                f"body_sha256: {sha_delta}\nbody_utf8_bytes: {len(delta_body.encode('utf-8'))}\n"
+                                "challenge_index_sha256: " + "d" * 64 + "\nchallenge_entry_sequence_sha256: " + "e" * 64 + "\n"
+                                "challenge_entry_count: 1\nchallenge_digest: " + "f" * 64 + "\nchallenge_ordinals: 1\n"
+                                + delta_body
+                            )
+                        self.last_kind = "full"
+                        return (
+                            "delivery_mode: full\ncompleted: true\nindex_sha256: " + "a" * 64 + "\n"
+                            f"entry_count: 1\nestimated_tokens: 20\n"
+                            f"body_sha256: {sha_full}\nbody_utf8_bytes: {len(body_full.encode('utf-8'))}\n"
+                            "challenge_index_sha256: " + "a" * 64 + "\nchallenge_entry_sequence_sha256: " + "b" * 64 + "\n"
+                            "challenge_entry_count: 1\nchallenge_digest: " + "c" * 64 + "\nchallenge_ordinals: 1\n"
+                            + body_full
+                        )
+                    return json.dumps({"status": "applied"})
+
+            def fake_run(binary, work, *args, check=False):
+                if args[:2] == ("config", "get"):
+                    return SimpleNamespace(returncode=0, stdout="24576\n")
+                if args[:1] == ("scan",):
+                    Path(work, "aoci.code.txt").write_text("#AOCI-CODE-VOLUME: 1\n", encoding="utf-8")
+                    return SimpleNamespace(returncode=0, stdout='{"fingerprint_count": 1}')
+                if args[:1] == ("verify",):
+                    return SimpleNamespace(returncode=0, stdout='{"governance": {"code_drift": {}, "findings": []}}')
+                return SimpleNamespace(returncode=0, stdout="{}")
+
+            fake_upgrade = SimpleNamespace(
+                Session=DeltaFailSession,
+                run=fake_run,
+                verify_facts=lambda b, w: {"aligned": True, "code_object_count": 1},
+            )
+            with patch.dict(sys.modules, mcp_upgrade=fake_upgrade), redirect_stdout(io.StringIO()):
+                _, _, failures = realrepo.run_single(
+                    str(src), sys.executable, "df", wave=0, ignored_tree=0,
+                    work_root=str(Path(tmp, "w")), evidence_dir=str(Path(tmp, "ev")), allow_unpinned=True,
+                )
+            self.assertTrue(any("overview.delta attestation != pass" in f for f in failures), failures)
+
+    def test_evidence_first_enforces_deferral_and_auto_bootstrap_in_run_single(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, "demo")
+            src.mkdir()
+            (src / "sql").mkdir()
+            (src / "sql" / "init.sql").write_text("CREATE TABLE t1(id INT PRIMARY KEY);\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(src), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(src), "config", "user.email", "t@example.invalid"], check=True)
+            subprocess.run(["git", "-C", str(src), "config", "user.name", "t"], check=True)
+            Path(src, "a.go").write_text("package main\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(src), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(src), "commit", "-q", "-m", "init"], check=True)
+
+            class FakeBox:
+                def __init__(self, image="mysql:8.4"):
+                    self.server_version = "8.4.11"
+                    self.db = "aoci_realrepo"
+
+                def start(self):
+                    return self
+
+                def stop(self):
+                    pass
+
+                def apply_sql_file(self, p):
+                    pass
+
+                def create_readonly_user(self):
+                    pass
+
+                def secret_values(self):
+                    return []
+
+                def reader_dsn(self):
+                    return "aoci_reader:pw@tcp(127.0.0.1:3306)/aoci_realrepo"
+
+                def choose_drift_tables(self, tables):
+                    return "t1", "t2", "aoci_probe_added"
+
+                def apply_drift_wave(self, a, d, n):
+                    pass
+
+            class FakeSession:
+                def __init__(self, b, w):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def call(self, tool, args=None):
+                    return json.dumps({"status": "applied", "aligned": True})
+
+            def fake_run(binary, work, *args, check=False):
+                if args[:2] == ("config", "get"):
+                    return SimpleNamespace(returncode=0, stdout="24576\n")
+                if args[:1] == ("scan",):
+                    Path(work, "aoci.code.txt").write_text("#AOCI-CODE-VOLUME: 1\n", encoding="utf-8")
+                    return SimpleNamespace(returncode=0, stdout='{"fingerprint_count": 1}')
+                if args[:1] == ("verify",):
+                    return SimpleNamespace(returncode=0, stdout='{"governance": {"code_drift": {}, "findings": []}}')
+                return SimpleNamespace(returncode=0, stdout="{}")
+
+            fake_upgrade = SimpleNamespace(
+                Session=FakeSession,
+                run=fake_run,
+                verify_facts=lambda b, w: {"aligned": True, "code_object_count": 1},
+            )
+            fake_ev_no_defer = {
+                "source_add": {"exit": 0}, "snapshot": {"exit": 0, "source_snapshot_sha256": "s1"},
+                "accept": {"exit": 0, "database_bootstrap_deferred": None}, "errors": [],
+            }
+            fake_db_no_boot = {
+                "rounds": 1, "mcp_calls": 2, "entries_written": 2, "entries_removed": 0,
+                "authored_tables": ["t1", "t2"], "removed_refs": [], "orphan_remove_stops": [],
+                "database_bootstrap": None, "maintain_bytes_max": 1000, "maintain_bytes_avg": 1000,
+                "over_budget_rounds": 0, "seconds": 0.1, "call_seconds": {}, "stopped": None,
+            }
+            fake_drift_ok = dict(fake_db_no_boot, entries_removed=1, removed_refs=["database://primary/aoci_realrepo/t2"])
+            with (
+                patch.dict(sys.modules, mcp_upgrade=fake_upgrade),
+                patch.object(DB, "MySQLRealRepoBox", FakeBox),
+                patch.object(DB, "setup_database_evidence", return_value=fake_ev_no_defer),
+                patch.object(DB, "refresh_database_evidence", return_value={"errors": []}),
+                patch.object(DB, "author_database_rounds", side_effect=[fake_db_no_boot, fake_drift_ok]),
+                redirect_stdout(io.StringIO()),
+            ):
+                _, _, failures = realrepo.run_single(
+                    str(src), sys.executable, "ef", wave=0, ignored_tree=0, no_overview=True,
+                    database="mysql", database_order="evidence-first", database_sql=["sql/*.sql"],
+                    docker_check=lambda: True, work_root=str(Path(tmp, "w")), evidence_dir=str(Path(tmp, "ev")),
+                    allow_unpinned=True,
+                )
+            self.assertTrue(any("expected database_bootstrap_deferred" in f for f in failures), failures)
+            self.assertTrue(any("did not auto-bootstrap" in f for f in failures), failures)
 
 
 if __name__ == "__main__":

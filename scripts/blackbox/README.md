@@ -378,30 +378,36 @@ and `compaction_reload` (with `delivery_mode`, `chunk_count`,
 `body_utf8_bytes`, `attest_seconds`, `model_attestation`, `challenge_passed`,
 `cognition_level_state`, `cognition_state_v2`, plus `delta_object_count` and
 `fallback_reason` on `delta`). An incomplete chain, duplicate/missing chunk, or
-non-`pass` attestation on `full` or `compaction_reload` fails the run. In the
-release matrix, `RuoYi`'s update wave changes Entry text on several files
-(exercising a non-empty `delta_since` delivery) while `excalidraw`'s update
-wave leaves Entry text unchanged (exercising an empty `delta_since` delivery),
-so both delta paths are covered in every matrix run.
+non-`pass` attestation on `full`, `compaction_reload`, or a `delta` carrying a
+Challenge fails the run. In the release matrix, `RuoYi`'s update wave changes
+Entry text on several files (exercising a non-empty `delta_since` delivery)
+while `excalidraw`'s update wave leaves Entry text unchanged (exercising an
+empty `delta_since` delivery), so both delta paths are covered in every matrix
+run.
 
 Passing `--database=mysql [--mysql-image=mysql:8.4]
 --database-order=evidence-first|code-first [--database-sql=<glob>]` enables the
 real-schema database phase (requires Docker; when Docker is unavailable, single
 runs record `"status": "skipped"` and `"database": {"skipped": true, "reason":
 "docker unavailable"}` and exit with code `3` rather than passing). The harness
-starts a disposable MySQL container on a free loopback port with random
-passwords kept solely in process memory and child environment variables (never
-in argv, logs, reports, or files), loads the matched SQL schema files
-(defaulting to `sql/*.sql`), creates a read-only `SELECT`-only catalog user,
-and drives both onboarding orders (`evidence-first`: `source add -> snapshot ->
-baseline accept` before any Code Entry exists, then Code first-build, then
-no-argument `aoci_maintain` auto-bootstrapping the Database Volume to
-alignment; `code-first`: Code first-build first, then evidence setup, then
-no-argument `aoci_maintain`), followed by a schema drift wave (`ALTER TABLE`
-add column, `CREATE TABLE`, `DROP TABLE` -> `snapshot` -> `baseline accept` ->
-no-argument `aoci_maintain` including orphan table removal). Any `stopped`
-response, interlock, or request to run `database cognition bootstrap` manually
-fails the run with the redacted raw response saved in `report["database"]`.
+starts a disposable MySQL container on a free loopback port (`docker rm -fv` on
+every exit path so neither containers nor anonymous volumes leak) with random
+passwords kept solely in process memory, a short-lived owner-only
+`MYSQL_ROOT_PASSWORD_FILE` unlinked immediately on readiness and teardown,
+stdin SQL, and child environment variables (never in argv, `docker inspect`,
+logs, reports, or files), loads the matched SQL schema files (defaulting to
+`sql/*.sql`), creates a read-only `SELECT`-only catalog user, and drives both
+onboarding orders (`evidence-first`: `source add -> snapshot -> baseline accept`
+before any Code Entry exists, asserting deferral on `accept` and automatic
+`database_bootstrap` inside no-argument `aoci_maintain`; `code-first`: Code
+first-build first, then evidence setup without deferral, then no-argument
+`aoci_maintain`), followed by a schema drift wave (`ALTER TABLE` add column,
+`CREATE TABLE`, `DROP TABLE` -> `snapshot` -> `baseline accept` -> no-argument
+`aoci_maintain` including explicit orphan table removal, recording any
+`explicit_orphan_remove_or_resolve_blocker` stop handoffs in
+`orphan_remove_stops`). Any unexpected `stopped` response, interlock, or
+request to run `database cognition bootstrap` manually fails the run with the
+redacted raw response saved in `report["database"]`.
 
 Source repositories are pinned in `scripts/blackbox/realrepo-sources.json`
 (`name -> {url, commit}`). Both `realrepo.py` and `perf_calls.py` record
@@ -414,10 +420,13 @@ absent (honoring ambient `https_proxy`).
 `--matrix=release` runs the four core release legs (`RuoYi` fetch, `excalidraw`
 fetch, `excalidraw` `--play=alone --author-delay=0.1`, and `excalidraw`
 `--play=concurrent --author-delay=0.1`) and, when Docker is available, appends
-`ruoyi-db-evidence-first` and `ruoyi-db-code-first` (otherwise recording them
-under `database_legs_skipped` in `summary.json`), writing every per-run report
-JSON and one `summary.json` into `--evidence=DIR` and exiting non-zero if any
-leg fails. Matrix option semantics are strict (no option is silently ignored):
+`ruoyi-db-evidence-first` and `ruoyi-db-code-first`, writing every per-run
+report JSON and one `summary.json` into `--evidence=DIR`. Summary status is
+tri-state: `"status": "pass"` (`"passed": true`, exit `0`) only when every leg
+including both database legs ran and passed; `"status": "fail"` (`"passed":
+false`, exit `1`) when any executed leg failed; and `"status": "incomplete"`
+(`"passed": null`, exit `3`) when Docker is unavailable so the two database legs
+are recorded under `database_legs_skipped` (neither pass nor fail). Matrix option semantics are strict (no option is silently ignored):
 per-leg options (`--play`, `--author-delay`, `--database`, `--database-order`,
 `--database-sql`) fail with exit `2` when combined with `--matrix=release`,
 while shared options are forwarded to every leg (`--label` as the base prefix

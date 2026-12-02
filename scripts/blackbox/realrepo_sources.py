@@ -40,6 +40,7 @@ def git_head_commit(repo_dir):
 
 def fetch_pinned_source(dest_dir, url, commit):
     """Shallow-fetch a single pinned commit into dest_dir using ambient env (incl. https_proxy)."""
+    dest_dir = os.path.normpath(dest_dir)
     os.makedirs(os.path.dirname(os.path.abspath(dest_dir)), exist_ok=True)
     tmp_dir = dest_dir + ".fetching"
     shutil.rmtree(tmp_dir, ignore_errors=True)

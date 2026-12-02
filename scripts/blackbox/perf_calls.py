@@ -39,7 +39,9 @@ opts = {a.split("=")[0]: (a.split("=")[1] if "=" in a else "1") for a in sys.arg
 if not names:
     sys.exit(__doc__)
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
-BIN = opts.get("--binary") or os.environ.get("AOCI_BIN") or os.path.join(REPO_ROOT, "build", "aoci")
+BIN = opts.get("--binary") or os.environ.get("AOCI_BIN") or os.path.join(
+    REPO_ROOT, "build", "aoci.exe" if os.name == "nt" else "aoci"
+)
 if not os.path.isfile(BIN):
     sys.exit(f"binary not found: {BIN}")
 LABEL = opts.get("--label", os.path.basename(BIN))

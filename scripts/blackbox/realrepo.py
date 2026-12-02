@@ -1324,6 +1324,7 @@ def run_single(
         overview = {"skipped": True}
         full_entries = []
         full_scope_identity = None
+        full_code_root = None
 
         with ExitStack() as ov_stack:
             ov_session = None
@@ -1336,6 +1337,7 @@ def run_single(
                     {"scope": "all", "cognition_state_version": OV.COGNITION_STATE_V2},
                 )
                 full_scope_identity = full_delivery.get("scope_identity")
+                full_code_root = OV.extract_recorded_root(full_delivery["body"] or "")
                 overview = {"skipped": False, "full": full_rec}
                 print("overview.full:", json.dumps(full_rec), flush=True)
 
@@ -1408,7 +1410,9 @@ def run_single(
                         if delta_delivery.get("delivery_mode") in ("full", "chunked_full"):
                             d_answers = OV.answers_from_sequence(d_ords, d_entries)
                         else:
-                            d_answers = OV.answers_from_delta(d_ords, d_body, d_meta0, prior_seq=full_entries)
+                            d_answers = OV.answers_from_delta(
+                                d_ords, d_body, d_meta0, prior_seq=full_entries, code_root=full_code_root
+                            )
                         d_att = OV.attest_overview(ov_session.call, delta_delivery, d_answers)
                     except Exception as exc:  # noqa: BLE001
                         d_errs.append(f"delta attestation error: {exc}")
@@ -1557,6 +1561,16 @@ def run_single(
         ev_errs = (db_report.get("evidence_setup") or {}).get("errors") or []
         if ev_errs:
             failures.append(f"database.evidence_setup errors: {'; '.join(ev_errs[:2])}")
+        acc_info = (db_report.get("evidence_setup") or {}).get("accept") or {}
+        init_info = db_report.get("initial_build") or {}
+        if database_order == "evidence-first":
+            if not acc_info.get("database_bootstrap_deferred"):
+                failures.append("database evidence-first expected database_bootstrap_deferred on baseline accept")
+            if not (init_info.get("database_bootstrap") or {}).get("database_ready"):
+                failures.append("database evidence-first did not auto-bootstrap inside no-argument aoci_maintain")
+        elif database_order == "code-first":
+            if acc_info.get("database_bootstrap_deferred") is not None:
+                failures.append(f"database code-first unexpectedly deferred bootstrap: {acc_info.get('database_bootstrap_deferred')}")
         for dsec in ("initial_build", "drift_wave"):
             dres = db_report.get(dsec) or {}
             if dres.get("stopped"):
@@ -1578,6 +1592,9 @@ def run_single(
                 failures.append(f"overview.{sec} errors: {'; '.join(srec['errors'][:3])}")
         if (overview.get("full") or {}).get("model_attestation") != "pass":
             failures.append(f"overview.full attestation != pass (got {(overview.get('full') or {}).get('model_attestation')!r})")
+        delta_ov = overview.get("delta") or {}
+        if delta_ov.get("challenge_present") and delta_ov.get("model_attestation") != "pass":
+            failures.append(f"overview.delta attestation != pass (got {delta_ov.get('model_attestation')!r})")
         if (overview.get("compaction_reload") or {}).get("model_attestation") != "pass":
             failures.append(
                 f"overview.compaction_reload attestation != pass (got {(overview.get('compaction_reload') or {}).get('model_attestation')!r})"
@@ -1744,13 +1761,26 @@ def run_matrix(opts, runner=None, docker_check=None):
                 "order": db_r.get("order"),
                 "server_version": db_r.get("server_version"),
                 "initial_build": {k: di.get(k) for k in ("rounds", "entries_written", "maintain_bytes_max", "over_budget_rounds", "seconds", "verify_aligned")},
-                "drift_wave": {k: dd.get(k) for k in ("rounds", "entries_written", "entries_removed", "maintain_bytes_max", "over_budget_rounds", "seconds", "verify_aligned")},
+                "drift_wave": {k: dd.get(k) for k in ("rounds", "entries_written", "entries_removed", "orphan_remove_stops", "maintain_bytes_max", "over_budget_rounds", "seconds", "verify_aligned")},
             }
         if report and "comparison" in report:
             entry["comparison"] = report["comparison"]
         runs.append(entry)
         for failure in failures:
             all_failures.append(f"{leg['id']}: {failure}")
+
+    if all_failures:
+        matrix_status = "fail"
+        matrix_passed = False
+        exit_code = 1
+    elif skipped_db_legs:
+        matrix_status = "incomplete"
+        matrix_passed = None
+        exit_code = SKIP_EXIT_CODE
+    else:
+        matrix_status = "pass"
+        matrix_passed = True
+        exit_code = 0
 
     summary = {
         "matrix": opts.matrix,
@@ -1765,7 +1795,8 @@ def run_matrix(opts, runner=None, docker_check=None):
         "started": started,
         "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "total_seconds": round(time.time() - t0, 1),
-        "passed": not all_failures,
+        "status": matrix_status,
+        "passed": matrix_passed,
         "failures": all_failures,
         "runs": runs,
     }
@@ -1775,7 +1806,7 @@ def run_matrix(opts, runner=None, docker_check=None):
         fh.write("\n")
     print("summary:", summary_path, flush=True)
     print(json.dumps(summary, indent=1), flush=True)
-    return summary, summary_path, (0 if summary["passed"] else 1)
+    return summary, summary_path, exit_code
 
 
 def main(argv=None):

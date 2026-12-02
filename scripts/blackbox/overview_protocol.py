@@ -4,6 +4,9 @@ Used by both mcp_conformance.py and realrepo.py so there is one parser for
 delivered Overview bodies and one protocol client for chunk chains, probes,
 deltas, and attestations. Entries are always parsed strictly from the delivered
 Overview body, never by reading aoci.code.txt on disk.
+
+Section header, Entry line, duplicate-#, truncated-root, and database://
+parsing rules mirror internal/index/parser.go and internal/cognition/objects.go.
 """
 import hashlib
 import json
@@ -16,10 +19,16 @@ OVERVIEW_BODY_END = "<<<AOCI_OVERVIEW_BODY_END"
 NEUTRAL_ROOT = "/<repository>"
 COGNITION_STATE_V2 = "cognition-state/v2"
 
-# Mirror internal/index/parser.go matchEntryLine (legacy first, extended second)
-# so filenames containing spaces or brackets such as [id].tsx parse identically.
-_LEGACY_ENTRY_RE = re.compile(r"^([^\[\s][^\[]*?)\[([^\]]*)\]:\s?F:(.*?) \| R:")
-_EXTENDED_ENTRY_RE = re.compile(r"^(\S.*?)\[([^\[\]]*)\]:\s?F:(.*?) \| R:")
+# Mirror internal/cognition/objects.go:13-14.
+_DB_SECTION_RE = re.compile(r"^===(.*?)/(database://[^\s=]+/)===\s*$")
+_DB_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$-]*$")
+
+# Mirror internal/index/parser.go:50-71.
+_DIR_HEADER_RE = re.compile(r"^===(.*?)((?:[A-Za-z]:)?/[^\s=(（]+)(.*)===\s*$")
+_SEP_HEADER_RE = re.compile(r"^={3,}.*={3,}\s*$")
+_SECOND_PATH_START_RE = re.compile(r"\s(?:[A-Za-z]:)?/")
+_LEGACY_ENTRY_RE = re.compile(r"^([^\[\s][^\[]*?)\[([^\]]*)\]:\s?(.*)$")
+_EXTENDED_ENTRY_RE = re.compile(r"^(\S.*?)\[([^\[\]]*)\]:\s?(F:.*)$")
 
 
 def parse_kv(text):
@@ -85,74 +94,254 @@ def parse_ordinals(raw):
     return [int(x) for x in str(raw).split(",") if x.strip() and x.strip() != "-"]
 
 
-def _section_abs_path(header_line):
-    """Extract the directory or database:// namespace from a ===...=== heading."""
-    inner = header_line.strip("=").strip()
-    if "database://" in inner:
-        m = re.search(r"(database://[^\r\n]*?)\s*$", inner)
-        if m:
-            return m.group(1).rstrip("/")
-    if "/" not in inner:
+def _normalize_root(path_str):
+    """Mirror internal/index/parser.go normalizeRootPath."""
+    s = path_str.replace("\\", "/").rstrip("/")
+    if len(s) >= 2 and s[1] == ":" and "a" <= s[0] <= "z":
+        s = s[0].upper() + s[1:]
+    return s
+
+
+def _rel_under(path_str, base):
+    """Mirror internal/index/parser.go relUnder."""
+    if not base:
         return None
-    # Strip any human prefix before the leading absolute/neutral path (e.g. "===段 /path/===").
-    m = re.search(r"((?:[A-Za-z]:)?/[^\r\n]*?)\s*$", inner)
-    return m.group(1) if m else None
+    if path_str == base:
+        return ""
+    if path_str.startswith(base + "/"):
+        return path_str[len(base) + 1:]
+    return None
 
 
-def parse_entry_sequence(body):
-    """Parse the formal Entry sequence as [(rel_path, tag, core_f), ...] from a
+def _common_dir_prefix(paths):
+    """Mirror internal/index/parser.go commonDirPrefixOf."""
+    normed = [_normalize_root(p) for p in paths if p]
+    if not normed:
+        return ""
+    split_parts = [p.split("/") for p in normed]
+    common = split_parts[0]
+    for parts in split_parts[1:]:
+        n = min(len(common), len(parts))
+        i = 0
+        while i < n and common[i] == parts[i]:
+            i += 1
+        common = common[:i]
+        if not common:
+            return ""
+    prefix = "/".join(common).rstrip("/")
+    # Do not collapse to bare "/" as a valid repository root prefix.
+    return "" if prefix == "" else prefix
+
+
+def match_database_header(line):
+    """Mirror internal/cognition/objects.go parseDatabaseVolume section header."""
+    m = _DB_SECTION_RE.match(line.strip())
+    if not m:
+        return None
+    ns = m.group(2).rstrip("/")
+    parts = ns[len("database://"):].split("/")
+    if len(parts) != 2 or not _DB_NAME_RE.match(parts[0]) or not _DB_NAME_RE.match(parts[1]):
+        return None
+    return ns
+
+
+def match_dir_header(line):
+    """Mirror internal/index/parser.go matchDirHeader.
+
+    Returns (name, legacy_path, abs_path) or None.
+    """
+    m = _DIR_HEADER_RE.match(line)
+    if not m:
+        return None
+    legacy_path = m.group(2).strip()
+    abs_path = legacy_path
+    rest = m.group(3)
+    note_like = m.group(2).endswith("/") and rest != "" and rest[0] in (" ", "\t")
+    if rest.endswith("/") and not note_like and not _SECOND_PATH_START_RE.search(rest):
+        abs_path = m.group(2) + rest
+    return m.group(1).strip(), legacy_path, abs_path
+
+
+def _match_entry_line(line):
+    """Mirror internal/index/parser.go matchEntryLine."""
+    m = _LEGACY_ENTRY_RE.match(line)
+    if not m:
+        m = _EXTENDED_ENTRY_RE.match(line)
+    if not m:
+        return None
+    name = m.group(1).strip()
+    if not name:
+        return None
+    return name, m.group(2), m.group(3)
+
+
+def _extract_core_f(rest):
+    """Mirror internal/index/parser.go splitFRAS for the F field."""
+    for seg in rest.split(" | "):
+        s = seg.strip()
+        if s.startswith("F:"):
+            return s[2:].strip()
+    return ""
+
+
+def _old_writer_readings(code_sections):
+    """Mirror internal/index/parser.go oldWriterReadings (text-only truncated root)."""
+    if not code_sections:
+        return None
+    first = code_sections[0]
+    prefix = _common_dir_prefix([s["legacy_path"] for s in code_sections])
+    if not prefix:
+        return None
+    out = {}
+    full_spelled = False
+    for idx, sec in enumerate(code_sections):
+        eff = _normalize_root(sec["abs_path"])
+        if idx == 0:
+            if _normalize_root(sec["legacy_path"]) != prefix or eff == prefix:
+                return None
+            out[idx] = ""
+            full_spelled = True
+            continue
+        rel = _rel_under(eff, prefix)
+        if rel is None or rel == "":
+            return None
+        out[idx] = rel
+    return out if full_spelled else None
+
+
+def _parse_sections(body):
+    """Parse delivered Overview body into ordered code/database sections with entries."""
+    normalized = (body or "").lstrip("\ufeff").replace("\r\n", "\n")
+    sections = []
+    cur = None
+    for raw_line in normalized.split("\n"):
+        line = raw_line.rstrip("\r")
+        trimmed = line.strip()
+        if not trimmed:
+            continue
+        if _SEP_HEADER_RE.match(line) or _DIR_HEADER_RE.match(line):
+            db_ns = match_database_header(line)
+            if db_ns is not None:
+                cur = {"kind": "database", "legacy_path": db_ns, "abs_path": db_ns, "entries": []}
+                sections.append(cur)
+                continue
+            # A header carrying "database://" that failed strict databaseSectionPattern
+            # is an invalid database header, not a filesystem directory header.
+            if "database://" in line:
+                cur = None
+                continue
+            dh = match_dir_header(line)
+            if dh is not None:
+                _, legacy_path, abs_path = dh
+                cur = {"kind": "code", "legacy_path": legacy_path, "abs_path": abs_path, "entries": []}
+                sections.append(cur)
+            else:
+                cur = None
+            continue
+        if cur is None:
+            continue
+        if trimmed.startswith("<<<") or trimmed.startswith("──") or trimmed.startswith("AOCI Cognition Asset:"):
+            continue
+        matched = _match_entry_line(line)
+        if not matched:
+            continue
+        name, tag, rest = matched
+        core_f = _extract_core_f(rest)
+        if not core_f and "F:" not in rest:
+            continue
+        if cur["kind"] == "database" and not _DB_NAME_RE.match(name):
+            continue
+        # Mirror parser.go:307-321: duplicate #-prefixed entries in the same section
+        # keep only the last copy (earlier copies were historical comment lines).
+        if cur["kind"] == "code" and name.startswith("#"):
+            cur["entries"] = [e for e in cur["entries"] if e[0] != name]
+        cur["entries"].append((name, tag, core_f))
+    return sections
+
+
+def _resolve_code_section_rels(code_sections, code_root=None):
+    """Resolve relative directory paths for non-neutral code sections and return (rel_map, detected_root)."""
+    rels = {}
+    non_neutral = []
+    for idx, sec in enumerate(code_sections):
+        norm = _normalize_root(sec["abs_path"])
+        if norm == NEUTRAL_ROOT or norm.startswith(NEUTRAL_ROOT + "/"):
+            rels[idx] = norm[len(NEUTRAL_ROOT):].strip("/")
+        else:
+            non_neutral.append((idx, sec))
+
+    if not non_neutral:
+        return rels, None
+
+    norm_hint = _normalize_root(code_root) if code_root else ""
+    unresolved = []
+    for idx, sec in non_neutral:
+        if norm_hint:
+            rel = _rel_under(_normalize_root(sec["abs_path"]), norm_hint)
+            if rel is not None:
+                rels[idx] = rel
+                continue
+        unresolved.append((idx, sec))
+
+    detected_root = norm_hint or None
+    if not unresolved:
+        return rels, detected_root
+
+    unres_secs = [sec for _, sec in unresolved]
+    ow = _old_writer_readings(unres_secs)
+    if ow is not None:
+        detected_root = _common_dir_prefix([s["legacy_path"] for s in unres_secs]) or detected_root
+        for local_i, (orig_idx, _) in enumerate(unresolved):
+            rels[orig_idx] = ow[local_i]
+        return rels, detected_root
+
+    prefix = _common_dir_prefix([s["abs_path"] for s in unres_secs])
+    if prefix:
+        detected_root = prefix
+        for orig_idx, sec in unresolved:
+            rel = _rel_under(_normalize_root(sec["abs_path"]), prefix)
+            rels[orig_idx] = rel if rel is not None else _normalize_root(sec["abs_path"]).strip("/")
+    else:
+        for orig_idx, sec in unresolved:
+            rels[orig_idx] = _normalize_root(sec["abs_path"]).strip("/")
+    return rels, detected_root
+
+
+def extract_recorded_root(body):
+    """Return the recorded historical root prefix from a delivered full Overview body, or None."""
+    sections = _parse_sections(body)
+    code_sections = [s for s in sections if s["kind"] == "code"]
+    _, detected_root = _resolve_code_section_rels(code_sections)
+    return detected_root
+
+
+def parse_entry_sequence(body, code_root=None):
+    """Parse the formal Entry sequence as [(identity, tag, core_f), ...] from a
     delivered Overview body (never reading files on disk).
 
-    Section roots are historical coordinates: neutral roots start with
-    /<repository>; recorded roots strip the shortest directory heading prefix;
-    Database Volume sections preserve canonical database://<source>/<ns>/<table>.
+    Mirrors internal/index/parser.go and internal/cognition/objects.go:
+    - Code sections support neutral /<repository>, recorded roots, annotated
+      headers (e.g. "===Section /path/ (note)==="), truncated legacy roots,
+      bracketed filenames, and duplicate #-prefixed entries (last copy wins).
+    - Database sections preserve canonical database://<source>/<ns>/<table>.
     """
-    raw_entries = []
-    dir_paths = []
-    cur_dir = None
-    for ln in (body or "").splitlines():
-        st = ln.rstrip("\r").strip()
-        if not st:
-            continue
-        if st.startswith("===") and st.endswith("==="):
-            cur_dir = _section_abs_path(st)
-            if cur_dir is not None:
-                dir_paths.append(cur_dir)
-            continue
-        if cur_dir is None:
-            continue
-        if st.startswith("<<<") or st.startswith("──") or st.startswith("AOCI Cognition Asset:"):
-            continue
-        m = _LEGACY_ENTRY_RE.match(st) or _EXTENDED_ENTRY_RE.match(st)
-        if not m:
-            continue
-        name = m.group(1).strip()
-        if not name:
-            continue
-        raw_entries.append((cur_dir, name, m.group(2), m.group(3)))
-
-    hist_root = None
-    for p in dir_paths:
-        if p == NEUTRAL_ROOT or p.startswith(NEUTRAL_ROOT + "/") or p.startswith("database://"):
-            continue
-        if hist_root is None or len(p) < len(hist_root):
-            hist_root = p
+    sections = _parse_sections(body)
+    code_sections = [s for s in sections if s["kind"] == "code"]
+    code_rels, _ = _resolve_code_section_rels(code_sections, code_root=code_root)
 
     seq = []
-    for cur_dir, name, tag, core_f in raw_entries:
-        norm = cur_dir.replace("\\", "/")
-        if norm.startswith("database://"):
-            rel_path = f"{norm.rstrip('/')}/{name}"
-            seq.append((rel_path, tag, core_f))
+    code_idx = 0
+    for sec in sections:
+        if sec["kind"] == "database":
+            ns = sec["abs_path"].rstrip("/")
+            for name, tag, core_f in sec["entries"]:
+                seq.append((f"{ns}/{name}", tag, core_f))
             continue
-        if norm == NEUTRAL_ROOT or norm.startswith(NEUTRAL_ROOT + "/"):
-            rel_dir = norm[len(NEUTRAL_ROOT):].strip("/")
-        elif hist_root and norm.startswith(hist_root.replace("\\", "/")):
-            rel_dir = norm[len(hist_root.replace("\\", "/")):].strip("/")
-        else:
-            rel_dir = norm.strip("/")
-        rel_path = f"{rel_dir}/{name}" if rel_dir else name
-        seq.append((rel_path, tag, core_f))
+        rel_dir = code_rels.get(code_idx, "")
+        code_idx += 1
+        for name, tag, core_f in sec["entries"]:
+            rel_path = f"{rel_dir}/{name}" if rel_dir else name
+            seq.append((rel_path, tag, core_f))
     return seq
 
 
@@ -206,10 +395,10 @@ def answers_from_sequence(ordinals, entry_seq, wreck_f=(), wreck_ident=(), bare=
     return answers
 
 
-def answers_from_delta(ordinals, delta_body, meta0, prior_seq=None):
+def answers_from_delta(ordinals, delta_body, meta0, prior_seq=None, code_root=None):
     """Answer delta Challenge ordinals from the delivered delta body (plus prior
-    remembered sequence only if needed). Never reads files on disk."""
-    delta_entries = parse_entry_sequence(delta_body)
+    remembered sequence and recorded code_root if needed). Never reads disk."""
+    delta_entries = parse_entry_sequence(delta_body, code_root=code_root)
     delivered_ordinals = sorted(
         set(parse_ordinals(meta0.get("delta_changed_ordinals")))
         | set(parse_ordinals(meta0.get("delta_added_ordinals")))
@@ -330,7 +519,6 @@ def deliver_overview_chain(call_fn, initial_args, continuation_base_args=None):
             errors.append(f"concatenated body_utf8_bytes mismatch: got={len(whole_body.encode('utf-8'))} want={meta0['body_utf8_bytes']}")
         if meta_last.get("completed_marker") is not True:
             errors.append("final chunk missing completed_marker=true")
-        # Check ordinal ordering: strictly contiguous for chunked_full.
         if meta0.get("delivery_mode") == "chunked_full" and meta0.get("entry_count", 0) > 0:
             if chunks[0][0].get("first_entry_ordinal") != 1:
                 errors.append(f"first chunk first_entry_ordinal={chunks[0][0].get('first_entry_ordinal')} != 1")

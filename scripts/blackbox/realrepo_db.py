@@ -2,9 +2,11 @@
 for realrepo.py.
 
 Secrets (root password, read-only catalog user password, and DSN) live only in
-process memory and child subprocess environments (MYSQL_PWD / MYSQL_ROOT_PASSWORD /
-the configured credential env var). They are never passed on CLI argvs, printed,
-or written to reports or files, and all captured diagnostics are redacted.
+process memory, short-lived owner-only secret files (MYSQL_ROOT_PASSWORD_FILE,
+unlinked immediately on readiness and on every teardown path), stdin SQL, and
+child subprocess environments (MYSQL_PWD / configured credential env var). They
+never appear in CLI argvs, docker inspect Config.Env, logs, reports, or
+persisted files, and all captured diagnostics are redacted.
 """
 import glob
 import json
@@ -14,6 +16,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 
 DEFAULT_MYSQL_IMAGE = "mysql:8.4"
@@ -87,6 +90,34 @@ class MySQLRealRepoBox:
         self.reader_user = "aoci_reader"
         self._root_pw = secrets.token_hex(16)
         self._reader_pw = secrets.token_hex(16)
+        self._secret_dir = None
+        self._secret_file = None
+
+    def _write_root_secret_file(self):
+        """Write root password to an owner-only (0700/0600) temp file for MYSQL_ROOT_PASSWORD_FILE."""
+        self._cleanup_secret_file()
+        sec_dir = tempfile.mkdtemp(prefix="aoci-mysql-sec-")
+        os.chmod(sec_dir, 0o700)
+        sec_file = os.path.join(sec_dir, "root_pw")
+        fd = os.open(sec_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, self._root_pw.encode("utf-8"))
+        finally:
+            os.close(fd)
+        self._secret_dir = sec_dir
+        self._secret_file = sec_file
+        return sec_file
+
+    def _cleanup_secret_file(self):
+        if self._secret_file:
+            try:
+                os.unlink(self._secret_file)
+            except OSError:
+                pass
+            self._secret_file = None
+        if self._secret_dir:
+            shutil.rmtree(self._secret_dir, ignore_errors=True)
+            self._secret_dir = None
 
     def secret_values(self):
         vals = [self._root_pw, self._reader_pw]
@@ -127,36 +158,38 @@ class MySQLRealRepoBox:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
-        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, check=False)
-        env = os.environ.copy()
-        env["MYSQL_ROOT_PASSWORD"] = self._root_pw
-        r = subprocess.run(
-            [
-                "docker", "run", "-d", "--rm", "--name", self.name,
-                "-e", "MYSQL_ROOT_PASSWORD",
-                "-e", f"MYSQL_DATABASE={self.db}",
-                "-p", f"127.0.0.1:{self.port}:3306",
-                self.image,
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        if r.returncode != 0:
-            raise RuntimeError(redact_secrets(f"docker run failed: {(r.stderr or r.stdout)[:300]}", self.secret_values()))
-        ok_streak, deadline = 0, time.time() + timeout
-        while time.time() < deadline:
-            p = self._exec_root(["mysqladmin", "ping", "-uroot", "--silent"], timeout=15)
-            q = self._exec_root(["mysql", "-uroot", "-e", "SELECT 1"], timeout=15)
-            ok_streak = ok_streak + 1 if (p.returncode == 0 and q.returncode == 0) else 0
-            if ok_streak >= 3:
-                self.probe_version()
-                return self
-            time.sleep(2)
-        raise RuntimeError("mysql readiness timeout")
+        subprocess.run(["docker", "rm", "-fv", self.name], capture_output=True, check=False)
+        secret_file = self._write_root_secret_file()
+        try:
+            r = subprocess.run(
+                [
+                    "docker", "run", "-d", "--rm", "--name", self.name,
+                    "-v", f"{secret_file}:/run/secrets/aoci_mysql_root_pw:ro",
+                    "-e", "MYSQL_ROOT_PASSWORD_FILE=/run/secrets/aoci_mysql_root_pw",
+                    "-e", f"MYSQL_DATABASE={self.db}",
+                    "-p", f"127.0.0.1:{self.port}:3306",
+                    self.image,
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if r.returncode != 0:
+                raise RuntimeError(redact_secrets(f"docker run failed: {(r.stderr or r.stdout)[:300]}", self.secret_values()))
+            ok_streak, deadline = 0, time.time() + timeout
+            while time.time() < deadline:
+                p = self._exec_root(["mysqladmin", "ping", "-uroot", "--silent"], timeout=15)
+                q = self._exec_root(["mysql", "-uroot", "-e", "SELECT 1"], timeout=15)
+                ok_streak = ok_streak + 1 if (p.returncode == 0 and q.returncode == 0) else 0
+                if ok_streak >= 3:
+                    self.probe_version()
+                    return self
+                time.sleep(2)
+            raise RuntimeError("mysql readiness timeout")
+        finally:
+            self._cleanup_secret_file()
 
     def create_readonly_user(self):
         # Pass the SQL over stdin so the password never appears in process argv.
@@ -217,7 +250,8 @@ class MySQLRealRepoBox:
         self.apply_sql_text(sql, label="drift_wave.sql")
 
     def stop(self):
-        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, check=False)
+        self._cleanup_secret_file()
+        subprocess.run(["docker", "rm", "-fv", self.name], capture_output=True, check=False)
 
 
 def _parse_json_output(proc, secret_values):
@@ -370,6 +404,7 @@ def author_database_rounds(session, repo_name, budget, secret_values=(), max_rou
     authored_tables = []
     removed_refs = []
     removed_set = set()
+    orphan_remove_stops = []
     seen_bootstrap = None
     stopped = None
     proof = None
@@ -444,6 +479,13 @@ def author_database_rounds(session, repo_name, budget, secret_values=(), max_rou
                     "raw": safe_text[:1500],
                 }
                 break
+            orphan_remove_stops.append({
+                "round": rounds,
+                "status": status,
+                "result": m.get("result"),
+                "next_action": m.get("next_action"),
+                "refs": list(orphans),
+            })
             for ref in orphans:
                 rt = timed("aoci_remove_entry", {"path": ref})
                 safe_rt = redact_secrets(rt, secret_values)
@@ -582,6 +624,7 @@ def author_database_rounds(session, repo_name, budget, secret_values=(), max_rou
         "entries_removed": removed,
         "authored_tables": sorted(set(authored_tables)),
         "removed_refs": removed_refs,
+        "orphan_remove_stops": orphan_remove_stops,
         "database_bootstrap": seen_bootstrap,
         "maintain_bytes_max": max(sizes) if sizes else 0,
         "maintain_bytes_avg": (sum(sizes) // len(sizes)) if sizes else 0,
