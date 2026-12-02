@@ -7,7 +7,7 @@ require github.com/aoci-spec/aoci-code v0.0.0
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	gitcode.com/opengauss/openGauss-connector-go-pq v1.0.8 // indirect
-	github.com/go-sql-driver/mysql v1.10.1 // indirect
+	github.com/go-sql-driver/mysql v1.10.2 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
