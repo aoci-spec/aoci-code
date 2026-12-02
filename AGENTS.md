@@ -20,13 +20,13 @@ alone before, with every fast gate green.
 | Changed | Run before closing |
 | --- | --- |
 | Anything | `make fast` |
-| Closing a task end to end | `make verify` — `make full` with keep-going failure aggregation, then all three black-box suites without the model track |
+| Closing a task end to end | `make verify` — `make full` plus `coverage-floors` with keep-going failure aggregation, then all three black-box suites without the model track and `axis-self` |
 | MCP tool surface, input schemas, response shapes | `python3 scripts/blackbox/mcp_conformance.py` |
 | Write lifecycle, recovery, cursors, concurrent writers | `python3 scripts/blackbox/mcp_scenarios.py` |
 | `init`, `scan`, authoring lifecycle, Managed Scope roles | `python3 scripts/blackbox/mcp_lifecycle.py` |
 | Machine defaults, release assets, licensing, dependencies | `make full` |
 | Public text in `README*`, `docs/`, or `spec/` | `bash scripts/check-public-text.sh` |
-| Cutting a release | `make axis-self` on the candidate build before the tag; `python3 scripts/blackbox/realrepo.py` on RuoYi and excalidraw; the released binary over the previous and this version of the upgrade axis after the tag |
+| Cutting a release | `make axis-self` on the candidate build before the tag; `python3 scripts/blackbox/realrepo.py --matrix=release` on RuoYi and excalidraw (with `--evidence` and `--compare` against the previous release record); the released binary over the previous and this version of the upgrade axis after the tag |
 | Adding or changing a suite or harness that no gate runs by itself | register or update it in `scripts/blackbox/ladder.json`; `make ladder` lists what is overdue |
 | Any governance round, after the final `aoci_update_entry` | `bash scripts/check-index-quality.sh build/aoci-<label>` — the index CI sees committed must hold the floors in `scripts/index-quality-floors.txt` |
 
@@ -36,12 +36,12 @@ Report the gates actually run and their real output, and never report a gate
 that was not run.
 
 `make verify` is the single local closure command: it builds once, runs every
-`make full` constituent under `-k` so one invocation reports every failure
-rather than the first, then runs the three black-box suites against that
-build. It replaces nothing in the table above; it is how to run all of it at
-once. `make update-goldens` regenerates the public digest goldens from the
-production renderers, so a changed template is never re-blessed by copying a
-hash out of a failed assertion.
+`make full` constituent plus `coverage-floors` under `-k` so one invocation
+reports every failure rather than the first, then runs the three black-box
+suites and `axis-self` against that build. It replaces nothing in the table
+above; it is how to run all of it at once. `make update-goldens` regenerates the
+public digest goldens from the production renderers, so a changed template is
+never re-blessed by copying a hash out of a failed assertion.
 
 ## Cognition index admission
 

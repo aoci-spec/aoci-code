@@ -22,7 +22,6 @@ BUILD_BIN ?= build/aoci$(GOEXE)
 
 # staticcheck 可执行文件探测: 优先 PATH,其次 GOPATH/bin(go install 默认装到此处)
 STATICCHECK := $(shell command -v staticcheck 2>/dev/null || echo "$(shell $(GO_BIN) env GOPATH)/bin/staticcheck")
-FAST_PACKAGES := $(shell $(GO_BIN) list ./... | grep -v '/internal/cli$$')
 FULL_GATES := fmt-check vet check-deps opengauss-connector licenses textassets-check test example-test staticcheck safety race vuln database-integration clean-room-smoke
 # GNU Make-native recursive wildcard keeps fmt-check usable under its
 # failure-closed minimal-PATH test; do not add a parse-time dependency on find.
@@ -164,8 +163,7 @@ fast: fmt-check
 	@echo "★ make fast passed (Tier 0 required gate) ★"
 
 fast-test:
-	$(GO_BIN) test -short -count=1 $(FAST_PACKAGES)
-	$(GO_BIN) test -short -count=1 -run '^(TestMCPInvocationUsesTopLevelCommandOnly|TestCheckCleanRepo|TestScopeStatusObservesTestsWithoutChangingWholeIndex|TestScopeAcknowledgePreservesIndexAuthoringDebt|TestScopeBudgetDirectEditRequiresRefreshWithoutFormalWrites|TestDatabaseEvidenceBundleContainsFactsButNoSemanticCandidate|TestFirstManagedScanPersistsRolesAndForceCannotWashReceipt)$$' ./internal/cli
+	$(GO_BIN) test -short -count=1 ./...
 
 fast-builds:
 	@mkdir -p build
@@ -268,14 +266,15 @@ axis-self:
 	@test -x "$(BUILD_BIN)" || { echo "axis-self: $(BUILD_BIN) is not an executable; run make build or pass BUILD_BIN=/path/to/aoci"; exit 1; }
 	AOCI_REPO="$(CURDIR)" AOCI_BIN="$(abspath $(BUILD_BIN))" python3 scripts/blackbox/mcp_upgrade.py --self
 
-# One deterministic closure command. It reuses full's host-native binary and runs every
-# black-box suite without entering the lifecycle model track, then the self-axis.
+# One deterministic closure command. It reuses full's host-native binary, runs every
+# full gate plus coverage-floors under -k, then every black-box suite without entering
+# the lifecycle model track, then the self-axis.
 # Keep running the remaining suites after one fails so one invocation reports the
 # whole result.
 verify:
 	@status=0; \
 	$(MAKE) --no-print-directory toolchain-preflight build || exit $$?; \
-	$(MAKE) --no-print-directory -k $(FULL_GATES) || status=1; \
+	$(MAKE) --no-print-directory -k $(FULL_GATES) coverage-floors || status=1; \
 	AOCI_REPO="$(CURDIR)" AOCI_BIN="$(abspath $(BUILD_BIN))" python3 scripts/blackbox/mcp_conformance.py || status=1; \
 	AOCI_REPO="$(CURDIR)" AOCI_BIN="$(abspath $(BUILD_BIN))" python3 scripts/blackbox/mcp_scenarios.py || status=1; \
 	AOCI_REPO="$(CURDIR)" AOCI_BIN="$(abspath $(BUILD_BIN))" python3 scripts/blackbox/mcp_lifecycle.py || status=1; \

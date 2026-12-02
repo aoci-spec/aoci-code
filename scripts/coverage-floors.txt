@@ -1,5 +1,5 @@
 # Per-package statement-coverage floors, checked by scripts/check-coverage-floors.sh
-# (make coverage-floors; the full-confidence "coverage floors" step).
+# (make coverage-floors; make verify; the full-confidence "coverage floors" step).
 #
 # Format: <import path> <minimum statement coverage in percent>
 # Measurement: the package's own tests under `go test -short -count=1 -cover`.

@@ -5,7 +5,7 @@
    "id": "make-fast",
    "cadence": "change",
    "command": "make fast",
-   "proves": "Tier-0: format, vet, dependency direction, public text, fast builds, every package but internal/cli under -short",
+   "proves": "Tier-0: format, vet, dependency direction, public text, fast builds, every package including internal/cli under -short",
    "preconditions": [],
    "runs_in": [
     "ci.yml",
@@ -22,7 +22,7 @@
    "id": "make-verify",
    "cadence": "closure",
    "command": "make verify BUILD_BIN=build/aoci-<label>",
-   "proves": "Every make full gate under -k (licenses, race, vuln, clean room, database integration) then the three black-box suites",
+   "proves": "Every make full gate plus coverage-floors under -k (licenses, race, vuln, clean room, database integration, coverage floors) then the three black-box suites and axis-self",
    "preconditions": [
     "Docker running for database-integration and the lifecycle database suite",
     "base Go toolchain equal to go.mod"
@@ -110,18 +110,6 @@
    }
   },
   {
-   "id": "lifecycle-model",
-   "cadence": "manual",
-   "command": "python3 scripts/blackbox/mcp_lifecycle.py --suites model --model <name>",
-   "proves": "A real AI agent drives the authoring lifecycle end to end",
-   "preconditions": [
-    "a configured agent host and model",
-    "budget"
-   ],
-   "runs_in": [],
-   "last_verified": null
-  },
-  {
    "id": "upgrade-axis-released",
    "cadence": "release",
    "command": "AOCI_BIN=<released binary> python3 scripts/blackbox/mcp_upgrade.py --versions <previous>,<this>",
@@ -176,8 +164,8 @@
   {
    "id": "realrepo",
    "cadence": "release",
-   "command": "python3 scripts/blackbox/realrepo.py RuoYi build/aoci-<label> --label=<label>; python3 scripts/blackbox/realrepo.py excalidraw build/aoci-<label> --label=<label>; python3 scripts/blackbox/realrepo.py excalidraw build/aoci-<label> --label=<label>-alone --play=alone --author-delay=0.1; python3 scripts/blackbox/realrepo.py excalidraw build/aoci-<label> --label=<label>-concurrent --play=concurrent --author-delay=0.1",
-   "proves": "Separate init, optional config, and scan timings, transport budget, first-build rounds and calls_to_closing (every MCP call from the first Maintain to the Apply whose terminal_proof reports aligned), update wave, optimization and hook on two real trees with a planted ignored node_modules; compare rounds, calls, and bytes against the previous release record; the alone and concurrent runs prove the three-sibling default on a real tree: one session with no subagent reaches aligned in the rounds of one batch per Maintain, and three sessions applying at once reach aligned with no refused sibling",
+   "command": "python3 scripts/blackbox/realrepo.py --matrix=release build/aoci-<label> --label=<label> --evidence=.aoci/dev-tools/gates-<label>/realrepo --compare=.aoci/dev-tools/gates-<prev>/realrepo",
+   "proves": "Release matrix (RuoYi fetch, excalidraw fetch/alone/concurrent) in one command writing per-run reports and summary.json into --evidence: separate init, optional config, and scan timings, effective maintain_transport_budget_bytes compliance, first-build rounds and calls_to_closing, update wave, optimization, hook, and deterministic count regression checks against the previous release record via --compare (with optional --accept-regression reason; timings advisory only)",
    "preconditions": [
     "local clones under $AOCI_REALREPO_SOURCES (default ~/aoci-demo-cand)",
     "local binary from the positional argument, AOCI_BIN, or the platform build default (build/aoci.exe on Windows, build/aoci elsewhere)"
@@ -244,7 +232,8 @@
    "proves": "Statement coverage of the safety-core packages never drops below the recorded floor",
    "preconditions": [],
    "runs_in": [
-    "full-confidence.yml"
+    "full-confidence.yml",
+    "make verify"
    ],
    "last_verified": {
     "version": "v0.2.0-rc9",
