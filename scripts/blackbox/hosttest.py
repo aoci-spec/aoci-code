@@ -1868,6 +1868,10 @@ def render_task_sheet(
                 lines.append(
                     "3. 过程中如需人工介入（例如重启/重载会话或批准服务），按规则停下来说明；完成后确认对齐状态，并把确认用的命令和结果记进报告。"
                 )
+            lines.append(
+                "4. 对齐之后，在同一个会话里把整份索引完整读取一遍，并完成 AOCI 要求的读取确认；"
+                "把过程中的数字（分了几块、每块大小、有无截断、用时、确认结果）记进报告。"
+            )
         else:
             lines.append(
                 "1. 这个仓库已经有一份 AOCI 索引。开始前按仓库里的 `AGENTS.md` 的要求做好准备"
@@ -1982,6 +1986,11 @@ def render_task_sheet(
                 "approving a service); once finished, confirm the aligned state and record the commands used and "
                 "their results in the report."
             )
+        lines.append(
+            "4. After alignment, read the entire index once in the same session and complete the read confirmation "
+            "AOCI asks for; record the numbers (how many parts, the size of each, any truncation, elapsed time, "
+            "and the confirmation result) in the report."
+        )
     else:
         lines.append(
             "1. This repository already has an AOCI index. Before starting the business work, prepare as required "
