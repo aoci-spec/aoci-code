@@ -18,6 +18,7 @@ import hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from stdio_deadline import rpc_deadline
 
 from stdio_capture import BoundedStderr, stderr_failure
+import overview_protocol as OV
 
 # The suites print fixture output that may carry Chinese text; on a Windows
 # runner the console codec is cp1252, so print the report as UTF-8 regardless.
@@ -258,22 +259,8 @@ ok("get_entries.no_error_and_hit", (not err) and "AtomicWrite" in t)
 # must fail. Section roots are historical coordinates: repo-relative identities
 # derive from the first (root) section prefix per the index-format contract.
 def parse_entry_seq(body):
-    """Formal Entry sequence as (repo-relative identity, tag, core F), by the
-    index-format contract: section roots are historical coordinates and the
-    shortest root is the repository root."""
-    seq, hist_root, cur_rel = [], None, None
-    for ln in body.split("\n"):
-        st = ln.strip()
-        if st.startswith("===") and st.endswith("==="):
-            path = st.strip("=")
-            if hist_root is None or len(path) < len(hist_root):
-                hist_root = path
-            cur_rel = path[len(hist_root):] if hist_root and path.startswith(hist_root) else ""
-            continue
-        m = re.match(r"^(\S[^\[]*)\[([A-Za-z0-9]+)\]: F:(.*?) \| R:", st)
-        if m and cur_rel is not None:
-            seq.append(((cur_rel or "") + m.group(1), m.group(2), m.group(3)))
-    return seq
+    """Formal Entry sequence as (repo-relative identity, tag, core F)."""
+    return OV.parse_entry_sequence(body)
 entry_seq = parse_entry_seq(whole)
 pt, perr = text_of(s.call("aoci_overview", {"check_only": True, "probe": True}))
 probe = (json.loads(pt) if not perr else {}).get("cognition_probe") or {}
@@ -304,25 +291,8 @@ ok("probe.wrong_answer_fails", bad.get("result") == "fail", grade_detail)
 # (delivery unconfirmed); the later confirmation-only call must pick that pass
 # up from session memory and latch reliability.
 def attestation_for(mfin, m0, seq, ords, wreck_f=(), wreck_ident=(), bare=False, mastery=90):
-    answers = []
-    for i, o in enumerate(ords):
-        ident, tag, coref = seq[o-1]
-        # A bare file name misses every identity outside the root; the
-        # Challenge prefers important Entries, often root files whose bare
-        # name is the path, so the bare form also drops into a directory no
-        # Entry lives in, and every identity misses.
-        if bare: ident = "not-a-directory/" + ident.rsplit("/", 1)[-1]
-        if i in wreck_ident: ident = "internal/definitely/not/this.go"
-        if i in wreck_f: coref = "totally wrong responsibility"
-        answers.append({"ordinal": o, "object_identity": ident, "tag": tag, "core_f": coref})
-    return {"version": "model-cognition-attestation/v1",
-        "index_sha256": mfin["challenge_index_sha256"],
-        "entry_sequence_sha256": mfin["challenge_entry_sequence_sha256"],
-        "entry_count": mfin["challenge_entry_count"], "challenge_digest": mfin["challenge_digest"],
-        "reported_entry_count": m0["entry_count"], "reported_estimated_tokens": m0["estimated_tokens"],
-        "coverage_percent": 100, "system_mastery_percent": mastery, "confidence_percent": 90,
-        "truncation_detected": False, "unseen_sections": [], "uncertainty_reasons": [],
-        "challenge_answers": answers}
+    answers = OV.answers_from_sequence(ords, seq, wreck_f=wreck_f, wreck_ident=wreck_ident, bare=bare)
+    return OV.build_attestation(mfin, m0, answers, mastery=mastery)
 ords1 = metaL["challenge_ordinals"] if isinstance(metaL["challenge_ordinals"], list) else [int(x) for x in str(metaL["challenge_ordinals"]).split(",")]
 confirmation1 = {"version": "overview-delivery-receipt/v1", "body_sha256": meta0["body_sha256"],
                  "body_bytes": meta0["body_utf8_bytes"], "end_marker_observed": True}
@@ -496,27 +466,10 @@ def _jload(text):
         return {}
 
 def parse_kv(text):
-    out = {}
-    for ln in text.splitlines():
-        m = re.match(r"^([a-z_0-9.]+):\s*(.*)$", ln.strip())
-        if m:
-            k, v = m.group(1), m.group(2)
-            out[k] = (v == "true") if v in ("true", "false") else (int(v) if re.fullmatch(r"-?\d+", v) else v)
-    return out
+    return OV.parse_kv(text)
 
 def overview_single(text):
-    """A small index is delivered in one response: kv metadata, the body from
-    its BEGIN line through its END line (what body_sha256 covers), then the
-    cognition-level lines; a chunked one keeps the JSON-plus-MARK shape."""
-    if MARK in text:
-        return meta_and_body(text)
-    begin = text.find("<<<AOCI_OVERVIEW_BODY_BEGIN")
-    end = text.find("<<<AOCI_OVERVIEW_BODY_END", begin)
-    if begin < 0 or end < 0:
-        return parse_kv(text), None
-    stop = text.find("\n", end)
-    stop = len(text) if stop < 0 else stop + 1
-    return parse_kv(text[:begin] + text[stop:]), text[begin:stop]
+    return OV.parse_overview_response(text)
 
 def locale_twin(work, locale):
     """Mint one twin: three sources, `init --locale`, scan, and the same

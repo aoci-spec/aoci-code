@@ -344,16 +344,49 @@ that authors the batch it was given and calls Maintain again, and
 moment, which is what found the three-session defects of 2026-11;
 `--author-delay=S` simulates S seconds of authoring per Entry so the modes
 compare by wall clock, `--bare` submits only path and Entry; `rounds` counts
-no-argument Maintains and `sibling_deliveries` the rest), touches a wave of files and re-aligns, runs
-one cognition optimization batch, and probes the PreToolUse hook on an
-indexed file, with every Maintain response measured against the clone's
-effective `maintain_transport_budget_bytes` (read from `aoci config get`).
-Options are parsed with `argparse` (both `--opt=value` and `--opt value` work;
-unknown options fail instead of becoming positional arguments). Template
-Entries carry no semantics, so the track proves transport, batching, alignment
-and timing on real trees, never cognition quality. It is a release-cadence
-ladder entry, not a CI gate: it needs local clones and a few minutes per
-repository.
+no-argument Maintains and `sibling_deliveries` the rest), runs the Overview
+delivery phase (enabled by default; `--no-overview` skips it), touches a wave
+of files and re-aligns, runs one cognition optimization batch, and probes the
+PreToolUse hook on an indexed file, with every Maintain response measured
+against the clone's effective `maintain_transport_budget_bytes` (read from
+`aoci config get`). Options are parsed with `argparse` (both `--opt=value` and
+`--opt value` work; unknown options fail instead of becoming positional
+arguments). Template Entries carry no semantics, so the track proves transport,
+batching, alignment, Overview delivery/attestation, and timing on real trees,
+never cognition quality. It is a release-cadence ladder entry, not a CI gate:
+it needs local clones and a few minutes per repository.
+
+The Overview phase opens one persistent MCP session after `first_build` aligns
+and keeps it across `update_wave`:
+
+1. Complete `aoci_overview` (`scope="all"`, `cognition_state_version="cognition-state/v2"`),
+   following `next_cursor` one chunk per call through `completed=true`, then
+   submitting `host_delivery_confirmation` and `model_cognition_attestation`
+   answered strictly from the delivered Overview body (never reading
+   `aoci.code.txt` on disk).
+2. After `update_wave` aligns, on the same session: the two-question cognition
+   probe (`check_only=true, probe=true`) answered strictly from the remembered
+   step-1 body, followed by `delta_since=<step-1 scope_identity>`, attesting if
+   a Challenge is present.
+3. On the same session: a compaction reload (`refresh_reasons=["context_compaction"]`
+   with a fresh `refresh_event_id` on the initial call only), following the full
+   chain and attesting strictly from the newly delivered body.
+
+Each report records an `overview` object containing `full`, `probe`, `delta`,
+and `compaction_reload` (with `delivery_mode`, `chunk_count`,
+`chunk_bytes_max`, `chunk_bytes_avg`, `chunk_seconds_max`, `total_seconds`,
+`body_utf8_bytes`, `attest_seconds`, `model_attestation`, `challenge_passed`,
+`cognition_level_state`, `cognition_state_v2`, plus `delta_object_count` and
+`fallback_reason` on `delta`). An incomplete chain, duplicate/missing chunk, or
+non-`pass` attestation on `full` or `compaction_reload` fails the run.
+
+Source repositories are pinned in `scripts/blackbox/realrepo-sources.json`
+(`name -> {url, commit}`). Both `realrepo.py` and `perf_calls.py` record
+`source_commit`, `pinned_commit`, and `unpinned` in every report, and fail when
+a pinned repository's `HEAD` differs from the manifest unless `--allow-unpinned`
+is passed (which sets `unpinned: true`). Passing `--fetch` shallow-clones and
+checks out the pinned commit into `--sources` when the clone directory is
+absent (honoring ambient `https_proxy`).
 
 `--matrix=release` runs all four release legs in one command (`RuoYi` fetch,
 `excalidraw` fetch, `excalidraw` `--play=alone --author-delay=0.1`, and
@@ -362,18 +395,21 @@ report JSON and one `summary.json` into `--evidence=DIR` and exiting non-zero
 if any leg fails. `--compare=<report.json or evidence-dir>` compares
 deterministic `first_build` and `update_wave` counts (`rounds`, `mcp_calls`,
 `sibling_deliveries`, `maintain_bytes_max`, `over_budget_rounds`,
-`entries_written`) against a previous release and fails on regression unless
-`--accept-regression="<reason>"` records the reason in the report; timings
-(`seconds`, `call_seconds`) print percentage changes only and never fail, and
-fields absent from an older baseline are skipped with a note.
+`entries_written`) plus strict `overview.full.chunk_count` and
+`overview.compaction_reload.chunk_count` against a previous release and fails
+on regression unless `--accept-regression="<reason>"` records the reason in the
+report; timings (`seconds`, `call_seconds`), Overview byte/timing stats, and
+`overview.delta` mode/fallback changes are advisory only and never fail, and
+fields or sections absent from an older baseline (such as `overview` in rc9
+records) are skipped with a note.
 
 ```bash
 export AOCI_REALREPO_SOURCES=~/aoci-demo-cand        # directory holding the clones
 python3 scripts/blackbox/realrepo.py --matrix=release build/aoci-<label> --label=<label> \
   --evidence=.aoci/dev-tools/gates-<label>/realrepo \
   --compare=.aoci/dev-tools/gates-<prev>/realrepo
-python3 scripts/blackbox/realrepo.py RuoYi build/aoci --label=rc10 --evidence=/tmp/ev --compare=/path/to/RuoYi-rc9.json
-python3 scripts/blackbox/realrepo.py /path/to/any/clone build/aoci --label=rc10
+python3 scripts/blackbox/realrepo.py RuoYi build/aoci --label=rc10 --fetch --evidence=/tmp/ev --compare=/path/to/RuoYi-rc9.json
+python3 scripts/blackbox/realrepo.py /path/to/any/clone build/aoci --label=rc10 --allow-unpinned
 ```
 
 ## Real-host testing

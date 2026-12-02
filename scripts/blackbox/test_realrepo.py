@@ -1,9 +1,12 @@
 """Deterministic unit tests for realrepo.py CLI parsing, budget reading,
-release comparison, baseline resolution, and matrix orchestration."""
+overview protocol, source pinning, release comparison, baseline resolution,
+and matrix orchestration."""
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -14,7 +17,9 @@ HERE = str(Path(__file__).resolve().parent)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import overview_protocol as OV
 import realrepo
+import realrepo_sources as SRC
 
 
 def sample_report(
@@ -260,6 +265,318 @@ class RealRepoMatrixTests(unittest.TestCase):
             self.assertEqual(len(written["runs"]), 4)
             self.assertEqual(len(written["failures"]), 1)
             self.assertIn("excalidraw-alone", written["failures"][0])
+
+    def test_overview_and_pinning_flags_parse(self):
+        defaults = realrepo.parse_args(["RuoYi", "/tmp/aoci"])
+        self.assertFalse(defaults.no_overview)
+        self.assertFalse(defaults.fetch)
+        self.assertFalse(defaults.allow_unpinned)
+
+        toggled = realrepo.parse_args([
+            "RuoYi", "/tmp/aoci", "--no-overview", "--fetch", "--allow-unpinned",
+        ])
+        self.assertTrue(toggled.no_overview)
+        self.assertTrue(toggled.fetch)
+        self.assertTrue(toggled.allow_unpinned)
+
+
+class OverviewProtocolTests(unittest.TestCase):
+    def test_parse_entry_sequence_neutral_recorded_and_brackets(self):
+        neutral_body = (
+            "<<<AOCI_OVERVIEW_BODY_BEGIN/v1 scope=all>>>\n"
+            "===/<repository>===\n"
+            "README.md[CD3T]: F:Project readme | R:- | A:- | S:-\n"
+            "===/<repository>/pages/users===\n"
+            "[id].tsx[CG6S]: F:User detail route | R:api.ts | A:route /users/:id | S:-\n"
+            "<<<AOCI_OVERVIEW_BODY_END/v1 scope=all>>>\n"
+        )
+        self.assertEqual(
+            OV.parse_entry_sequence(neutral_body),
+            [
+                ("README.md", "CD3T", "Project readme"),
+                ("pages/users/[id].tsx", "CG6S", "User detail route"),
+            ],
+        )
+
+        recorded_body = (
+            "===/tmp/work/demo===\n"
+            "main.go[CG8M]: F:CLI entry | R:- | A:- | S:-\n"
+            "===/tmp/work/demo/pkg/sub===\n"
+            "a.go[CG5T]: F:Helper | R:- | A:- | S:-\n"
+        )
+        self.assertEqual(
+            OV.parse_entry_sequence(recorded_body),
+            [
+                ("main.go", "CG8M", "CLI entry"),
+                ("pkg/sub/a.go", "CG5T", "Helper"),
+            ],
+        )
+
+    def test_deliver_chunked_chain_and_attest(self):
+        b1 = "<<<AOCI_OVERVIEW_BODY_BEGIN/v1 scope=all>>>\n===/<repository>===\na.go[CG5T]: F:Alpha | R:- | A:- | S:-\n"
+        b2 = "b.go[CG5T]: F:Beta | R:- | A:- | S:-\n<<<AOCI_OVERVIEW_BODY_END/v1 scope=all>>>\n"
+        whole = b1 + b2
+        whole_sha = hashlib.sha256(whole.encode("utf-8")).hexdigest()
+        m1 = {
+            "delivery_mode": "chunked_full",
+            "index_sha256": "a" * 64,
+            "entry_count": 2,
+            "estimated_tokens": 50,
+            "chunk_count": 2,
+            "chunk_index": 1,
+            "first_entry_ordinal": 1,
+            "last_entry_ordinal": 1,
+            "chunk_sha256": hashlib.sha256(b1.encode("utf-8")).hexdigest(),
+            "body_sha256": whole_sha,
+            "body_utf8_bytes": len(whole.encode("utf-8")),
+            "completed": False,
+            "next_cursor": "cur-2",
+        }
+        m2 = {
+            "delivery_mode": "chunked_full",
+            "index_sha256": "a" * 64,
+            "entry_count": 2,
+            "estimated_tokens": 50,
+            "chunk_count": 2,
+            "chunk_index": 2,
+            "first_entry_ordinal": 2,
+            "last_entry_ordinal": 2,
+            "chunk_sha256": hashlib.sha256(b2.encode("utf-8")).hexdigest(),
+            "completed": True,
+            "completed_marker": True,
+            "challenge_index_sha256": "a" * 64,
+            "challenge_entry_sequence_sha256": "b" * 64,
+            "challenge_entry_count": 2,
+            "challenge_digest": "c" * 64,
+            "challenge_ordinals": [1, 2],
+        }
+        seen_calls = []
+
+        def fake_call(tool, args):
+            seen_calls.append((tool, dict(args)))
+            if "cursor" in args:
+                return json.dumps(m2) + "\n" + OV.OVERVIEW_CHUNK_MARKER + "\n" + b2
+            if "model_cognition_attestation" in args:
+                v2 = {"version": "cognition-state/v2", "level": "model_cognition_usable", "strict_attestation_verified": True, "governance_aligned": True, "current_system_cognition_reliable": True}
+                return (
+                    "model_attestation: pass\n"
+                    "cognition_level: 4\n"
+                    "cognition_level_state: cognition_governed\n"
+                    "model_full_cognition_reliable: true\n"
+                    f"cognition_state_v2: {json.dumps(v2)}\n"
+                )
+            return json.dumps(m1) + "\n" + OV.OVERVIEW_CHUNK_MARKER + "\n" + b1
+
+        delivery = OV.deliver_overview_chain(
+            fake_call,
+            {"scope": "all", "refresh_reasons": ["context_compaction"], "refresh_event_id": "evt-1", "cognition_state_version": OV.COGNITION_STATE_V2},
+            {"cognition_state_version": OV.COGNITION_STATE_V2},
+        )
+        self.assertEqual(delivery["errors"], [])
+        self.assertEqual(delivery["chunk_count"], 2)
+        self.assertEqual(delivery["body_utf8_bytes"], len(whole.encode("utf-8")))
+        # Continuation call must NOT resend refresh_reasons or refresh_event_id.
+        self.assertEqual(seen_calls[1][1], {"cognition_state_version": OV.COGNITION_STATE_V2, "cursor": "cur-2"})
+
+        seq = OV.parse_entry_sequence(delivery["body"])
+        answers = OV.answers_from_sequence(delivery["meta_last"]["challenge_ordinals"], seq)
+        att = OV.attest_overview(fake_call, delivery, answers)
+        self.assertEqual(att["model_attestation"], "pass")
+        self.assertTrue(att["challenge_passed"])
+        self.assertEqual(att["cognition_level_state"], "cognition_governed")
+        self.assertTrue(att["cognition_state_v2"]["current_system_cognition_reliable"])
+
+    def test_deliver_detects_duplicate_chunk_and_incomplete_chain(self):
+        b1 = "chunk-one\n"
+        m_dup = {
+            "delivery_mode": "chunked_full",
+            "index_sha256": "a" * 64,
+            "entry_count": 2,
+            "chunk_count": 2,
+            "chunk_index": 1,
+            "chunk_sha256": hashlib.sha256(b1.encode("utf-8")).hexdigest(),
+            "completed": False,
+            "next_cursor": "c2",
+        }
+        calls = [0]
+
+        def dup_call(tool, args):
+            calls[0] += 1
+            m = dict(m_dup, next_cursor=f"c{calls[0] + 1}")
+            return json.dumps(m) + "\n" + OV.OVERVIEW_CHUNK_MARKER + "\n" + b1
+
+        res = OV.deliver_overview_chain(dup_call, {"scope": "all"})
+        self.assertTrue(any("duplicate chunk_index 1" in e for e in res["errors"]), res["errors"])
+
+        def no_cursor_call(tool, args):
+            m = dict(m_dup)
+            del m["next_cursor"]
+            return json.dumps(m) + "\n" + OV.OVERVIEW_CHUNK_MARKER + "\n" + b1
+
+        res2 = OV.deliver_overview_chain(no_cursor_call, {"scope": "all"})
+        self.assertTrue(any("without next_cursor" in e for e in res2["errors"]), res2["errors"])
+
+    def test_probe_and_delta_answers_use_only_delivered_memory(self):
+        remembered = [("a.go", "CG5T", "Alpha"), ("b.go", "CG5T", "Beta")]
+        submitted = []
+
+        def fake_probe(tool, args):
+            if args.get("probe"):
+                return json.dumps({"cognition_probe": {"version": "cognition-probe/v1", "digest": "d1", "ordinals": [1, 5]}})
+            submitted.append(args["probe_answers"])
+            return json.dumps({"probe_result": {"result": "fail"}})
+
+        pr = OV.run_probe(fake_probe, remembered)
+        self.assertTrue(pr["issued"])
+        self.assertFalse(pr["passed"])
+        self.assertEqual(pr["unanswered_ordinals"], [5])
+        self.assertEqual(submitted[0]["answers"][0]["object_identity"], "a.go")
+        self.assertEqual(submitted[0]["answers"][1]["object_identity"], "")
+
+        delta_body = "===/<repository>===\nb.go[CG6S]: F:Beta v2 | R:- | A:- | S:-\n"
+        delta_meta = {"delta_changed_ordinals": "2", "delta_added_ordinals": "-"}
+        delta_ans = OV.answers_from_delta([1, 2], delta_body, delta_meta, prior_seq=remembered)
+        self.assertEqual(delta_ans[0]["core_f"], "Alpha")
+        self.assertEqual(delta_ans[1]["core_f"], "Beta v2")
+
+
+class RealRepoOverviewCompareTests(unittest.TestCase):
+    def _with_overview(self, doc, full_chunks=5, reload_chunks=5, full_bytes=120000, delta_mode="delta", fallback=None):
+        doc["overview"] = {
+            "skipped": False,
+            "full": {
+                "chunk_count": full_chunks,
+                "body_utf8_bytes": full_bytes,
+                "chunk_bytes_max": 25000,
+                "chunk_bytes_avg": 24000,
+                "total_seconds": 0.4,
+                "chunk_seconds_max": 0.1,
+                "attest_seconds": 0.05,
+            },
+            "delta": {
+                "delivery_mode": delta_mode,
+                "fallback_reason": fallback,
+                "delta_object_count": 0 if delta_mode == "delta" else None,
+                "chunk_count": 1,
+                "body_utf8_bytes": 0,
+                "total_seconds": 0.05,
+            },
+            "compaction_reload": {
+                "chunk_count": reload_chunks,
+                "body_utf8_bytes": full_bytes,
+                "chunk_bytes_max": 25000,
+                "chunk_bytes_avg": 24000,
+                "total_seconds": 0.4,
+                "chunk_seconds_max": 0.1,
+                "attest_seconds": 0.05,
+            },
+        }
+        return doc
+
+    def test_missing_overview_in_baseline_is_skipped(self):
+        base = sample_report(label="rc9")
+        curr = self._with_overview(sample_report(label="tb2"))
+        comp = realrepo.compare_reports(curr, base, "/tmp/RuoYi-rc9.json")
+        self.assertTrue(comp["passed"])
+        self.assertIn("overview: missing in baseline", comp["skipped"])
+
+    def test_overview_chunk_count_increase_fails_unless_accepted(self):
+        base = self._with_overview(sample_report(label="rc10"), full_chunks=5, reload_chunks=5)
+        curr = self._with_overview(sample_report(label="rc11"), full_chunks=6, reload_chunks=5)
+        comp = realrepo.compare_reports(curr, base, "/tmp/RuoYi-rc10.json")
+        self.assertFalse(comp["passed"])
+        self.assertTrue(any("overview.full.chunk_count: 5 -> 6 (+1)" in r for r in comp["regressions"]))
+
+        accepted = realrepo.compare_reports(curr, base, "/tmp/RuoYi-rc10.json", accept_regression="expected extra chunk")
+        self.assertTrue(accepted["passed"])
+        self.assertEqual(accepted["status"], "accepted_regression")
+
+    def test_overview_bytes_timings_and_delta_mode_are_advisory_only(self):
+        base = self._with_overview(sample_report(label="rc10"), full_bytes=100000, delta_mode="delta", fallback=None)
+        curr = self._with_overview(sample_report(label="rc11"), full_bytes=150000, delta_mode="full", fallback="delta_probe_required")
+        curr["overview"]["full"]["total_seconds"] = 1.2
+        comp = realrepo.compare_reports(curr, base, "/tmp/RuoYi-rc10.json")
+        self.assertTrue(comp["passed"])
+        self.assertEqual(comp["overview"]["advisory"]["full"]["body_utf8_bytes"]["pct_change"], 50.0)
+        self.assertTrue(any("overview.delta.delivery_mode" in n for n in comp["overview"]["notes"]))
+        rendered = realrepo.format_comparison(comp)
+        self.assertIn("overview.full (advisory)", rendered)
+        self.assertIn("delta_probe_required", rendered)
+
+
+class RealRepoSourcePinningTests(unittest.TestCase):
+    def _init_git_repo(self, path):
+        os.makedirs(path, exist_ok=True)
+        subprocess.run(["git", "-C", path, "init", "-q"], check=True)
+        subprocess.run(["git", "-C", path, "config", "user.email", "t@example.invalid"], check=True)
+        subprocess.run(["git", "-C", path, "config", "user.name", "t"], check=True)
+        Path(path, "a.txt").write_text("hello\n", encoding="utf-8")
+        subprocess.run(["git", "-C", path, "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", path, "commit", "-q", "-m", "init"], check=True)
+        return SRC.git_head_commit(path)
+
+    def test_pinned_commit_match_mismatch_allow_unpinned_and_missing_fetch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sources_dir = os.path.join(tmp, "sources")
+            repo_dir = os.path.join(sources_dir, "demo")
+            commit1 = self._init_git_repo(repo_dir)
+            manifest_path = os.path.join(tmp, "manifest.json")
+            Path(manifest_path).write_text(
+                json.dumps({"demo": {"url": "https://example.invalid/demo.git", "commit": commit1}}),
+                encoding="utf-8",
+            )
+
+            # Match succeeds with unpinned=False.
+            info = SRC.resolve_source_repo("demo", sources_dir=sources_dir, manifest_path=manifest_path)
+            self.assertEqual(info["source_commit"], commit1)
+            self.assertEqual(info["pinned_commit"], commit1)
+            self.assertFalse(info["unpinned"])
+
+            # Advance HEAD so it mismatches the manifest commit.
+            Path(repo_dir, "a.txt").write_text("changed\n", encoding="utf-8")
+            subprocess.run(["git", "-C", repo_dir, "commit", "-q", "-am", "second"], check=True)
+            commit2 = SRC.git_head_commit(repo_dir)
+            self.assertNotEqual(commit1, commit2)
+
+            with self.assertRaises(RuntimeError) as ctx:
+                SRC.resolve_source_repo("demo", sources_dir=sources_dir, manifest_path=manifest_path)
+            self.assertIn("--allow-unpinned", str(ctx.exception))
+
+            allowed = SRC.resolve_source_repo(
+                "demo", sources_dir=sources_dir, allow_unpinned=True, manifest_path=manifest_path
+            )
+            self.assertEqual(allowed["source_commit"], commit2)
+            self.assertEqual(allowed["pinned_commit"], commit1)
+            self.assertTrue(allowed["unpinned"])
+
+            # Missing directory without --fetch fails cleanly.
+            missing_root = os.path.join(tmp, "empty-sources")
+            with self.assertRaises(RuntimeError) as ctx2:
+                SRC.resolve_source_repo("demo", sources_dir=missing_root, manifest_path=manifest_path)
+            self.assertIn("--fetch", str(ctx2.exception))
+
+            # Missing directory with --fetch invokes fetcher and verifies HEAD.
+            fetched_calls = []
+
+            def fake_fetcher(dest, url, commit):
+                fetched_calls.append((dest, url, commit))
+                subprocess.run(["git", "clone", "-q", repo_dir, dest], check=True)
+                subprocess.run(["git", "-C", dest, "checkout", "-q", "--detach", commit], check=True)
+
+            fetched = SRC.resolve_source_repo(
+                "demo", sources_dir=missing_root, fetch=True, manifest_path=manifest_path, fetcher=fake_fetcher
+            )
+            self.assertEqual(len(fetched_calls), 1)
+            self.assertEqual(fetched["source_commit"], commit1)
+            self.assertFalse(fetched["unpinned"])
+
+    def test_committed_manifest_includes_release_repos(self):
+        manifest = SRC.load_sources_manifest()
+        for repo in ("RuoYi", "excalidraw"):
+            self.assertIn(repo, manifest)
+            entry = manifest[repo]
+            self.assertTrue(entry["url"].startswith("https://"))
+            self.assertEqual(len(entry["commit"]), 40)
 
 
 if __name__ == "__main__":

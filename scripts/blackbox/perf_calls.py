@@ -15,12 +15,14 @@ index refreshed once: a user's files are not seconds old, and the fingerprint
 cache distrusts a file hashed within two seconds of its mtime (git's
 racily-clean rule), so an unaged clone re-hashes every file on every call;
 --no-age keeps that shape for comparison.
-usage: perf_calls.py <name-or-path>... [--binary=BIN] [--label=L] [--sources=DIR] [--work=DIR] [--no-age]
+usage: perf_calls.py <name-or-path>... [--binary=BIN] [--label=L] [--sources=DIR] [--work=DIR] [--no-age] [--fetch] [--allow-unpinned]
   <name-or-path>   a directory, or a name under --sources (default
                    $AOCI_REALREPO_SOURCES or ~/aoci-demo-cand)
   --binary=BIN     defaults to $AOCI_BIN, then <repo>/build/aoci
   --work=DIR       where clones and reports go (default $AOCI_REALREPO_WORK,
                    then $TMPDIR/aoci-realrepo); the report is <work>/<name>-<label>.perf.json
+  --fetch          shallow-clone missing pinned sources from realrepo-sources.json into --sources
+  --allow-unpinned allow a source HEAD that differs from realrepo-sources.json (marks unpinned=true)
 Options take only the --opt=value form."""
 import json, os, shutil, subprocess, sys, tempfile, time
 for _stream in (sys.stdout, sys.stderr):
@@ -31,6 +33,7 @@ for _stream in (sys.stdout, sys.stderr):
             pass
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import realrepo_sources as SRC
 names = [a for a in sys.argv[1:] if not a.startswith("--")]
 opts = {a.split("=")[0]: (a.split("=")[1] if "=" in a else "1") for a in sys.argv[1:] if a.startswith("--")}
 if not names:
@@ -48,13 +51,16 @@ os.makedirs(work_root, exist_ok=True)
 
 
 def clone(name_or_path):
-    if os.path.isdir(os.path.join(name_or_path, ".git")):
-        src = os.path.abspath(name_or_path)
-        name = os.path.basename(src.rstrip("/"))
-    else:
-        name, src = name_or_path, os.path.join(sources, name_or_path)
-    if not os.path.isdir(os.path.join(src, ".git")):
-        sys.exit(f"not a git repository: {src}")
+    try:
+        src_info = SRC.resolve_source_repo(
+            name_or_path,
+            sources_dir=sources,
+            fetch="--fetch" in opts,
+            allow_unpinned="--allow-unpinned" in opts,
+        )
+    except RuntimeError as exc:
+        sys.exit(str(exc))
+    name, src = src_info["name"], src_info["source"]
     work = os.path.join(work_root, f"{name}-{LABEL}-perf")
     shutil.rmtree(work, ignore_errors=True)
     subprocess.run(["git", "clone", "-q", "--local", "--no-hardlinks", src, work], check=True)
@@ -77,7 +83,7 @@ def clone(name_or_path):
         # a full re-hash in git; one ordinary status refreshes it, as a user's
         # own git commands do.
         subprocess.run(["git", "-C", work, "status", "--porcelain"], capture_output=True)
-    return name, work
+    return src_info, work
 
 
 def timed(label, fn):
@@ -88,9 +94,21 @@ def timed(label, fn):
 
 exit_code = 0
 for name_or_path in names:
-    name, work = clone(name_or_path)
+    src_info, work = clone(name_or_path)
+    name = src_info["name"]
     tracked = int(subprocess.run(["git", "-C", work, "ls-files"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.count("\n"))
-    report = {"repo": name, "label": LABEL, "binary": BIN, "tracked_files": tracked, "calls": [], "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    report = {
+        "repo": name,
+        "source": src_info["source"],
+        "source_commit": src_info["source_commit"],
+        "pinned_commit": src_info["pinned_commit"],
+        "unpinned": src_info["unpinned"],
+        "label": LABEL,
+        "binary": BIN,
+        "tracked_files": tracked,
+        "calls": [],
+        "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
 
     def rec(call, seconds, size, note=""):
         row = {"repo": name, "files": tracked, "call": call, "seconds": seconds, "bytes": size}

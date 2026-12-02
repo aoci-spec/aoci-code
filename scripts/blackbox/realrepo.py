@@ -22,6 +22,7 @@ usage:
 """
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 import json
 import os
 import shutil
@@ -44,6 +45,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
+
+import overview_protocol as OV
+import realrepo_sources as SRC
 
 NEUTRAL_ROOT = "/<repository>"
 
@@ -135,6 +139,9 @@ def build_parser():
         help="simulated authoring delay in seconds per Entry for single runs (default: 0)",
     )
     parser.add_argument("--bare", action="store_true", help="submit only path and new_entry so the server completes bindings")
+    parser.add_argument("--no-overview", action="store_true", help="skip the Overview delivery/probe/delta/compaction phase")
+    parser.add_argument("--fetch", action="store_true", help="shallow-clone missing pinned source repositories from realrepo-sources.json into --sources")
+    parser.add_argument("--allow-unpinned", action="store_true", help="allow a source repository whose HEAD does not match realrepo-sources.json (marks unpinned=true)")
     return parser
 
 
@@ -313,6 +320,8 @@ def compare_reports(current, baseline, baseline_path, accept_regression=None):
 
         phases_out[phase] = phase_info
 
+    overview_out = _compare_overview(current.get("overview"), baseline.get("overview"), regressions, skipped)
+
     if regressions and accept_regression:
         status = "accepted_regression"
         passed = True
@@ -332,10 +341,88 @@ def compare_reports(current, baseline, baseline_path, accept_regression=None):
         "regressions": regressions,
         "skipped": skipped,
         "phases": phases_out,
+        "overview": overview_out,
     }
     if accept_regression:
         result["accepted_regression"] = accept_regression
     return result
+
+
+OVERVIEW_STRICT_SECTIONS = ("full", "compaction_reload")
+OVERVIEW_ADVISORY_SECTIONS = ("full", "delta", "compaction_reload")
+OVERVIEW_ADVISORY_FIELDS = (
+    "body_utf8_bytes",
+    "chunk_bytes_max",
+    "chunk_bytes_avg",
+    "total_seconds",
+    "chunk_seconds_max",
+    "attest_seconds",
+)
+
+
+def _compare_overview(curr_ov, base_ov, regressions, skipped):
+    """Compare Overview chunk counts (strict) and bytes/timings/delta mode (advisory)."""
+    out = {"metrics": {}, "advisory": {}, "notes": [], "skipped": []}
+    if not isinstance(curr_ov, dict) or curr_ov.get("skipped"):
+        note = "overview: skipped in current report"
+        skipped.append(note)
+        out["skipped"].append(note)
+        return out
+    if not isinstance(base_ov, dict) or base_ov.get("skipped"):
+        note = "overview: missing in baseline"
+        skipped.append(note)
+        out["skipped"].append(note)
+        return out
+
+    for sec in OVERVIEW_STRICT_SECTIONS:
+        csec = curr_ov.get(sec)
+        bsec = base_ov.get(sec)
+        if not isinstance(bsec, dict) or bsec.get("chunk_count") is None:
+            note = f"overview.{sec}.chunk_count: missing in baseline"
+            skipped.append(note)
+            out["skipped"].append(note)
+            continue
+        if not isinstance(csec, dict) or csec.get("chunk_count") is None:
+            note = f"overview.{sec}.chunk_count: missing in current report"
+            skipped.append(note)
+            out["skipped"].append(note)
+            continue
+        bval = bsec["chunk_count"]
+        cval = csec["chunk_count"]
+        delta = cval - bval
+        regressed = cval > bval
+        out["metrics"][f"{sec}.chunk_count"] = {
+            "baseline": bval,
+            "current": cval,
+            "delta": delta,
+            "status": "regression" if regressed else ("improved" if cval < bval else "equal"),
+        }
+        if regressed:
+            regressions.append(f"overview.{sec}.chunk_count: {bval} -> {cval} ({delta:+d})")
+
+    for sec in OVERVIEW_ADVISORY_SECTIONS:
+        csec = curr_ov.get(sec)
+        bsec = base_ov.get(sec)
+        if not isinstance(csec, dict) or not isinstance(bsec, dict):
+            continue
+        sec_adv = {}
+        for field in OVERVIEW_ADVISORY_FIELDS:
+            if field in bsec and bsec.get(field) is not None and csec.get(field) is not None:
+                bv = float(bsec[field])
+                cv = float(csec[field])
+                sec_adv[field] = {"baseline": bsec[field], "current": csec[field], "pct_change": _pct_delta(bv, cv)}
+        if sec_adv:
+            out["advisory"][sec] = sec_adv
+
+    # Delta delivery_mode / fallback_reason changes are advisory notes only.
+    cdelta = curr_ov.get("delta")
+    bdelta = base_ov.get("delta")
+    if isinstance(cdelta, dict) and isinstance(bdelta, dict):
+        for field in ("delivery_mode", "fallback_reason", "delta_object_count"):
+            if bdelta.get(field) != cdelta.get(field):
+                out["notes"].append(f"overview.delta.{field}: {bdelta.get(field)!r} -> {cdelta.get(field)!r}")
+
+    return out
 
 
 def _report_key(doc):
@@ -467,6 +554,26 @@ def format_comparison(comp):
             lines.append(f"  {phase} timings (advisory): " + ", ".join(tparts))
         for note in pinfo.get("skipped") or []:
             lines.append(f"  skipped: {note}")
+    ov = comp.get("overview") or {}
+    if ov.get("metrics"):
+        oparts = []
+        for k, m in sorted(ov["metrics"].items()):
+            tag = "!" if m["status"] == "regression" else ""
+            oparts.append(f"{k}={m['baseline']}->{m['current']}({m['delta']:+d}){tag}")
+        lines.append("  overview counts: " + ", ".join(oparts))
+    for sec, stats in sorted((ov.get("advisory") or {}).items()):
+        aparts = []
+        for field in OVERVIEW_ADVISORY_FIELDS:
+            if field in stats:
+                s = stats[field]
+                pct = f"{s['pct_change']:+.1f}%" if s["pct_change"] is not None else "n/a"
+                aparts.append(f"{field}={s['baseline']}->{s['current']}({pct})")
+        if aparts:
+            lines.append(f"  overview.{sec} (advisory): " + ", ".join(aparts))
+    for note in ov.get("notes") or []:
+        lines.append(f"  overview note (advisory): {note}")
+    for note in ov.get("skipped") or []:
+        lines.append(f"  skipped: {note}")
     if comp.get("accepted_regression") and comp.get("regressions"):
         lines.append(f"  ACCEPTED REGRESSION ({comp['accepted_regression']}): " + "; ".join(comp["regressions"]))
     return "\n".join(lines)
@@ -487,21 +594,26 @@ def run_single(
     bare=False,
     compare=None,
     accept_regression=None,
+    no_overview=False,
+    fetch=False,
+    allow_unpinned=False,
 ):
     if not os.path.isfile(binary):
         raise SystemExit(f"binary not found: {binary}")
     os.environ["AOCI_BIN"] = binary
     import mcp_upgrade as U
 
-    if os.path.isdir(os.path.join(name_or_path, ".git")):
-        src = os.path.abspath(name_or_path)
-        name = os.path.basename(src.rstrip("/\\"))
-    else:
-        name = name_or_path
-        src_root = sources or os.environ.get("AOCI_REALREPO_SOURCES") or os.path.expanduser("~/aoci-demo-cand")
-        src = os.path.join(src_root, name)
-    if not os.path.isdir(os.path.join(src, ".git")):
-        raise SystemExit(f"not a git repository: {src}")
+    try:
+        src_info = SRC.resolve_source_repo(
+            name_or_path,
+            sources_dir=sources,
+            fetch=fetch,
+            allow_unpinned=allow_unpinned,
+        )
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
+    name = src_info["name"]
+    src = src_info["source"]
 
     work_dir_root = work_root or os.environ.get("AOCI_REALREPO_WORK") or os.path.join(tempfile.gettempdir(), "aoci-realrepo")
     os.makedirs(work_dir_root, exist_ok=True)
@@ -523,6 +635,9 @@ def run_single(
     report = {
         "repo": name,
         "source": src,
+        "source_commit": src_info["source_commit"],
+        "pinned_commit": src_info["pinned_commit"],
+        "unpinned": src_info["unpinned"],
         "binary": binary,
         "label": label,
         "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -821,45 +936,174 @@ def run_single(
     report["first_build"]["code_objects"] = v and v.get("code_object_count")
     print("first_build:", json.dumps(report["first_build"]), flush=True)
 
-    # phase 2: update wave over the first wave authored files (sorted path order == batch order)
-    authored = []
-    with open(os.path.join(work, "aoci.code.txt"), encoding="utf-8") as fh:
-        section = ""
-        for line in fh:
-            line = line.rstrip("\n")
-            if line.startswith("===") and line.endswith("==="):
-                section = line.strip("=")
-            elif "[" in line and "]: F:" in line:
-                authored.append((section, line.split("[", 1)[0]))
-    root_norm = work.replace("\\", "/")
-    wave_paths = []
-    for section, base in authored:
-        # A section root is a historical coordinate: an index written since the
-        # neutral root records /<repository>, an older one the authoring machine's
-        # path. The wave silently touched nothing on the first neutral-root
-        # binaries because only the machine path was stripped.
-        if section.startswith(root_norm):
-            rel_dir = section[len(root_norm):].strip("/")
-        elif section.startswith(NEUTRAL_ROOT):
-            rel_dir = section[len(NEUTRAL_ROOT):].strip("/")
-        else:
-            rel_dir = section.strip("/")
-        rel = f"{rel_dir}/{base}" if rel_dir else base
-        if os.path.isfile(os.path.join(work, rel)) and not rel.startswith("."):
-            wave_paths.append(rel)
-    if authored and not wave_paths:
-        raise SystemExit(f"no authored Entry maps onto a file under {work}: section roots {sorted({s for s, _ in authored})[:3]}")
-    wave_paths = sorted(set(wave_paths))[:wave]
-    for rel in wave_paths:
-        with open(os.path.join(work, rel), "a", encoding="utf-8") as fh:
-            fh.write("\n// harness update wave\n")
-    t2 = time.time()
-    with U.Session(binary, work) as s:
-        report["update_wave"] = author_rounds(s, "wave", budget)
-    report["update_wave"].update({"touched": len(wave_paths), "seconds": round(time.time() - t2, 1)})
-    v = U.verify_facts(binary, work)
-    report["update_wave"]["verify_aligned"] = bool(v and v.get("aligned"))
-    print("update_wave:", json.dumps(report["update_wave"]), flush=True)
+    def _overview_leg(delivery, parsed_count, att=None, extra=None):
+        rec = {
+            "delivery_mode": delivery.get("delivery_mode"),
+            "scope_identity": delivery.get("scope_identity"),
+            "entry_count": delivery.get("entry_count"),
+            "parsed_entry_count": parsed_count,
+            "chunk_count": delivery.get("chunk_count"),
+            "chunk_bytes_max": delivery.get("chunk_bytes_max"),
+            "chunk_bytes_avg": delivery.get("chunk_bytes_avg"),
+            "chunk_seconds_max": delivery.get("chunk_seconds_max"),
+            "total_seconds": delivery.get("total_seconds"),
+            "body_utf8_bytes": delivery.get("body_utf8_bytes"),
+            "errors": list(delivery.get("errors") or []),
+        }
+        if att is not None:
+            rec.update(att)
+        if extra:
+            rec.update(extra)
+        return rec
+
+    def _run_full_and_attest(session, initial_args, extra=None):
+        delivery = OV.deliver_overview_chain(
+            session.call,
+            initial_args,
+            {"cognition_state_version": OV.COGNITION_STATE_V2},
+        )
+        entries = OV.parse_entry_sequence(delivery["body"] or "")
+        errs = list(delivery["errors"])
+        att = None
+        meta_last = delivery["meta_last"]
+        ords = OV.parse_ordinals(meta_last.get("challenge_ordinals"))
+        if not errs and ords and meta_last.get("challenge_digest"):
+            try:
+                answers = OV.answers_from_sequence(ords, entries)
+                att = OV.attest_overview(session.call, delivery, answers)
+            except Exception as exc:  # noqa: BLE001
+                errs.append(f"attestation error: {exc}")
+        elif not errs:
+            errs.append("overview response missing challenge_ordinals or challenge_digest")
+        delivery = dict(delivery, errors=errs)
+        return _overview_leg(delivery, len(entries), att=att, extra=extra), entries, delivery
+
+    overview = {"skipped": True}
+    full_entries = []
+    full_scope_identity = None
+
+    with ExitStack() as ov_stack:
+        ov_session = None
+        if not no_overview:
+            # One persistent MCP session spans full Overview (before update_wave)
+            # through probe, delta_since, and compaction reload (after update_wave).
+            ov_session = ov_stack.enter_context(U.Session(binary, work))
+            full_rec, full_entries, full_delivery = _run_full_and_attest(
+                ov_session,
+                {"scope": "all", "cognition_state_version": OV.COGNITION_STATE_V2},
+            )
+            full_scope_identity = full_delivery.get("scope_identity")
+            overview = {"skipped": False, "full": full_rec}
+            print("overview.full:", json.dumps(full_rec), flush=True)
+
+        # phase 2: update wave over the first wave authored files (sorted path order == batch order)
+        authored = []
+        with open(os.path.join(work, "aoci.code.txt"), encoding="utf-8") as fh:
+            section = ""
+            for line in fh:
+                line = line.rstrip("\n")
+                if line.startswith("===") and line.endswith("==="):
+                    section = line.strip("=")
+                elif "[" in line and "]: F:" in line:
+                    authored.append((section, line.split("[", 1)[0]))
+        root_norm = work.replace("\\", "/")
+        wave_paths = []
+        for section, base in authored:
+            # A section root is a historical coordinate: an index written since the
+            # neutral root records /<repository>, an older one the authoring machine's
+            # path. The wave silently touched nothing on the first neutral-root
+            # binaries because only the machine path was stripped.
+            if section.startswith(root_norm):
+                rel_dir = section[len(root_norm):].strip("/")
+            elif section.startswith(NEUTRAL_ROOT):
+                rel_dir = section[len(NEUTRAL_ROOT):].strip("/")
+            else:
+                rel_dir = section.strip("/")
+            rel = f"{rel_dir}/{base}" if rel_dir else base
+            if os.path.isfile(os.path.join(work, rel)) and not rel.startswith("."):
+                wave_paths.append(rel)
+        if authored and not wave_paths:
+            raise SystemExit(f"no authored Entry maps onto a file under {work}: section roots {sorted({s for s, _ in authored})[:3]}")
+        wave_paths = sorted(set(wave_paths))[:wave]
+        for rel in wave_paths:
+            with open(os.path.join(work, rel), "a", encoding="utf-8") as fh:
+                fh.write("\n// harness update wave\n")
+        t2 = time.time()
+        with U.Session(binary, work) as s:
+            report["update_wave"] = author_rounds(s, "wave", budget)
+        report["update_wave"].update({"touched": len(wave_paths), "seconds": round(time.time() - t2, 1)})
+        v = U.verify_facts(binary, work)
+        report["update_wave"]["verify_aligned"] = bool(v and v.get("aligned"))
+        print("update_wave:", json.dumps(report["update_wave"]), flush=True)
+
+        if ov_session is not None:
+            # Step 3: two-question probe answered strictly from remembered step-1
+            # delivered entries (never reading disk), then delta_since.
+            probe_rec = OV.run_probe(ov_session.call, full_entries)
+            overview["probe"] = probe_rec
+
+            delta_args = {"cognition_state_version": OV.COGNITION_STATE_V2}
+            if full_scope_identity:
+                delta_args["delta_since"] = full_scope_identity
+            else:
+                delta_args["scope"] = "all"
+            delta_delivery = OV.deliver_overview_chain(
+                ov_session.call,
+                delta_args,
+                {"cognition_state_version": OV.COGNITION_STATE_V2},
+            )
+            d_meta0 = delta_delivery["meta0"]
+            d_meta_last = delta_delivery["meta_last"]
+            d_errs = list(delta_delivery["errors"])
+            d_body = delta_delivery["body"] or ""
+            d_entries = OV.parse_entry_sequence(d_body) if d_body else []
+            d_ords = OV.parse_ordinals(d_meta_last.get("challenge_ordinals"))
+            challenge_present = bool(d_ords and d_meta_last.get("challenge_digest"))
+            d_att = None
+            if not d_errs and challenge_present:
+                try:
+                    if delta_delivery.get("delivery_mode") in ("full", "chunked_full"):
+                        d_answers = OV.answers_from_sequence(d_ords, d_entries)
+                    else:
+                        d_answers = OV.answers_from_delta(d_ords, d_body, d_meta0, prior_seq=full_entries)
+                    d_att = OV.attest_overview(ov_session.call, delta_delivery, d_answers)
+                except Exception as exc:  # noqa: BLE001
+                    d_errs.append(f"delta attestation error: {exc}")
+            delta_rec = _overview_leg(
+                dict(delta_delivery, errors=d_errs),
+                len(d_entries),
+                att=d_att,
+                extra={
+                    "delta_object_count": d_meta0.get("delta_object_count"),
+                    "fallback_reason": d_meta0.get("fallback_reason"),
+                    "challenge_present": challenge_present,
+                    "cognition_state_v2": (
+                        (d_att or {}).get("cognition_state_v2")
+                        or OV.parse_cognition_state_v2(d_meta_last)
+                        or OV.parse_cognition_state_v2(d_meta0)
+                    ),
+                },
+            )
+            overview["delta"] = delta_rec
+
+            # Step 4: compaction reload with fresh refresh_event_id (initial call only).
+            refresh_event_id = f"realrepo-compact-{int(time.time() * 1000)}"
+            reload_rec, _, _ = _run_full_and_attest(
+                ov_session,
+                {
+                    "scope": "all",
+                    "refresh_reasons": ["context_compaction"],
+                    "refresh_event_id": refresh_event_id,
+                    "cognition_state_version": OV.COGNITION_STATE_V2,
+                },
+                extra={"refresh_event_id": refresh_event_id},
+            )
+            overview["compaction_reload"] = reload_rec
+            print("overview.probe:", json.dumps(probe_rec), flush=True)
+            print("overview.delta:", json.dumps(delta_rec), flush=True)
+            print("overview.compaction_reload:", json.dumps(reload_rec), flush=True)
+
+    report["overview"] = overview
 
     # phase 3: one cognition_optimization batch beside the held sources (#90)
     opt = {"skipped": True}
@@ -935,6 +1179,17 @@ def run_single(
         failures.append("the optimization batch left the repository unaligned")
     if not hook.get("skipped") and (hook.get("exit") != 0 or not hook.get("has_entry")):
         failures.append(f"the pretool hook injected no Entry: {json.dumps(hook)}")
+    if not overview.get("skipped"):
+        for sec in ("full", "delta", "compaction_reload"):
+            srec = overview.get(sec) or {}
+            if srec.get("errors"):
+                failures.append(f"overview.{sec} errors: {'; '.join(srec['errors'][:3])}")
+        if (overview.get("full") or {}).get("model_attestation") != "pass":
+            failures.append(f"overview.full attestation != pass (got {(overview.get('full') or {}).get('model_attestation')!r})")
+        if (overview.get("compaction_reload") or {}).get("model_attestation") != "pass":
+            failures.append(
+                f"overview.compaction_reload attestation != pass (got {(overview.get('compaction_reload') or {}).get('model_attestation')!r})"
+            )
 
     if compare:
         try:
@@ -953,7 +1208,11 @@ def run_single(
     with open(report_path, "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=1)
     print("report:", report_path, flush=True)
-    summary_keys = ("scan", "first_build", "update_wave", "optimization", "hook", "drift", "total_seconds", "transport_budget_bytes", "comparison")
+    summary_keys = (
+        "source_commit", "unpinned", "scan", "first_build", "update_wave",
+        "overview", "optimization", "hook", "drift", "total_seconds",
+        "transport_budget_bytes", "comparison",
+    )
     print(json.dumps({k: report[k] for k in summary_keys if k in report}, indent=1))
     for failure in failures:
         print("FAIL:", failure, flush=True)
@@ -1010,6 +1269,9 @@ def run_matrix(opts, runner=None):
                 bare=opts.bare,
                 compare=opts.compare,
                 accept_regression=opts.accept_regression,
+                no_overview=opts.no_overview,
+                fetch=opts.fetch,
+                allow_unpinned=opts.allow_unpinned,
             )
         except (Exception, SystemExit) as exc:
             report = None
@@ -1019,9 +1281,20 @@ def run_matrix(opts, runner=None):
 
         fb = (report or {}).get("first_build") or {}
         uw = (report or {}).get("update_wave") or {}
+        ov = (report or {}).get("overview") or {}
+        ov_summary = {"skipped": True} if ov.get("skipped", True) else {
+            "skipped": False,
+            "full": {k: (ov.get("full") or {}).get(k) for k in ("delivery_mode", "chunk_count", "chunk_bytes_max", "body_utf8_bytes", "total_seconds", "model_attestation", "cognition_level_state")},
+            "probe": {k: (ov.get("probe") or {}).get(k) for k in ("issued", "passed", "result")},
+            "delta": {k: (ov.get("delta") or {}).get(k) for k in ("delivery_mode", "delta_object_count", "fallback_reason", "chunk_count", "total_seconds", "model_attestation")},
+            "compaction_reload": {k: (ov.get("compaction_reload") or {}).get(k) for k in ("delivery_mode", "chunk_count", "chunk_bytes_max", "total_seconds", "model_attestation", "cognition_level_state")},
+        }
         entry = {
             "id": leg["id"],
             "repo": leg["repo"],
+            "source_commit": (report or {}).get("source_commit"),
+            "pinned_commit": (report or {}).get("pinned_commit"),
+            "unpinned": (report or {}).get("unpinned"),
             "label": leg_label,
             "play": leg["play"],
             "author_delay": leg["author_delay"],
@@ -1031,6 +1304,7 @@ def run_matrix(opts, runner=None):
             "transport_budget_bytes": (report or {}).get("transport_budget_bytes"),
             "first_build": {k: fb.get(k) for k in ("rounds", "mcp_calls", "sibling_deliveries", "maintain_bytes_max", "over_budget_rounds", "entries_written", "seconds", "verify_aligned")},
             "update_wave": {k: uw.get(k) for k in ("rounds", "mcp_calls", "sibling_deliveries", "maintain_bytes_max", "over_budget_rounds", "entries_written", "seconds", "verify_aligned")},
+            "overview": ov_summary,
         }
         if report and "comparison" in report:
             entry["comparison"] = report["comparison"]
@@ -1082,6 +1356,9 @@ def main(argv=None):
         bare=opts.bare,
         compare=opts.compare,
         accept_regression=opts.accept_regression,
+        no_overview=opts.no_overview,
+        fetch=opts.fetch,
+        allow_unpinned=opts.allow_unpinned,
     )
     return 1 if failures else 0
 
