@@ -253,7 +253,7 @@ class HosttestTemplateTests(unittest.TestCase):
     def test_day2_without_task_file_does_not_reference_missing_section(self):
         for locale, forbidden, required in (
             ("en-US", "described below", "Confirm the requested business change"),
-            ("zh-CN", "完成下方指定的业务任务改动", "先向用户确认业务任务"),
+            ("zh-CN", "完成下方的业务任务", "先向用户确认业务任务"),
         ):
             rendered = hosttest.render_task_sheet(
                 label="d2-notask",
@@ -267,6 +267,57 @@ class HosttestTemplateTests(unittest.TestCase):
             )
             self.assertNotIn(forbidden, rendered)
             self.assertIn(required, rendered)
+
+    def test_scenario_steps_section_is_neutral_across_scenarios_and_locales(self):
+        # The Scenario Steps section must state only goals, never AOCI commands,
+        # tool names, or prescribed procedure steps.
+        forbidden_tokens = (
+            "aoci_",
+            "aoci init",
+            "aoci scan",
+            "maintain",
+            "update_entry",
+            "overview",
+            "verify",
+            "check",
+        )
+        for locale, heading in (("en-US", "## Scenario Steps"), ("zh-CN", "## 场景步骤")):
+            for scenario in ("first-build", "day2"):
+                for host in ("claude", "agy"):
+                    for db_note in (None, "MySQL at 127.0.0.1:13306."):
+                        for task_text in (None, "Update widget parser."):
+                            with self.subTest(
+                                locale=locale, scenario=scenario, host=host,
+                                has_db=db_note is not None, has_task=task_text is not None,
+                            ):
+                                rendered = hosttest.render_task_sheet(
+                                    label="neutral-run",
+                                    scenario=scenario,
+                                    locale=locale,
+                                    repo_dir="/work/neutral-run",
+                                    kit_binary="/work/neutral-run-kit/aoci",
+                                    kit_readme="/work/neutral-run-kit/README.md",
+                                    report_path="/work/report-neutral-run.md",
+                                    host=host,
+                                    task_text=task_text,
+                                    database_note=db_note,
+                                )
+                                lines = rendered.splitlines()
+                                start_idx = lines.index(heading) + 1
+                                end_idx = len(lines)
+                                for idx in range(start_idx, len(lines)):
+                                    if lines[idx].startswith("## ") or lines[idx].startswith("### "):
+                                        end_idx = idx
+                                        break
+                                section = "\n".join(lines[start_idx:end_idx]).strip()
+                                self.assertTrue(section, f"empty {heading} section")
+                                lowered = section.lower()
+                                for token in forbidden_tokens:
+                                    self.assertNotIn(
+                                        token,
+                                        lowered,
+                                        f"forbidden token {token!r} leaked into {heading} ({locale}/{scenario})",
+                                    )
 
     def test_database_note_is_embedded_verbatim_and_never_opens_env_files(self):
         with tempfile.TemporaryDirectory() as tmp:

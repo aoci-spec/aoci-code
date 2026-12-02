@@ -473,7 +473,10 @@ in the prepared directory and performs any host-level approvals.
 
 1. **Prepare** an isolated repository copy, release kit (`<work>/<label>-kit/`),
    and bilingual task sheet (`--locale=en-US` or `zh-CN`) with the required
-   `hosttest-result/v1` fenced JSON block:
+   `hosttest-result/v1` fenced JSON block. The task sheet intentionally states
+   only goals and never prescribes AOCI commands, tool names, or step ordering,
+   so each run tests whether the assistant can follow the README, `AGENTS.md`,
+   and AOCI's own output unaided:
 
 ```bash
 python3 scripts/blackbox/hosttest.py prepare \

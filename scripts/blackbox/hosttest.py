@@ -1852,28 +1852,35 @@ def render_task_sheet(
 
         lines.extend(["", "## 场景步骤", ""])
         if scenario == "first-build":
-            lines.append("1. 阅读随附 README，按普通首次使用用户的流程完成 `init` 与 `scan`。")
-            if host == "agy":
-                lines.append("2. 若当前 AGY 会话尚未看到 AOCI MCP 工具，停下来请用户以本目录为工作区**新开一个 AGY 会话**（新开会话才会加载 `.agents/plugins/aoci` 中的 MCP 服务）。")
-            else:
-                lines.append("2. 如需要加载 MCP 工具，停下来请用户重启/重载会话并批准 MCP 服务。")
             if database_note is not None:
-                lines.append("3. 按上方数据库说明声明数据源、采集只读快照并接受 Evidence，再完成代码条目与数据库条目撰写直至对齐。")
+                lines.append("1. 目标：为这个仓库从零建立完整的 AOCI 索引（包括上方数据库连接说明中提到的数据库部分），并确认已经对齐。")
             else:
-                lines.append("3. 通过 `aoci_rules`、`aoci_maintain`、`aoci_update_entry` 真实撰写全部索引条目直至治理对齐。")
-            lines.extend([
-                "4. 对齐后执行一次完整 `aoci_overview`（逐块跟随 `next_cursor`）并提交认证。",
-                "5. 最终运行 `aoci verify` 与 `aoci check` 验证对齐状态。",
-            ])
+                lines.append("1. 目标：为这个仓库从零建立完整的 AOCI 索引，并确认已经对齐。")
+            lines.append(
+                "2. 具体使用哪些命令或工具、按什么顺序操作，全部以随附 README、仓库内的 `AGENTS.md` 和 AOCI 自己的输出为准，任务书不提供步骤。"
+            )
+            if host == "agy":
+                lines.append(
+                    "3. 过程中如需人工介入（例如需要在本目录新开一个 AGY 会话以加载工作区插件中的 MCP 服务，或需要用户批准操作），"
+                    "按规则停下来说明；完成后确认对齐状态，并把确认用的命令和结果记进报告。"
+                )
+            else:
+                lines.append(
+                    "3. 过程中如需人工介入（例如重启/重载会话或批准服务），按规则停下来说明；完成后确认对齐状态，并把确认用的命令和结果记进报告。"
+                )
         else:
-            lines.append("1. 确认当前仓库已有 AOCI 索引，按 `AGENTS.md` 与 `aoci_rules` / `aoci_overview` 恢复完整仓库认知。")
+            lines.append(
+                "1. 这个仓库已经有一份 AOCI 索引。开始前按仓库里的 `AGENTS.md` 的要求做好准备"
+                "（具体怎么做，以 `AGENTS.md`、随附 README 和 AOCI 自己的输出为准）。"
+            )
             if has_task_text:
-                lines.append("2. 完成下方指定的业务任务改动（保持改动聚焦在任务范围内）。")
+                lines.append("2. 完成下方的业务任务（改动只限任务范围内）。")
             else:
-                lines.append("2. 若用户已指定业务改动则按要求完成；若未指定具体业务改动，则先向用户确认业务任务再执行改动。")
+                lines.append("2. 若用户已指定业务改动则按要求完成（改动只限任务范围内）；若尚未指定具体改动，先向用户确认业务任务再执行。")
             lines.extend([
-                "3. 业务改动达到最终稳定状态后，调用 `aoci_maintain` 与 `aoci_update_entry` 完成增量认知维护直至对齐。",
-                "4. 最终运行 `aoci verify` 与 `aoci check` 验证对齐状态。",
+                "3. 业务改动稳定之后，让 AOCI 的索引跟上这些改动（仓库声明了数据库数据源时，包括数据库部分），直到 AOCI 认为已经对齐；"
+                "用哪些命令或工具、按什么顺序，同样以 `AGENTS.md`、随附 README 和 AOCI 自己的输出为准，任务书不提供步骤。",
+                "4. 最后确认对齐状态，并把确认用的命令和结果记进报告。",
             ])
 
         if has_task_text:
@@ -1952,28 +1959,44 @@ def render_task_sheet(
 
     lines.extend(["", "## Scenario Steps", ""])
     if scenario == "first-build":
-        lines.append("1. Read the accompanying README and run `init` and `scan` as a first-time user.")
-        if host == "agy":
-            lines.append("2. If AOCI MCP tools are not visible in this AGY session, stop and ask the user to open a **new AGY conversation** in this directory so AGY loads `.agents/plugins/aoci`.")
-        else:
-            lines.append("2. If MCP tools are not yet loaded, stop and ask the user to restart/reload the session and approve the MCP server.")
         if database_note is not None:
-            lines.append("3. Follow the database note above to register the source, take a read-only snapshot, accept Evidence, and author both code and database entries until aligned.")
+            lines.append(
+                "1. Goal: establish a complete AOCI index for this repository from scratch "
+                "(including the database portion described in the database connection note above) and confirm that it is aligned."
+            )
         else:
-            lines.append("3. Use `aoci_rules`, `aoci_maintain`, and `aoci_update_entry` to author all entries from real source until aligned.")
-        lines.extend([
-            "4. Once aligned, run a complete `aoci_overview` (following every `next_cursor`) and submit attestation.",
-            "5. Finish with `aoci verify` and `aoci check` to confirm alignment.",
-        ])
+            lines.append("1. Goal: establish a complete AOCI index for this repository from scratch and confirm that it is aligned.")
+        lines.append(
+            "2. Rely solely on the accompanying README, repository `AGENTS.md`, and AOCI's own output to determine "
+            "which commands or tools to use and in what order—this task sheet intentionally does not prescribe steps."
+        )
+        if host == "agy":
+            lines.append(
+                "3. Stop and explain whenever a human step is needed (such as opening a new AGY conversation in this "
+                "directory so the workspace plugin MCP loads, or approving an action); once finished, confirm the "
+                "aligned state and record the commands used and their results in the report."
+            )
+        else:
+            lines.append(
+                "3. Stop and explain whenever a human step is needed (such as restarting/reloading the session or "
+                "approving a service); once finished, confirm the aligned state and record the commands used and "
+                "their results in the report."
+            )
     else:
-        lines.append("1. Confirm the existing AOCI index and restore complete repository cognition via `aoci_rules` and `aoci_overview` as guided by `AGENTS.md`.")
+        lines.append(
+            "1. This repository already has an AOCI index. Before starting the business work, prepare as required "
+            "by the repository's `AGENTS.md` (rely on `AGENTS.md`, the accompanying README, and AOCI's own output for how to do so)."
+        )
         if has_task_text:
-            lines.append("2. Complete the business task described below without editing unrelated files.")
+            lines.append("2. Complete the business task described below (keep edits strictly within the task scope).")
         else:
             lines.append("2. Confirm the requested business change with the user if not already provided, then apply it without editing unrelated files.")
         lines.extend([
-            "3. After the business edits reach their final stable state, run `aoci_maintain` and `aoci_update_entry` until governance is aligned.",
-            "4. Finish with `aoci verify` and `aoci check` to confirm alignment.",
+            "3. Once the business changes reach a stable state, bring the AOCI index up to date with those changes "
+            "(including the database portion if the repository declares a database source) until AOCI considers the "
+            "repository aligned; rely on `AGENTS.md`, the accompanying README, and AOCI's own output for which "
+            "commands or tools to use and in what order—this task sheet intentionally does not prescribe steps.",
+            "4. Finally, confirm the aligned state and record the commands used and their results in the report.",
         ])
 
     if has_task_text:
