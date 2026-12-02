@@ -330,13 +330,20 @@ func TestSingleDatabaseEntryWithoutSourceDigestStillApplies(t *testing.T) {
 }
 
 func TestDatabaseDigestConflictIsKnownBeforeTheObserveReview(t *testing.T) {
-	conflict := []updateEntryItemIn{{ObjectRef: "database://primary/public/users", BatchID: strings.Repeat("a", 64),
-		CandidateID: strings.Repeat("b", 64), NewEntry: "users[DB7S]: F:x | R:- | A:- | S:-", sourceGiven: true}}
-	if !bindingsIncomplete(conflict) {
-		t.Fatal("a Database batch item carrying an empty digest is not refused before the review")
+	root := databaseCognitionWriteFixture(t, []string{"users"})
+	session := connectMCPClient(t, root)
+	maintain := decodeDatabaseMaintain(t, toolCall(t, session, "aoci_maintain", map[string]any{"scope": "database"}))
+	entry := databaseCandidateInput(maintain.Plan)[0]
+	review := map[string]any{"review_digest": strings.Repeat("a", 64), "reviewed_by": "codex-agent"}
+	item := map[string]any{"object_ref": entry.ObjectRef, "candidate_id": entry.CandidateID, "new_entry": entry.NewEntry, "source_sha256": ""}
+	arguments := map[string]any{"batch_id": maintain.Plan.BatchID, "entries": []map[string]any{item}, "observe_review": review}
+	result := applyVolumeBatch(t, session, arguments)
+	if result.Status != autoStatusRepairRequired || result.Applied != 0 || result.FormalWritesStarted || result.ObserveReview != nil ||
+		len(result.Findings) != 1 || !strings.Contains(result.Findings[0].Cause, "database_candidate_binding_fields_conflict") {
+		t.Fatalf("an explicit empty Database digest must be refused before the review: %#v", result)
 	}
-	conflict[0].sourceGiven = false
-	if bindingsIncomplete(conflict) {
-		t.Fatal("a legal Database batch item is refused before the review")
+	delete(item, "source_sha256")
+	if result := applyVolumeBatch(t, session, arguments); result.Status != autoStatusApplied || result.Applied != 1 {
+		t.Fatalf("the legal Database binding must remain usable: %#v", result)
 	}
 }

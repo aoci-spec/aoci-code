@@ -147,6 +147,10 @@ func safeRepairAction(finding cognition.RepairFinding) string {
 		return writeMessage("entry.repair.action.code_source_sha256")
 	case "code_candidate_batch_id_mismatch":
 		return writeMessage("entry.repair.action.code_batch_id")
+	case "code_candidate_batch_incomplete",
+		"database_candidate_batch_incomplete",
+		"cognition_optimization_batch_incomplete":
+		return writeMessage("entry.repair.action.code_batch_incomplete")
 	case "database_candidate_id_mismatch":
 		return writeMessage("entry.repair.action.database_candidate_id")
 	case "database_candidate_batch_id_mismatch":
@@ -198,6 +202,22 @@ func repairRetryScope(findings []cognition.RepairFinding) []string {
 // may be repaired before the caller resubmits the unchanged complete batch.
 func RepairRetryScope(findings []cognition.RepairFinding) []string {
 	return repairRetryScope(findings)
+}
+
+func hasIncompleteBatchFinding(findings []cognition.RepairFinding) bool {
+	if len(findings) == 0 {
+		return false
+	}
+	for _, finding := range findings {
+		switch finding.RuleCode {
+		case "code_candidate_batch_incomplete",
+			"database_candidate_batch_incomplete",
+			"cognition_optimization_batch_incomplete":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // unquotedDirectoryFact reads the directory out of a "directory=<quoted>" machine

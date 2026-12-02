@@ -25,6 +25,18 @@ import (
 
 var transactionFault = func(string) error { return nil }
 
+// SetTransactionFaultForTest installs a fault hook for cross-package recovery
+// tests and returns a function that restores the previous hook.
+func SetTransactionFaultForTest(hook func(string) error) func() {
+	previous := transactionFault
+	if hook == nil {
+		transactionFault = func(string) error { return nil }
+	} else {
+		transactionFault = hook
+	}
+	return func() { transactionFault = previous }
+}
+
 func NewApproval(preview *Preview, actor, approvedAt string) (*Approval, error) {
 	return newApproval(preview, actor, approvedAt, machinecontract.ApprovalMechanismInteractiveDigestConfirmation)
 }
@@ -398,7 +410,25 @@ func Resume(repositoryRoot, transactionID string) (*Result, error) {
 	return advance(root, intent)
 }
 
-func advance(root string, intent *RecoveryIntent) (*Result, error) {
+// PublishedError is an Apply or Resume failure that followed at least one
+// formal write of this transaction: Written names what it published, so a
+// caller reports the write as started instead of judging from bytes another
+// writer may have changed meanwhile (rv95).
+type PublishedError struct {
+	Written []string
+	cause   error
+}
+
+func (err *PublishedError) Error() string { return err.cause.Error() }
+func (err *PublishedError) Unwrap() error { return err.cause }
+
+func advance(root string, intent *RecoveryIntent) (result *Result, err error) {
+	written := []string{}
+	defer func() {
+		if err != nil && len(written) > 0 {
+			err = &PublishedError{Written: append([]string(nil), written...), cause: err}
+		}
+	}()
 	if err := settlePreviewTargets(root, &intent.Preview); err != nil {
 		return nil, err
 	}
@@ -409,7 +439,6 @@ func advance(root string, intent *RecoveryIntent) (*Result, error) {
 	if status.ThirdPartyConflict {
 		return nil, fmt.Errorf("managed_scope_recovery_conflict")
 	}
-	written := []string{}
 	for _, image := range formalImages(&intent.Preview) {
 		target := targetStatus(status, image.Path)
 		if target.State == cognitiontxn.StatePostimage {
@@ -431,6 +460,12 @@ func advance(root string, intent *RecoveryIntent) (*Result, error) {
 			return nil, err
 		}
 		if err := afs.AtomicWriteCAS(filepath.Join(root, filepath.FromSlash(image.Path)), data, image.PreimageSHA256); err != nil {
+			// The exchange can land before its clean-up fails (rv96): a target
+			// already at this transaction's postimage was published by it.
+			if current, hashErr := baseline.HashFile(filepath.Join(root, filepath.FromSlash(image.Path))); hashErr == nil &&
+				current.SHA256 == image.PostimageSHA256 && image.PostimageSHA256 != image.PreimageSHA256 {
+				written = append(written, image.Path)
+			}
 			return nil, fmt.Errorf("managed_scope_publish_failed[%s]: %w", image.Path, err)
 		}
 		written = append(written, image.Path)
@@ -448,7 +483,7 @@ func advance(root string, intent *RecoveryIntent) (*Result, error) {
 	// Once the new Scope is verified, Maintain can judge the remaining work
 	// afresh. Apply and Resume both hold the index lock here.
 	codebatch.ClearSoloBuild(root)
-	result := resultFor(intent, "applied", written)
+	result = resultFor(intent, "applied", written)
 	if err := saveResult(root, intent.TransactionID, result); err != nil {
 		return nil, err
 	}

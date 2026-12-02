@@ -203,6 +203,7 @@ func (session *cognitionRefreshSession) noteSemanticThreshold(count, threshold i
 func (session *cognitionRefreshSession) autoRefreshOutcome(
 	receipt cognitionReceipt,
 	aligned bool,
+	hasPendingSemanticWork bool,
 ) (cognitionReceipt, string, []string) {
 	if session == nil {
 		return receipt, "", nil
@@ -210,15 +211,12 @@ func (session *cognitionRefreshSession) autoRefreshOutcome(
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	// The write/maintain path proved the alignment state of the new identity on the spot; cache it for the cheap read-tool line to reuse.
-	session.noteAlignedIdentity(receipt.ScopeIdentity, aligned)
+	session.noteAlignedIdentity(receipt.ScopeIdentity, aligned && !hasPendingSemanticWork)
 	reasons := session.pendingReasonList()
 	if len(reasons) == 0 {
 		return receipt, "", nil
 	}
-	status := machinecontract.RefreshStatusRequired
-	if aligned {
-		status = machinecontract.RefreshStatusReadyForOverview
-	}
+	status := pendingRefreshStatus(aligned, hasPendingSemanticWork, false)
 	receipt = receiptWithRefresh(
 		receipt,
 		session.generation,

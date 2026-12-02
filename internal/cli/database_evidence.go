@@ -10,6 +10,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/databasebootstrap"
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/spf13/cobra"
 )
 
@@ -40,27 +41,47 @@ func newDatabaseBaselineAcceptCmd() *cobra.Command {
 				return databaseSnapshotSelectionMismatch(sourceID)
 			}
 			if err := dbevidence.AcceptSnapshot(root, snapshot, snapshotSHA); err != nil {
-				return &ExitError{Code: ExitInvalid, MachineCode: "database_snapshot_binding_mismatch", Msg: cliMessage("database.error.snapshot_binding", sourceID)}
+				switch {
+				case errors.Is(err, dbevidence.ErrBaselineUnreadable):
+					return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_baseline_invalid", Msg: cliMessage("database.error.baseline_invalid")}
+				case errors.Is(err, dbevidence.ErrSnapshotBindingMismatch):
+					return &ExitError{Code: ExitInvalid, MachineCode: "database_snapshot_binding_mismatch", Msg: cliMessage("database.error.snapshot_binding", sourceID)}
+				default:
+					return &ExitError{Code: ExitInternal, MachineCode: "database_evidence_write_failed", Msg: cliMessage("database.error.accept_write_failed", sourceID)}
+				}
 			}
-			bootstrapResult, err := autoBootstrapDatabaseCognition(root)
+			bootstrapResult, deferred, err := autoBootstrapDatabaseCognition(root)
 			if err != nil {
-				return databaseBootstrapExitError(err)
+				// The Evidence is persisted whatever stopped Bootstrap, so the
+				// failure still names what was accepted (rv88).
+				exitErr := databaseBootstrapExitError(err).(*ExitError)
+				exitErr.Details = struct {
+					databasebootstrap.Diagnostic
+					AcceptedSourceID    string `json:"accepted_source_id"`
+					AcceptedSnapshotSHA string `json:"accepted_source_snapshot_sha256"`
+					AcceptedTables      int    `json:"accepted_tables"`
+					AcceptedBaselineRef string `json:"accepted_baseline_ref"`
+				}{exitErr.Details.(databasebootstrap.Diagnostic), sourceID, snapshot.SourceSnapshotSHA256, len(snapshot.Tables), ".aoci/database-baseline.json"}
+				return exitErr
 			}
 			result := struct {
-				Version              int                       `json:"version"`
-				SourceID             string                    `json:"source_id"`
-				SourceSnapshotSHA256 string                    `json:"source_snapshot_sha256"`
-				AcceptedTables       int                       `json:"accepted_tables"`
-				BaselineRef          string                    `json:"baseline_ref"`
-				BusinessDataRead     bool                      `json:"business_data_read"`
-				DatabaseBootstrap    *databasebootstrap.Result `json:"database_bootstrap,omitempty"`
-			}{1, sourceID, snapshot.SourceSnapshotSHA256, len(snapshot.Tables), ".aoci/database-baseline.json", false, bootstrapResult}
+				Version                   int                         `json:"version"`
+				SourceID                  string                      `json:"source_id"`
+				SourceSnapshotSHA256      string                      `json:"source_snapshot_sha256"`
+				AcceptedTables            int                         `json:"accepted_tables"`
+				BaselineRef               string                      `json:"baseline_ref"`
+				BusinessDataRead          bool                        `json:"business_data_read"`
+				DatabaseBootstrap         *databasebootstrap.Result   `json:"database_bootstrap,omitempty"`
+				DatabaseBootstrapDeferred *databasebootstrap.Deferred `json:"database_bootstrap_deferred,omitempty"`
+			}{1, sourceID, snapshot.SourceSnapshotSHA256, len(snapshot.Tables), ".aoci/database-baseline.json", false, bootstrapResult, deferred}
 			if flagJSON {
 				return writeDatabaseJSON(cmd, result)
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), cliMessage("database.baseline.accepted", sourceID, len(snapshot.Tables), snapshot.SourceSnapshotSHA256))
 			if bootstrapResult != nil {
 				fmt.Fprintln(cmd.OutOrStdout(), cliMessage("database.bootstrap.completed"))
+			} else if deferred != nil {
+				fmt.Fprintln(cmd.OutOrStdout(), deferredDatabaseBootstrapMessage(deferred))
 			}
 			return nil
 		},
@@ -71,33 +92,22 @@ func newDatabaseBaselineAcceptCmd() *cobra.Command {
 	return command
 }
 
-func autoBootstrapDatabaseCognition(root string) (*databasebootstrap.Result, error) {
-	cfg, err := config.LoadReadOnly(root)
-	if err != nil || cfg.EffectiveAutomationMode() != config.AutomationModeAuto {
-		return nil, err
-	}
-	set, err := cognition.Load(root, cfg.IndexPath)
-	if err != nil || set == nil || set.LayoutMode != cognition.LayoutVolumesV1 || set.Volumes[cognition.ScopeDatabase] != nil {
-		return nil, nil
-	}
-	pending, err := databasebootstrap.Pending(root)
-	if err != nil {
-		return nil, err
-	}
-	if len(pending) > 0 {
-		if len(pending) != 1 {
-			return nil, fmt.Errorf("database_bootstrap_recovery_ambiguous")
+func deferredDatabaseBootstrapMessage(deferred *databasebootstrap.Deferred) string {
+	switch deferred.SafeNextAction {
+	case machinecontract.DatabaseCognitionActionMaintain:
+		return cliMessage("database.bootstrap.deferred_code")
+	case machinecontract.MaintainActionScanToEstablishBaseline:
+		return cliMessage("database.bootstrap.deferred_scan")
+	case machinecontract.DatabaseCognitionActionSnapshotOrRepair:
+		if len(deferred.EvidenceSources) > 0 {
+			return cliMessage("database.bootstrap.deferred_evidence", strings.Join(deferred.EvidenceSources, ", "))
 		}
-		return databasebootstrap.Resume(root, pending[0])
 	}
-	preview, err := databasebootstrap.Prepare(root, time.Now())
-	if errors.Is(err, databasebootstrap.ErrNotReady) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return databasebootstrap.Apply(root, preview)
+	return cliMessage("database.bootstrap.deferred_action", deferred.SafeNextAction)
+}
+
+func autoBootstrapDatabaseCognition(root string) (*databasebootstrap.Result, *databasebootstrap.Deferred, error) {
+	return databasebootstrap.AutoBootstrap(root, time.Now())
 }
 
 func newDatabaseEvidenceCmd() *cobra.Command {

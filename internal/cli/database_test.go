@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -14,6 +15,8 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/databasebootstrap"
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
+	"github.com/aoci-spec/aoci-code/internal/testkit"
 )
 
 func TestDatabaseSourceCLIStoresOnlyEnvironmentNameAndDoesNotConnect(t *testing.T) {
@@ -76,6 +79,139 @@ func TestDatabaseSourceCLIDefaultsCredentialReferenceAndReportsAccessPlan(t *tes
 	}
 	if plan.Status != dbevidence.AccessStatusActionRequired || plan.NetworkAccessed || plan.CredentialSaved || plan.BusinessDataRead {
 		t.Fatalf("unexpected access plan: %#v", plan)
+	}
+	wantExample := dbevidence.ConnectionStringExample(dbevidence.EnginePostgreSQL)
+	if plan.ConnectionStringExample != wantExample || !strings.Contains(plan.ActionHint, wantExample) || !strings.Contains(plan.ActionHint, "AOCI_DB_ORDERS_READ_DSN") {
+		t.Fatalf("action_required JSON plan missing format example/hint: %#v", plan)
+	}
+}
+
+func TestDatabaseSourceAccessIncludesLocalizedFormatHintWithoutLeakingSecrets(t *testing.T) {
+	engines := []struct {
+		engine    dbevidence.Engine
+		sourceID  string
+		envName   string
+		namespace string
+		secret    string
+	}{
+		{dbevidence.EnginePostgreSQL, "pg-main", "AOCI_DB_PG_MAIN_DSN", "public", "postgres://secret-pg-user:secret-pg-pass@secret-pg-host:5432/app"},
+		{dbevidence.EngineMySQL, "mysql-main", "AOCI_DB_MYSQL_MAIN_DSN", "app", "secret-my-user:secret-my-pass@tcp(secret-my-host:3306)/app"},
+		{dbevidence.EngineOpenGauss, "og-main", "AOCI_DB_OG_MAIN_DSN", "public", "opengauss://secret-og-user:secret-og-pass@secret-og-host:5432/app?sslmode=verify-full"},
+	}
+
+	for _, locale := range []struct {
+		code       string
+		hintMarker string
+	}{
+		{"en-US", "outside AOCI using this format"},
+		{"zh-CN", "格式样例"},
+	} {
+		t.Run(locale.code, func(t *testing.T) {
+			root := databaseCLIRepo(t)
+			cfg, err := config.LoadBase(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Locale = locale.code
+			if err := config.Save(root, cfg); err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range engines {
+				var stdout, stderr bytes.Buffer
+				addArgs := []string{"--repo", root, "--json", "database", "source", "add",
+					"--source-id", tc.sourceID, "--engine", string(tc.engine),
+					"--database-name", "app", "--namespace", tc.namespace,
+					"--credential-env", tc.envName}
+				if code := executeCLI(addArgs, &stdout, &stderr); code != ExitOK {
+					t.Fatalf("add %s: code=%d stderr=%s", tc.sourceID, code, stderr.String())
+				}
+
+				wantExample := dbevidence.ConnectionStringExample(tc.engine)
+
+				for _, state := range []struct {
+					name string
+					set  bool
+					val  string
+				}{
+					{"unset", false, ""},
+					{"empty", true, ""},
+					{"whitespace_only", true, " \t\n "},
+				} {
+					if state.set {
+						t.Setenv(tc.envName, state.val)
+					} else {
+						prev, existed := os.LookupEnv(tc.envName)
+						_ = os.Unsetenv(tc.envName)
+						t.Cleanup(func() {
+							if existed {
+								_ = os.Setenv(tc.envName, prev)
+							}
+						})
+					}
+
+					// Human output on action_required
+					stdout.Reset()
+					stderr.Reset()
+					if code := executeCLI([]string{"--repo", root, "database", "source", "access", "--source", tc.sourceID}, &stdout, &stderr); code != ExitOK {
+						t.Fatalf("human access %s (%s): code=%d stderr=%s", tc.sourceID, state.name, code, stderr.String())
+					}
+					humanOut := stdout.String()
+					if !strings.Contains(humanOut, locale.hintMarker) || !strings.Contains(humanOut, tc.envName) || !strings.Contains(humanOut, wantExample) {
+						t.Fatalf("%s human access (%s) missing localized format hint for %s:\n%s", locale.code, state.name, tc.engine, humanOut)
+					}
+
+					// JSON output on action_required
+					stdout.Reset()
+					stderr.Reset()
+					if code := executeCLI([]string{"--repo", root, "--json", "database", "source", "access", "--source", tc.sourceID}, &stdout, &stderr); code != ExitOK {
+						t.Fatalf("json access %s (%s): code=%d stderr=%s", tc.sourceID, state.name, code, stderr.String())
+					}
+					var plan dbevidence.AccessPlan
+					if err := json.Unmarshal(stdout.Bytes(), &plan); err != nil {
+						t.Fatalf("decode access json: %v\n%s", err, stdout.String())
+					}
+					if plan.Status != dbevidence.AccessStatusActionRequired ||
+						plan.ConnectionStringExample != wantExample ||
+						!strings.Contains(plan.ActionHint, locale.hintMarker) ||
+						!strings.Contains(plan.ActionHint, tc.envName) ||
+						!strings.Contains(plan.ActionHint, wantExample) {
+						t.Fatalf("%s json access (%s) missing format hint for %s: %#v", locale.code, state.name, tc.engine, plan)
+					}
+				}
+
+				// When credential is set: ready, no hint, and never leak the secret value.
+				t.Setenv(tc.envName, tc.secret)
+				for _, jsonMode := range []bool{false, true} {
+					stdout.Reset()
+					stderr.Reset()
+					args := []string{"--repo", root}
+					if jsonMode {
+						args = append(args, "--json")
+					}
+					args = append(args, "database", "source", "access", "--source", tc.sourceID)
+					if code := executeCLI(args, &stdout, &stderr); code != ExitOK {
+						t.Fatalf("ready access %s (json=%t): code=%d stderr=%s", tc.sourceID, jsonMode, code, stderr.String())
+					}
+					combined := stdout.String() + stderr.String()
+					for _, secretPart := range []string{tc.secret, "secret-pg-", "secret-my-", "secret-og-"} {
+						if strings.Contains(combined, secretPart) {
+							t.Fatalf("ready access leaked %q:\n%s", secretPart, combined)
+						}
+					}
+					if jsonMode {
+						var readyPlan dbevidence.AccessPlan
+						if err := json.Unmarshal(stdout.Bytes(), &readyPlan); err != nil {
+							t.Fatal(err)
+						}
+						if readyPlan.Status != dbevidence.AccessStatusReady || readyPlan.ConnectionStringExample != "" || readyPlan.ActionHint != "" {
+							t.Fatalf("ready json plan must not include action_required hint: %#v", readyPlan)
+						}
+					} else if strings.Contains(stdout.String(), wantExample) {
+						t.Fatalf("ready human output should not print action_required format hint:\n%s", stdout.String())
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -185,6 +321,141 @@ func TestSQLiteCLIInspectSnapshotBaselineAndDrift(t *testing.T) {
 	if err := json.Unmarshal([]byte(run(ExitDrift, "verify", "--source", "local")), &drift); err != nil || drift.Summary.Changed != 1 || drift.BusinessDataRead {
 		t.Fatalf("drift: %+v %v", drift, err)
 	}
+
+	// A symlinked Evidence Baseline is refused for what it is, not as a
+	// snapshot mismatch, and re-accepting cannot repair it (rv100).
+	if runtime.GOOS != "windows" {
+		var fresh databaseSnapshotResult
+		if err := json.Unmarshal([]byte(run(ExitOK, "snapshot", "--source", "local")), &fresh); err != nil {
+			t.Fatal(err)
+		}
+		baselinePath := dbevidence.BaselinePath(root)
+		if err := os.Rename(baselinePath, baselinePath+".real"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Base(baselinePath)+".real", baselinePath); err != nil {
+			t.Fatal(err)
+		}
+		var out, stderr bytes.Buffer
+		code := executeCLI([]string{"--repo", root, "--json", "database", "baseline", "accept", "--source", "local", "--snapshot-sha", fresh.SourceSnapshotSHA256}, &out, &stderr)
+		if code != ExitInvalid || !strings.Contains(out.String()+stderr.String(), "database_evidence_baseline_invalid") ||
+			strings.Contains(out.String()+stderr.String(), "database_snapshot_binding_mismatch") {
+			t.Fatalf("symlinked Baseline accept: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+		if err := os.Remove(baselinePath); err != nil {
+			t.Fatal(err)
+		}
+		run(ExitOK, "baseline", "accept", "--source", "local", "--snapshot-sha", fresh.SourceSnapshotSHA256)
+	}
+}
+
+func TestDatabaseBaselineAcceptMapsLockAndWriteFailuresDistinctFromBindingMismatch(t *testing.T) {
+	setup := func(t *testing.T) (string, string) {
+		t.Helper()
+		root := databaseCLIRepo(t)
+		db, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Exec(`CREATE TABLE users (id INTEGER PRIMARY KEY)`)
+		closeErr := db.Close()
+		if err != nil || closeErr != nil {
+			t.Fatalf("create sqlite db: exec=%v close=%v", err, closeErr)
+		}
+		var out, stderr bytes.Buffer
+		if code := executeCLI([]string{"--repo", root, "--json", "database", "source", "add", "--source-id", "local", "--engine", "sqlite", "--path", "app.db"}, &out, &stderr); code != ExitOK {
+			t.Fatalf("source add failed: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+		out.Reset()
+		stderr.Reset()
+		if code := executeCLI([]string{"--repo", root, "--json", "database", "snapshot", "--source", "local"}, &out, &stderr); code != ExitOK {
+			t.Fatalf("snapshot failed: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+		var snap databaseSnapshotResult
+		if err := json.Unmarshal(out.Bytes(), &snap); err != nil {
+			t.Fatalf("decode snapshot: %v\n%s", err, out.String())
+		}
+		return root, snap.SourceSnapshotSHA256
+	}
+
+	t.Run("genuine_sha_mismatch_stays_binding_mismatch", func(t *testing.T) {
+		root, _ := setup(t)
+		var out, stderr bytes.Buffer
+		code := executeCLI([]string{"--repo", root, "--json", "database", "baseline", "accept", "--source", "local", "--snapshot-sha", strings.Repeat("0", 64)}, &out, &stderr)
+		combined := out.String() + stderr.String()
+		if code != ExitInvalid || !strings.Contains(combined, "database_snapshot_binding_mismatch") ||
+			strings.Contains(combined, "database_evidence_write_failed") {
+			t.Fatalf("genuine SHA mismatch: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+	})
+
+	t.Run("held_index_lock_reports_write_failed", func(t *testing.T) {
+		root, snapSHA := setup(t)
+		lock, err := afs.AcquireIndexLock(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		released := false
+		t.Cleanup(func() {
+			if !released {
+				_ = lock.Release()
+			}
+		})
+
+		var out, stderr bytes.Buffer
+		code := executeCLI([]string{"--repo", root, "--json", "database", "baseline", "accept", "--source", "local", "--snapshot-sha", snapSHA}, &out, &stderr)
+		combined := out.String() + stderr.String()
+		if code != ExitInternal || !strings.Contains(combined, "database_evidence_write_failed") ||
+			strings.Contains(combined, "database_snapshot_binding_mismatch") {
+			t.Fatalf("lock conflict accept: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+		if _, statErr := os.Stat(dbevidence.BaselinePath(root)); !os.IsNotExist(statErr) {
+			t.Fatalf("lock-failed accept must not create Baseline: statErr=%v", statErr)
+		}
+
+		if err := lock.Release(); err != nil {
+			t.Fatal(err)
+		}
+		released = true
+
+		out.Reset()
+		stderr.Reset()
+		if code := executeCLI([]string{"--repo", root, "--json", "database", "baseline", "accept", "--source", "local", "--snapshot-sha", snapSHA}, &out, &stderr); code != ExitOK {
+			t.Fatalf("accept after releasing lock failed: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+	})
+
+	t.Run("readonly_aoci_dir_reports_write_failed", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX directory chmod 0555 does not block writes on Windows")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory mode 0555")
+		}
+		root, snapSHA := setup(t)
+		aociDir := filepath.Join(root, ".aoci")
+		if err := os.Chmod(aociDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(aociDir, 0o755) })
+
+		var out, stderr bytes.Buffer
+		code := executeCLI([]string{"--repo", root, "--json", "database", "baseline", "accept", "--source", "local", "--snapshot-sha", snapSHA}, &out, &stderr)
+		combined := out.String() + stderr.String()
+		if code != ExitInternal || !strings.Contains(combined, "database_evidence_write_failed") ||
+			strings.Contains(combined, "database_snapshot_binding_mismatch") {
+			t.Fatalf("read-only .aoci dir accept: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+
+		if err := os.Chmod(aociDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		stderr.Reset()
+		if code := executeCLI([]string{"--repo", root, "--json", "database", "baseline", "accept", "--source", "local", "--snapshot-sha", snapSHA}, &out, &stderr); code != ExitOK {
+			t.Fatalf("accept after restoring directory permissions failed: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+		}
+	})
 }
 
 func TestDatabaseCLIRejectsSnapshotAfterSourceReplacement(t *testing.T) {
@@ -608,6 +879,217 @@ func TestDatabaseCognitionStatusIsOfflineAndNoConfigurationHasNoDebt(t *testing.
 	}
 	if report.ConfiguredSources != 0 || !report.CognitionCurrent || report.NetworkAccessed {
 		t.Fatalf("no-config status created debt or network access: %+v", report)
+	}
+}
+
+func TestDatabaseCognitionStatusUsesSharedBootstrapAction(t *testing.T) {
+	root := scopeActivationFixture(t)
+	configureDatabaseCLISource(t, root)
+	manifest, snapshot, files := databaseCLIFixtureSnapshot(t)
+	if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbevidence.AcceptSnapshot(root, snapshot, snapshot.SourceSnapshotSHA256); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, root, "main.go", "package main\n\nfunc main() {}\n")
+	const action = "call_no_argument_aoci_maintain_for_current_machine_batch"
+	out := mustCLI(t, root, "--json", "database", "cognition", "status")
+	var report struct {
+		NextAction         string `json:"next_action"`
+		EvidenceTableCount int    `json:"evidence_table_count"`
+		ConfiguredSources  int    `json:"configured_sources"`
+	}
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.NextAction != action || report.EvidenceTableCount != 1 || report.ConfiguredSources != 1 {
+		t.Errorf("unexpected assessment: %+v", report)
+	}
+	if human := mustCLI(t, root, "database", "cognition", "status"); !strings.Contains(human, action) {
+		t.Errorf("human status did not use the shared action: %s", human)
+	}
+}
+
+func TestDatabaseAcceptanceDefersToSharedAction(t *testing.T) {
+	for _, test := range []struct {
+		name, action, instruction string
+	}{
+		{"missing_evidence", "snapshot_or_repair_evidence", "backup"},
+		{"before_scan", "scan_to_establish_baseline", "aoci scan"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := scopeActivationFixture(t)
+			configureDatabaseCLISource(t, root)
+			if test.name == "before_scan" {
+				if err := os.Remove(filepath.Join(root, ".aoci", "baseline.json")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				cfg, err := config.LoadBase(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				other := cfg.DatabaseSources[0]
+				other.SourceID = "backup"
+				cfg.DatabaseSources = append(cfg.DatabaseSources, other)
+				if err := config.Save(root, cfg); err != nil {
+					t.Fatal(err)
+				}
+				testkit.WriteFile(t, root, "main.go", "package main\n\nfunc main() {}\n")
+			}
+			manifest, snapshot, files := databaseCLIFixtureSnapshot(t)
+			if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
+				t.Fatal(err)
+			}
+			accept := []string{"database", "baseline", "accept", "--source", "primary", "--snapshot-sha", snapshot.SourceSnapshotSHA256}
+			out := mustCLI(t, root, append([]string{"--json"}, accept...)...)
+			var report struct {
+				Deferred databasebootstrap.Diagnostic `json:"database_bootstrap_deferred"`
+			}
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Deferred.SafeNextAction != test.action {
+				t.Errorf("accept did not name %s: %s", test.action, out)
+			}
+			if human := mustCLI(t, root, accept...); !strings.Contains(human, test.instruction) {
+				t.Errorf("accept did not name %q: %s", test.instruction, human)
+			}
+		})
+	}
+}
+
+func TestBootstrapRefusesUnbaselinedFormalCodeForBothEntrypoints(t *testing.T) {
+	for _, mode := range []string{"explicit", "auto_accept"} {
+		t.Run(mode, func(t *testing.T) {
+			root := scopeActivationFixture(t)
+			configureDatabaseCLISource(t, root)
+			manifest, snapshot, files := databaseCLIFixtureSnapshot(t)
+			if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
+				t.Fatal(err)
+			}
+			if err := dbevidence.AcceptSnapshot(root, snapshot, snapshot.SourceSnapshotSHA256); err != nil {
+				t.Fatal(err)
+			}
+			code, err := os.ReadFile(filepath.Join(root, "aoci.code.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, root, "aoci.code.txt", strings.Replace(string(code), "run the deterministic CLI fixture", "run the edited CLI fixture", 1))
+			before := map[string][]byte{}
+			for _, path := range []string{"aoci.txt", "aoci.code.txt", "aoci.meta.txt", ".aoci/baseline.json"} {
+				before[path], err = os.ReadFile(filepath.Join(root, path))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "explicit" {
+				out, _, status := runCLI(t, root, "--json", "database", "cognition", "bootstrap")
+				if status != ExitInvalid || !strings.Contains(out, "database_bootstrap_code_governance_not_ready") {
+					t.Errorf("explicit Bootstrap should stop: %d %s", status, out)
+				}
+			} else {
+				out := mustCLI(t, root, "--json", "database", "baseline", "accept", "--source", "primary", "--snapshot-sha", snapshot.SourceSnapshotSHA256)
+				if !strings.Contains(out, `"database_bootstrap_deferred"`) || !strings.Contains(out, "restore_formal_assets_from_one_commit") {
+					t.Errorf("auto Bootstrap should defer to formal restore: %s", out)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); !os.IsNotExist(err) {
+				t.Errorf("Bootstrap wrote a Database Volume: %v", err)
+			}
+			for path, contents := range before {
+				after, err := os.ReadFile(filepath.Join(root, path))
+				if err != nil || !bytes.Equal(after, contents) {
+					t.Errorf("Bootstrap changed %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
+// An accept that wrote its Evidence stays a success when the Code Baseline
+// does not parse (a merge left conflict markers): Bootstrap is deferred to the
+// restore governance names, never reported as a failed accept (rv87 N1).
+func TestAutoAcceptDefersToRestoreWhenCodeBaselineIsUnreadable(t *testing.T) {
+	root := scopeActivationFixture(t)
+	configureDatabaseCLISource(t, root)
+	manifest, snapshot, files := databaseCLIFixtureSnapshot(t)
+	if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
+		t.Fatal(err)
+	}
+	// Commit the aligned state so the restore the deferral names has a commit
+	// to restore the formal assets from.
+	testkit.InitGit(t, root)
+	testkit.Commit(t, root, "aligned")
+	testkit.WriteFile(t, root, ".aoci/baseline.json", "<<<<<<< ours\n")
+	out, _, status := runCLI(t, root, "--json", "database", "baseline", "accept", "--source", "primary", "--snapshot-sha", snapshot.SourceSnapshotSHA256)
+	if status != 0 {
+		t.Fatalf("accept failed although its Evidence was written: %d %s", status, out)
+	}
+	var report struct {
+		AcceptedTables int                           `json:"accepted_tables"`
+		Deferred       *databasebootstrap.Diagnostic `json:"database_bootstrap_deferred"`
+	}
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.AcceptedTables != len(snapshot.Tables) || report.Deferred == nil ||
+		report.Deferred.SafeNextAction != "restore_formal_assets_from_one_commit" {
+		t.Errorf("accept did not defer to the formal restore: %s", out)
+	}
+	assertEvidenceAccepted(t, root, snapshot.SourceSnapshotSHA256)
+	if _, err := os.Stat(filepath.Join(root, "aoci.database.txt")); !os.IsNotExist(err) {
+		t.Errorf("Bootstrap wrote a Database Volume over an unreadable Baseline: %v", err)
+	}
+}
+
+// A Baseline governance cannot read and cannot restore (here a directory in
+// its place) stops the accept's Bootstrap as the hard error it is, and the
+// failure still names the persisted Evidence (rv88).
+func TestAutoAcceptReportsPersistedEvidenceWhenBootstrapStops(t *testing.T) {
+	for _, mode := range []string{"baseline_is_directory"} {
+		t.Run(mode, func(t *testing.T) {
+			root := scopeActivationFixture(t)
+			configureDatabaseCLISource(t, root)
+			manifest, snapshot, files := databaseCLIFixtureSnapshot(t)
+			if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
+				t.Fatal(err)
+			}
+			baselinePath := filepath.Join(root, ".aoci", "baseline.json")
+			if err := os.Remove(baselinePath); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(baselinePath, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, _, status := runCLI(t, root, "--json", "database", "baseline", "accept", "--source", "primary", "--snapshot-sha", snapshot.SourceSnapshotSHA256)
+			if status == 0 || strings.Contains(out, "restore_formal_assets_from_one_commit") {
+				t.Errorf("an unrestorable Baseline must stop Bootstrap without a git restore: %d %s", status, out)
+			}
+			var failure struct {
+				Details struct {
+					SourceID    string `json:"accepted_source_id"`
+					SnapshotSHA string `json:"accepted_source_snapshot_sha256"`
+					Tables      int    `json:"accepted_tables"`
+					BaselineRef string `json:"accepted_baseline_ref"`
+				} `json:"details"`
+			}
+			if err := json.Unmarshal([]byte(out), &failure); err != nil || failure.Details.SnapshotSHA != snapshot.SourceSnapshotSHA256 ||
+				failure.Details.Tables != len(snapshot.Tables) ||
+				failure.Details.SourceID != "primary" || failure.Details.BaselineRef != ".aoci/database-baseline.json" {
+				t.Errorf("the failure does not name the persisted Evidence: %s", out)
+			}
+			assertEvidenceAccepted(t, root, snapshot.SourceSnapshotSHA256)
+		})
+	}
+}
+
+func assertEvidenceAccepted(t *testing.T, root, snapshotSHA string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, ".aoci", "database-baseline.json"))
+	if err != nil || !strings.Contains(string(data), snapshotSHA) {
+		t.Errorf("the Evidence Baseline does not record %s: %v", snapshotSHA, err)
 	}
 }
 

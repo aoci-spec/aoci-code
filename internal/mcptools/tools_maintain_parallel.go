@@ -724,7 +724,7 @@ func handleParallelSiblingDelivery(root, serviceVersion, batchID string, include
 		result.Status, result.Aligned, result.Result = autoStatusStopped, false, facts.Result
 		if facts.Result == volumegovernance.ResultEvidenceRequired {
 			result.NextAction = facts.NextRequiredAction
-			result.NextCommands = evidenceNextCommands(root)
+			result.NextCommands = evidenceNextCommands(root, facts)
 		} else {
 			result.NextAction = blockedNextAction(facts, nil)
 			result.NextCommands = blockedNextCommands(root, facts, nil)

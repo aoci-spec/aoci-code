@@ -362,6 +362,28 @@ type Facts struct {
 	ObservedReviewDigest string             `json:"-"`
 }
 
+// CodeReadyForDatabaseBootstrap is shared by governance routing and the
+// Bootstrap preflight. Database Evidence does not establish Code readiness.
+func (facts *Facts) CodeReadyForDatabaseBootstrap() bool {
+	drift := facts.CodeDrift
+	return facts.StructureValid && facts.Code.AssetState == cognition.AssetPresent &&
+		facts.ManagedScope.Aligned && facts.ManagedScope.ObservedPendingReview == 0 &&
+		len(drift.Missing)+len(drift.Orphan)+len(drift.Stale)+len(drift.Unbaselined) == 0 &&
+		!slices.ContainsFunc(facts.Findings, func(finding Finding) bool {
+			return finding.Code == "code_volume_unbaselined"
+		})
+}
+
+// DatabaseCognitionReport keeps the domain's counts and alignment. When it
+// owes work, its next action must respect the shared governance decision.
+func (facts *Facts) DatabaseCognitionReport() dbcognition.Assessment {
+	report := facts.DatabaseCognition
+	if !report.CognitionCurrent {
+		report.NextAction = facts.NextRequiredAction
+	}
+	return report
+}
+
 // DatabaseEvidenceRemediation describes the next operation for an Evidence
 // stop. Only sources with missing or invalid Evidence need a snapshot.
 func (facts *Facts) DatabaseEvidenceRemediation() (bootstrap bool, snapshotSources []string) {
@@ -1122,7 +1144,8 @@ func assessDatabase(root string, cfg *config.Config, facts *Facts) {
 	}
 	for _, source := range assessment.Sources {
 		switch source.State {
-		case machinecontract.DatabaseCognitionCurrent:
+		case machinecontract.DatabaseCognitionCurrent, machinecontract.DatabaseCognitionSourceDisabled:
+			// Any formal Entry under a disabled source is reported below.
 		case machinecontract.DatabaseCognitionEngineNotImplemented:
 			facts.Findings = append(facts.Findings, Finding{Code: FindingCodeDatabaseEngineNotImplemented, Domain: cognition.ScopeDatabase, Target: source.SourceID})
 		default:
@@ -1144,11 +1167,9 @@ func assessDatabase(root string, cfg *config.Config, facts *Facts) {
 // database cognition status alone said snapshot_or_repair_evidence. The
 // contract routes an absent Volume to snapshot_or_repair_evidence without
 // accepted Evidence and to bootstrap_database_cognition with it; finalize
-// takes that next action from the assessment once an evidence finding is
-// present. A disabled source governs nothing here, and a declaration whose
+// admits bootstrap after Code governance permits it. A disabled source
+// governs nothing here, and a declaration whose
 // engine has no collector stays informational, as in the present-Volume path.
-// Bootstrap itself needs only Code governance, so the verdict never blocks
-// the command that clears it.
 func assessDeclaredSourcesWithoutVolume(facts *Facts, cfg *config.Config) {
 	assessment := facts.DatabaseCognition
 	facts.DatabaseEvidence.Configured = len(cfg.DatabaseSources)
@@ -1168,8 +1189,13 @@ func assessDeclaredSourcesWithoutVolume(facts *Facts, cfg *config.Config) {
 		}
 	}
 	if assessment.NextAction == machinecontract.DatabaseCognitionActionBootstrapVolume {
-		facts.Findings = append(facts.Findings, Finding{Code: "database_evidence_bootstrap_required", Domain: cognition.ScopeDatabase,
-			SafeRepairAction: "aoci database cognition bootstrap, which baseline accept already runs under automation.mode=auto"})
+		// Every collectable source is accepted and current; what is owed is
+		// the Volume, not Evidence. The subfield said evidence_required with
+		// accepted_sources=1 beside it, which the 2026-11-30 host build read
+		// as the accept not having taken (the verdict above is unchanged).
+		facts.DatabaseEvidence.State = machinecontract.DatabaseCognitionCurrent
+		facts.DatabaseEvidence.BaselineCurrent = true
+		facts.Findings = append(facts.Findings, Finding{Code: "database_evidence_bootstrap_required", Domain: cognition.ScopeDatabase})
 	}
 }
 
@@ -1306,6 +1332,54 @@ func sortedUnique(values []string) []string {
 	return result
 }
 
+// BlockingRemediation selects the finding and action for the shared governance stop.
+func (facts *Facts) BlockingRemediation() (string, string) {
+	// Observe review is the blocker only when the facts chose it: finalize
+	// names it solely when no harder blocking finding exists, so a pending
+	// review beside a budget or scope stop never offers the acknowledge
+	// shortcut (#162).
+	if facts != nil && facts.NextRequiredAction == machinecontract.ActionReviewObservedEvidence {
+		return "observed_pending", machinecontract.ActionReviewObservedEvidence
+	}
+	codes := map[string]bool{}
+	if facts != nil {
+		for _, finding := range facts.Findings {
+			codes[finding.Code] = true
+		}
+	}
+	for _, step := range []struct{ code, action string }{
+		{"recovery_pending", machinecontract.MaintainActionClosePendingRecovery},
+		{"baseline_missing", machinecontract.MaintainActionScanToEstablishBaseline},
+	} {
+		if codes[step.code] {
+			return step.code, step.action
+		}
+	}
+	// A Volume a merge left unlike its Baseline record: authoring findings
+	// usually precede it in the list, and none of them is the blocker. It
+	// comes before a Scope Change and the budget: activation refuses over the
+	// drifted bytes, and a budget read from a mixed index says nothing.
+	if facts != nil && len(facts.RestoreSet()) > 0 {
+		for _, finding := range facts.Findings {
+			if strings.HasSuffix(finding.Code, "_volume_unbaselined") && finding.Cause == CauseVolumeChangedAfterBaseline {
+				return finding.Code, machinecontract.MaintainActionRestoreFormalAssets
+			}
+		}
+	}
+	for _, step := range []struct{ code, action string }{
+		{"scope_change_required", machinecontract.MaintainActionActivateScopeChange},
+		{"cognition_budget_exceeded", machinecontract.MaintainActionResolveCognitionBudget},
+	} {
+		if codes[step.code] {
+			return step.code, step.action
+		}
+	}
+	if facts != nil && len(facts.Findings) > 0 {
+		return facts.Findings[0].Code, machinecontract.MaintainActionResolveBlocker
+	}
+	return "", machinecontract.MaintainActionResolveBlocker
+}
+
 func finalize(facts *Facts) {
 	blocked, evidence, authoring := false, false, false
 	observedPending := false
@@ -1346,14 +1420,17 @@ func finalize(facts *Facts) {
 		facts.Result, facts.NextRequiredAction = ResultBlocked, ResultBlocked
 	case observedPending:
 		facts.Result, facts.NextRequiredAction = ResultBlocked, machinecontract.ActionReviewObservedEvidence
-	case evidence:
+	// Evidence collection can run independently. Publishing a Database Volume
+	// binds the Code preimage, so an accepted snapshot waits for Code authoring.
+	case evidence && !(facts.DatabaseCognition.NextAction == machinecontract.DatabaseCognitionActionBootstrapVolume &&
+		authoring && !facts.CodeReadyForDatabaseBootstrap()):
 		facts.Result = ResultEvidenceRequired
 		facts.NextRequiredAction = facts.DatabaseCognition.NextAction
 		if facts.NextRequiredAction == "" || facts.NextRequiredAction == machinecontract.DatabaseCognitionActionNoActionRequired {
 			facts.NextRequiredAction = machinecontract.DatabaseCognitionActionSnapshotOrRepair
 		}
 	case authoring:
-		facts.Result, facts.NextRequiredAction = ResultAuthoringRequired, ResultAuthoringRequired
+		facts.Result, facts.NextRequiredAction = ResultAuthoringRequired, machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
 	default:
 		facts.Result, facts.NextRequiredAction = ResultAligned, "none"
 	}

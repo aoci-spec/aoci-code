@@ -95,11 +95,15 @@ type SubmissionIssue struct {
 
 // SubmissionError preserves structured Code batch binding evidence across the
 // codebatch/mcptools boundary. BatchID issues are top-level request repairs;
-// candidate issues identify the original 1-based submitted entry.
+// incomplete-batch issues name the omitted issued targets; candidate issues
+// identify the original 1-based submitted entry.
 type SubmissionError struct {
 	Code            string
 	ExpectedBatchID string
 	ActualBatchID   string
+	ExpectedCount   int
+	ActualCount     int
+	MissingTargets  []Target
 	Issues          []SubmissionIssue
 }
 
