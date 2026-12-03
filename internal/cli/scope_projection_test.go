@@ -136,3 +136,73 @@ func TestScopeStatusReadsTheGovernanceProjection(t *testing.T) {
 		}
 	}
 }
+
+func readScopeJSONFields(t *testing.T, root, command string) map[string]json.RawMessage {
+	t.Helper()
+	out, err := runScopeCLI(t, root, command)
+	if err != nil {
+		t.Fatalf("scope %s: %v", command, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(out, &fields); err != nil {
+		t.Fatal(err)
+	}
+	return fields
+}
+
+func TestScopeStatusMarksDriftBlockedByIdentityMismatch(t *testing.T) {
+	for _, blocker := range []string{"policy", "budget"} {
+		t.Run(blocker, func(t *testing.T) {
+			root, cfg := projectionFixture(t, true)
+			configPath := filepath.Join(root, ".aoci", "config.json")
+			original, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			baselineBefore := activationFiles(t, root, ".aoci/baseline.json")
+			checkStale := func() {
+				t.Helper()
+				fields := readScopeJSONFields(t, root, "status")
+				var drift volumegovernance.Drift
+				if err := json.Unmarshal(fields["drift"], &drift); err != nil {
+					t.Fatal(err)
+				}
+				if string(fields["stage"]) != `"authoring_required"` || fields["drift_status"] != nil || !reflect.DeepEqual(drift.Stale, []string{"main.go"}) {
+					t.Fatalf("stage=%s drift_status=%s stale=%v", fields["stage"], fields["drift_status"], drift.Stale)
+				}
+			}
+			checkStale()
+			if blocker == "policy" {
+				cfg.SensitiveNameRules = ""
+			} else {
+				cfg.CognitionBudget.WholeIndex.MaxTokens++
+			}
+			if err := config.Save(root, cfg); err != nil {
+				t.Fatal(err)
+			}
+			fields := readScopeJSONFields(t, root, "status")
+			if string(fields["stage"]) != `"scope_change_required"` || string(fields["drift_status"]) != `"not_evaluated_due_to_blocker"` || fields["drift"] != nil {
+				t.Fatalf("stage=%s drift_status=%s drift=%s", fields["stage"], fields["drift_status"], fields["drift"])
+			}
+			if readScopeJSONFields(t, root, "show")["drift_status"] != nil {
+				t.Fatal("scope show did not request drift")
+			}
+			if err := os.WriteFile(configPath, original, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			checkStale()
+			assertActivationFiles(t, root, baselineBefore)
+		})
+	}
+}
+
+func TestScopeStatusWithoutBaselineOmitsDriftStatus(t *testing.T) {
+	root, _ := projectionFixture(t, false)
+	if err := os.Remove(filepath.Join(root, ".aoci", "baseline.json")); err != nil {
+		t.Fatal(err)
+	}
+	fields := readScopeJSONFields(t, root, "status")
+	if string(fields["stage"]) != `"scope_change_required"` || fields["drift"] != nil || fields["drift_status"] != nil {
+		t.Fatalf("stage=%s drift_status=%s drift=%s", fields["stage"], fields["drift_status"], fields["drift"])
+	}
+}

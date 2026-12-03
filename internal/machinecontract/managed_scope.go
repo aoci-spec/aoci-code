@@ -30,6 +30,8 @@ const (
 	ScopeRoleObserve = "observe"
 	ScopeRoleExclude = "exclude"
 
+	ScopeDriftNotEvaluatedDueToBlocker = "not_evaluated_due_to_blocker"
+
 	ScopeProfileProduction = "production"
 	ScopeProfileFull       = "full"
 	ScopeProfileCustom     = "custom"

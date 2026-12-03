@@ -264,6 +264,11 @@ active Baseline receipt and the Plan moves no object, Entry, or fingerprint,
 activation reports `already_aligned` with exit status 0, starts no formal
 write, and records no transaction. `scope status` and `scope show` carry
 `repository_root`, the root the reading was taken from.
+For a status query without `--transaction`, a scope or budget policy mismatch
+with the active Baseline skips drift evaluation. The JSON response keeps
+`stage: scope_change_required`, includes `drift_status: not_evaluated_due_to_blocker`,
+and omits `drift`. Once both identities match, the next query can evaluate drift
+again. The marker is omitted when drift is evaluated or there is no active Baseline.
 Without `--transaction`, `scope status` also reports an advisory
 `git_untracked_paths` JSON array (omitted when empty), sorted by repository-relative
 path, and a localized warning in human output. It lists existing, non-ignored,

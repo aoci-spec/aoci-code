@@ -42,6 +42,7 @@ type scopePolicyStatus struct {
 	// under Volumes, held sources are listed as skipped or curation_excluded
 	// and never counted as authoring targets, exactly as verify counts them.
 	Drift                 *volumegovernance.Drift     `json:"drift,omitempty"`
+	DriftStatus           string                      `json:"drift_status,omitempty"`
 	DriftWarnings         []string                    `json:"drift_warnings,omitempty"`
 	Budget                *cognitionbudget.Report     `json:"budget,omitempty"`
 	IndexCount            int                         `json:"index_count"`
@@ -749,6 +750,10 @@ func newScopeStatusCmd() *cobra.Command {
 		}
 		status.GitUntrackedPaths = scopeGitUntrackedPaths(root, status.Evaluation)
 		if flagJSON {
+			// Before the first Baseline there is no active identity to compare.
+			if status.ActivePolicyIdentity != "" && status.Stage == "scope_change_required" {
+				status.DriftStatus = machinecontract.ScopeDriftNotEvaluatedDueToBlocker
+			}
 			if err := writePlannerJSON(cmd, status); err != nil {
 				return err
 			}
