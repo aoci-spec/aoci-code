@@ -81,13 +81,22 @@ checkout.
 
 After the `aoci` binary or the repository moves, host configs written by
 `aoci init --agent` keep the old absolute paths: the MCP server fails to start
-while `aoci doctor` still reports the Claude or Codex integration as installed,
-because doctor and the installers check entry presence, not path validity.
-OpenCode instead fails closed with an `mcp.aoci` conflict. Remove the stale
+or launches an older binary. `aoci doctor` inspects the host MCP config files
+read-only (never executing configured commands, ignoring wrapper commands such
+as `wsl.exe`, and skipping symlinked or non-regular files with a warning) and
+warns whenever a configured `aoci`/`aoci.exe` command points to a different
+binary than the running `aoci`, or uses a bare or relative command that relies
+on `PATH`. `doctor` also checks `AGENTS.md` managed-block drift, legacy
+root-level `AGENTS.md.backup.*` files, and whether the desired Managed Scope
+policy/budget identity matches the active Baseline (without walking the tree,
+pointing to `aoci verify` when they differ). OpenCode fails closed on an
+existing `mcp.aoci` conflict. Follow the remediation commands printed by
+`doctor` (which quote the running binary's absolute path): remove any stale
 `aoci` entry (`mcpServers.aoci` in `.mcp.json`, the `[mcp_servers.aoci]` table
 in `.codex/config.toml`, `mcp.aoci` in `opencode.json`, and any stale
-`PreToolUse` command in `.claude/settings.json`), then re-run
-`aoci --repo <root> init --agent <name>` from the new location.
+`PreToolUse` command in `.claude/settings.json`) and re-run
+`/absolute/path/to/aoci --repo <root> init --agent <name>` from the new
+location.
 
 ## AOCI tools appear in unrelated projects
 

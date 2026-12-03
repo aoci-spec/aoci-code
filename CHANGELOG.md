@@ -45,30 +45,60 @@ All notable public changes to AOCI-CODE will be documented in this file.
 - Single-response non-empty incremental Overview deliveries
   (`delivery_mode=delta`) now report `full_text_included: false` to match
   empty delta responses, since only changed and added objects are sent (#243).
-- Concurrent write conflicts and index lock timeouts (#241): normal stale-plan
-  conflicts (`code_candidate_plan_stale`) and live-holder lock timeouts now
-  guide callers to wait briefly and call no-argument `aoci_maintain` rather than
-  resubmitting a stale batch. Lock timeouts distinguish an exited holder process
-  from a live or uncertain holder, report the estimated remaining seconds until
-  automatic stale reclaim when computable, and classify CLI lock timeouts as
-  `error_code=index_lock_timeout` (keeping exit code 10) with localized
-  diagnostics.
-- `observe_review` actor contract (#239): MCP schema, tool descriptions,
-  `aoci_rules`, and `reviewed_by` validation failures now declare and exemplify
-  the required `domain:name` actor identifier format (for example `human:alice`
-  or `team:platform`), while CLI `scope acknowledge` and `scope activate` keep
-  accepting free-form human `--reviewed-by` names.
-- Blocked code-drift reporting (#240): when a governance blocker such as
-  `pending_observe_review` prevents code-drift evaluation, status, verify, and
-  Guide outputs now annotate `code_drift_evaluated=false` and
-  `code_drift_status=unevaluated_blocked` instead of presenting unevaluated code
-  drift as zero drift.
+- Concurrent write conflicts and index lock timeouts (#241): stale-plan
+  conflicts (`code_candidate_plan_stale`, `code_candidate_volume_preimage_stale`,
+  `database_candidate_plan_stale`, `cognition_optimization_plan_stale`),
+  candidate source changes between Maintain and Update, and normal lock
+  timeouts now guide MCP callers to wait briefly and call no-argument
+  `aoci_maintain` rather than resubmitting a stale batch, while formal-asset
+  restoration blockers keep `restore_formal_assets_from_one_commit` consistent
+  across `next_action` and `findings[].safe_repair_action`. Lock timeouts
+  distinguish a locally confirmed exited holder (with estimated remaining
+  seconds until stale reclaim), a live holder (escalating with lock age in
+  minutes once the stale threshold is reached), an unobservable holder
+  (different PID namespace or unreadable `/proc`, without asserting exit), and
+  a stale directory lock (`StaleDirNoCAS`, which returns conservative
+  `.aoci/lock` inspection guidance on both MCP and CLI rather than looping),
+  with matching guidance on `root_overview` lock timeouts. On the CLI, `scan`
+  (including `scan --force`) classifies lock timeouts as
+  `error_code=index_lock_timeout` (keeping exit code 10); other CLI commands
+  keep their existing exit codes and `error_code` values (`config set locale`,
+  `index relocate`, `update-entry`, `remove-entry`, `init`, `scope
+  acknowledge`, `scope activate`), render holder diagnostics through one
+  localized formatter, and advise retrying the CLI command on
+  `update-entry`/`remove-entry`.
+- `observe_review` actor contract (#239): MCP JSON Schema on `aoci_maintain`
+  and `aoci_update_entry` enforces the `AuditActor` format
+  (`^[A-Za-z0-9][A-Za-z0-9._@-]{1,127}$`, 2–128 ASCII characters, for example
+  `codex-agent`) via `pattern`, `minLength`, and `maxLength`, and tool
+  descriptions declare the rule. Leading or trailing whitespace in
+  `reviewed_by` (for example `" ab"` or `"ab\n"`) is now rejected at the MCP
+  schema boundary before the handler runs. `aoci_rules` is unchanged, and CLI
+  `scope acknowledge` and `scope activate` continue accepting flexible human
+  `--reviewed-by` names.
+- Blocked code-drift reporting (#240): shared governance facts and every
+  surface projecting them (`verify`, `check`, `status`, `scope status`,
+  `index agent guide`, `aoci_maintain`, and `engine.Repository.Governance`)
+  now carry `code_drift_status` (`evaluated`, `not_evaluated_due_to_blocker`,
+  or `not_applicable`) and `code_drift_status_reason` (`scope_change_required`,
+  `managed_scope_invalid`, or `code_drift_unavailable`, unified across all
+  surfaces while `scope status` keeps its finer-grained `stage`), and human
+  verify, status, and Guide outputs print an explicit caveat when code drift
+  was not evaluated. Pending Observe review (`observed_pending`) does not
+  block Code drift evaluation and continues to report
+  `code_drift_status=evaluated`.
 - Read-only integration drift checks in `aoci doctor` (#242): `doctor` now
   warns when a configured `aoci`/`aoci.exe` host MCP command differs from the
   running binary (ignoring wrapper commands such as `wsl.exe` and never
-  executing configured commands), when the `AGENTS.md` managed block drifts from
-  the current template, or when legacy root-level `AGENTS.md.backup.*` files
-  remain, with direct remediation steps for each warning.
+  executing configured commands), emits a dedicated warning for bare or
+  relative commands that depend on `PATH`, skips symlinked or non-regular host
+  configuration files without hanging, checks `AGENTS.md` managed-block drift
+  (with `aoci init` now repairing a missing `<!-- aoci:end -->` marker in a
+  single run), flags legacy root-level `AGENTS.md.backup.*` files, checks
+  desired Managed Scope policy/budget identity against the active Baseline
+  without walking the tree (pointing to `aoci verify`), escapes control and
+  Unicode format (`Cf`) characters in printed diagnostics, and quotes the
+  running binary's absolute path in `init` remediation commands.
 
 ## v0.2.0-rc9
 

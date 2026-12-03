@@ -128,10 +128,14 @@ role transition. It never deletes the corresponding business source.
 Observe changes do not create Entries. Review their impact on production,
 Spec, platform, or Header cognition, update formal Entries when needed, then
 record the review. From a terminal that is
-`aoci scope acknowledge --reviewed-by <identity>`. Excluded content is never
+`aoci scope acknowledge --reviewed-by <identity>` (CLI `scope acknowledge` and
+`scope activate` accept flexible human names). Excluded content is never
 opened and produces no drift.
 
-A Host on MCP records the same review without a terminal. A Maintain that
+A Host on MCP records the same review without a terminal, supplying an
+ASCII actor identifier matching `^[A-Za-z0-9][A-Za-z0-9._@-]{1,127}$` (2–128
+characters, for example `codex-agent`; leading or trailing whitespace is
+rejected by the MCP input schema). A Maintain that
 lists pending observations carries `observe_review`: each new, changed, or
 removed Observe path with the SHA-256 of its current bytes, a `review_digest`
 binding the complete list, and `confirm_request`, the exact call that confirms

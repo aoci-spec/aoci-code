@@ -229,6 +229,17 @@ the same facts into exactly aligned, authoring_required, evidence_required, or
 blocked. It does not create a state for each finding and does not write formal
 state.
 
+The shared governance facts carry `code_drift_status` (`evaluated`,
+`not_evaluated_due_to_blocker`, or `not_applicable`) and, when status is
+`not_evaluated_due_to_blocker`, `code_drift_status_reason`
+(`scope_change_required`, `managed_scope_invalid`, or
+`code_drift_unavailable`). Verify, Check, Status, Scope Status, Guide,
+Maintain, and the embedded engine project those same tokens so unevaluated
+Code drift is never presented as zero drift; human outputs include an
+explicit caveat whenever Code drift was not evaluated. Pending Observe review
+(`observed_pending`) does not block Code drift evaluation and reports
+`code_drift_status=evaluated`.
+
 Whenever authoring is required, Volume Guide and ordinary no-argument Maintain
 use one runtime assembler to deliver the exact current formal Meta bytes (the
 same authority returned by aoci_header) plus a complete contract for every
@@ -606,7 +617,13 @@ observe_review_list_exceeds_mcp_listing: the Scope transaction acknowledges
 only the complete set and a Host confirms only what it was shown, so that
 list goes through scope status and scope acknowledge.
 aoci_maintain with intent=observe_review and observe_review {review_digest,
-reviewed_by} recomputes the list before anything else. A digest the current
+reviewed_by} recomputes the list before anything else. Over MCP (on both
+aoci_maintain and aoci_update_entry), `reviewed_by` is schema-validated as
+`^[A-Za-z0-9][A-Za-z0-9._@-]{1,127}$` (`minLength: 2`, `maxLength: 128`, for
+example `codex-agent`), rejecting leading or trailing whitespace, non-ASCII
+characters, and punctuation outside `._@-` before the handler runs; CLI
+`scope acknowledge` and `scope activate` continue accepting flexible human
+`--reviewed-by` names. A digest the current
 list does not have answers status=stale with the current listing and
 next_action review_current_observe_evidence, and writes nothing; no pending
 evidence answers not_pending. A current digest runs the Scope transaction
@@ -768,6 +785,28 @@ or their existing hard failure classification and existing proof evidence.
 Projected validation must complete before any formal write; a rejected normal
 candidate batch leaves Index, Volumes, Baseline, Binding, and successful
 Application state unchanged.
+
+Stopped `write_conflict` answers on `aoci_update_entry` (including
+`root_overview` lock timeouts) and `aoci_maintain` keep `status=stopped`,
+`formal_writes_started=false`, and `applied=0`, and separate two conflict
+classes:
+- Retryable concurrency: stale plan or preimage conflicts
+  (`code_candidate_plan_stale`, `code_candidate_volume_preimage_stale`,
+  `database_candidate_plan_stale`, `cognition_optimization_plan_stale`),
+  candidate source changes between Maintain and Update, and normal index lock
+  timeouts guide the caller to wait briefly and call no-argument
+  `aoci_maintain` (`call_no_argument_aoci_maintain_for_current_machine_batch`).
+  Lock timeouts distinguish a locally confirmed dead holder (reporting
+  estimated seconds until stale reclaim), a live holder (escalating with the
+  held duration in minutes once the stale threshold is reached), and an
+  unobservable holder (another PID namespace or unreadable `/proc`, without
+  asserting process exit).
+- Conservative stop: a stale directory lock (`StaleDirNoCAS`) points to
+  inspecting `.aoci/lock` instead of looping on `aoci_maintain`; formal-asset
+  restoration blockers (such as an out-of-band Volume edit or hand-deleted
+  Entry) keep `restore_formal_assets_from_one_commit` consistent across
+  `next_action` and `findings[].safe_repair_action`; pending Recovery and
+  third-party byte conflicts retain their conservative stop guidance.
 
 Only model candidates add a Volume to Write. R is model-authored semantics, not
 a machine constraint: AOCI never checks one Entry's relations against another

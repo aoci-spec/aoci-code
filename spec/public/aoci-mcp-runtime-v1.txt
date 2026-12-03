@@ -99,10 +99,13 @@ Observe review
 `aoci_maintain` with `intent=observe_review` and `observe_review`
 (`review_digest`, `reviewed_by`) records that the Host reviewed the Observe
 evidence a blocked Maintain listed, through the Scope transaction
-`scope acknowledge` runs, as `aoci-cognition-volumes-v1.txt` defines. A
-digest the current list no longer has writes nothing. It answers on a Volumes
-layout only; a Legacy layout answers `legacy_read_only_migrate_required`. The
-intent adds no tool.
+`scope acknowledge` runs, as `aoci-cognition-volumes-v1.txt` defines. On both
+`aoci_maintain` and `aoci_update_entry`, the closed input schema enforces
+`reviewed_by` against `^[A-Za-z0-9][A-Za-z0-9._@-]{1,127}$` (`minLength: 2`,
+`maxLength: 128`), rejecting leading or trailing whitespace before the handler
+runs. A digest the current list no longer has writes nothing. It answers on a
+Volumes layout only; a Legacy layout answers
+`legacy_read_only_migrate_required`. The intent adds no tool.
 
 `aoci_maintain` also accepts the additive boolean `include_instructions`. A
 candidate-carrying response carries the authoring contract (`instructions`,

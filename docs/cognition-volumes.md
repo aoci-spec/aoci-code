@@ -306,7 +306,25 @@ all complete legal layouts; an undeclared domain is `not_applicable` and adds
 no debt. Verify distinguishes structural validity from governance alignment.
 Check is successful for aligned Volumes instead of returning a read-only
 placeholder. Guide returns one of `aligned`, `authoring_required`,
-`evidence_required`, or `blocked`.
+`evidence_required`, or `blocked`. Every surface projecting those facts
+(`verify`, `check`, `status`, `scope status`, Guide, Maintain, and the
+embedded engine) reports `code_drift_status` (`evaluated`,
+`not_evaluated_due_to_blocker`, or `not_applicable`) and
+`code_drift_status_reason` (`scope_change_required`, `managed_scope_invalid`,
+or `code_drift_unavailable`) so unevaluated Code drift is never confused with
+zero drift; pending Observe review (`observed_pending`) does not block Code
+drift evaluation and reports `evaluated`.
+
+When concurrent sessions collide on `aoci_update_entry` or `aoci_maintain`,
+stopped `write_conflict` answers separate retryable concurrency from
+conservative stops: stale plans, candidate source changes between Maintain and
+Update, and normal index lock timeouts guide callers to wait briefly and call
+no-argument `aoci_maintain` (distinguishing locally confirmed dead holders,
+live holders, long-held live holders past the stale threshold, and
+unobservable holders), whereas a stale directory lock points to inspecting
+`.aoci/lock` and formal-asset restoration blockers keep
+`restore_formal_assets_from_one_commit` consistent across `next_action` and
+`findings[].safe_repair_action`.
 
 No-argument Maintain selects the affected domain automatically and emits one
 current machine batch of exact model authoring targets:
