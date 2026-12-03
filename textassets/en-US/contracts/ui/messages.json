@@ -423,7 +423,7 @@
   "doctor.complete": "Diagnostics complete: all checks passed.",
   "doctor.complete_with_warnings": "Diagnostics complete: %d warning(s) require attention (see [!] above).",
   "doctor.agents_block_drift": "managed block differs from the current template (may have been written by an older release); run %s to refresh it",
-  "doctor.host_binary_mismatch": "configured command %q differs from the running binary %q (Doctor does not execute repository-configured commands; run %s yourself to check its version, or rebind with %s)",
+  "doctor.host_binary_mismatch": "configured command %q differs from the running binary %q (Doctor does not execute repository-configured commands; run %s yourself to check its version, or update the aoci server's command in %s to %q)",
   "doctor.legacy_agents_backups": "%d legacy root-level backup(s) found (%s); current releases store backups under .aoci/backups/ — review and remove or move them, and run %s if AGENTS.md was overwritten",
   "doctor.config_failed": "config load failed: %v",
   "doctor.config_ok": "index_path=%s",

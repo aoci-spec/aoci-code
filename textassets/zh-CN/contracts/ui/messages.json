@@ -423,7 +423,7 @@
   "doctor.complete": "诊断完成: 全部检查通过。",
   "doctor.complete_with_warnings": "诊断完成: 有 %d 项警告需要留意(见上方 [!])。",
   "doctor.agents_block_drift": "托管区块与当前模板不一致（可能由旧版本写入）；可运行 %s 刷新",
-  "doctor.host_binary_mismatch": "配置的命令 %q 与当前运行的二进制 %q 不同（Doctor 绝不执行仓库配置文件中的命令；可自行运行 %s 检查其版本，或运行 %s 重写绑定）",
+  "doctor.host_binary_mismatch": "配置的命令 %q 与当前运行的二进制 %q 不同（Doctor 绝不执行仓库配置文件中的命令；可自行运行 %s 检查其版本，或将 %s 中 aoci 服务的 command 更新为 %q）",
   "doctor.legacy_agents_backups": "仓库根目录发现 %d 个旧版备份文件（%s）；当前版本将备份存放在 .aoci/backups/ 下，请核对后移走或删除，若 AGENTS.md 被旧版覆写可运行 %s",
   "doctor.config_failed": "config 加载失败: %v",
   "doctor.config_ok": "index_path=%s",

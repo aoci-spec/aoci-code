@@ -3,6 +3,7 @@ package hooks
 import (
 	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -59,6 +60,9 @@ func InspectHostBinaryBindings(root string) ([]HostBinaryBinding, string) {
 		if !ok || strings.TrimSpace(cmd) == "" {
 			continue
 		}
+		if !isAOCIBinaryCommand(cmd) {
+			continue
+		}
 		matches := executableIdentitiesMatch(normCurrent, currentInfo, cmd)
 		bindings = append(bindings, HostBinaryBinding{
 			Host:              item.host,
@@ -69,6 +73,19 @@ func InspectHostBinaryBindings(root string) ([]HostBinaryBinding, string) {
 		})
 	}
 	return bindings, normCurrent
+}
+
+// isAOCIBinaryCommand restricts host-binary comparison to commands whose
+// basename is aoci or aoci.exe (case-insensitive), avoiding false positives on
+// documented wrappers such as wsl.exe or custom user wrapper scripts.
+func isAOCIBinaryCommand(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false
+	}
+	normalized := strings.ReplaceAll(trimmed, "\\", "/")
+	base := strings.ToLower(path.Base(normalized))
+	return base == "aoci" || base == "aoci.exe"
 }
 
 func normalizeExecutableIdentity(raw string) (string, os.FileInfo) {

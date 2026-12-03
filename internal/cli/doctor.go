@@ -334,15 +334,15 @@ func checkVolumesIntegrationDrift(rep *doctorReport, root string) {
 			continue
 		}
 		safeConfigured := afs.EscapeControlChars(b.ConfiguredCommand)
+		safeConfigRel := afs.EscapeControlChars(b.ConfigRel)
 		versionProbe := quoteShellArg(safeConfigured) + " --version"
-		rewriteCmd := formatDoctorInitCommand(root, b.Agent)
-		rep.line(stateWarn, cliMessage("doctor.label.host_binary_mismatch", b.ConfigRel),
-			cliMessage("doctor.host_binary_mismatch", safeConfigured, safeCurrent, versionProbe, rewriteCmd))
+		rep.line(stateWarn, cliMessage("doctor.label.host_binary_mismatch", safeConfigRel),
+			cliMessage("doctor.host_binary_mismatch", safeConfigured, safeCurrent, versionProbe, safeConfigRel, safeCurrent))
 	}
 
 	if present, matches, err := hooks.AgentsBlockMatchesCurrentTemplate(root); err == nil && present && !matches {
 		rep.line(stateWarn, cliMessage("doctor.label.agents_block_drift"),
-			cliMessage("doctor.agents_block_drift", formatDoctorInitCommand(root, "")))
+			cliMessage("doctor.agents_block_drift", formatDoctorInitCommand(root)))
 	}
 
 	if backups := hooks.LegacyRootAgentsBackups(root); len(backups) > 0 {
@@ -351,16 +351,12 @@ func checkVolumesIntegrationDrift(rep *doctorReport, root string) {
 			escaped = append(escaped, afs.EscapeControlChars(name))
 		}
 		rep.line(stateWarn, cliMessage("doctor.label.legacy_agents_backups"),
-			cliMessage("doctor.legacy_agents_backups", len(escaped), previewPaths(escaped, 5), formatDoctorInitCommand(root, "")))
+			cliMessage("doctor.legacy_agents_backups", len(escaped), previewPaths(escaped, 5), formatDoctorInitCommand(root)))
 	}
 }
 
-func formatDoctorInitCommand(root, agent string) string {
-	cmd := "aoci --repo " + quoteShellArg(afs.EscapeControlChars(root)) + " init"
-	if agent != "" {
-		cmd += " --agent " + agent
-	}
-	return cmd
+func formatDoctorInitCommand(root string) string {
+	return "aoci --repo " + quoteShellArg(afs.EscapeControlChars(root)) + " init"
 }
 
 func quoteShellArg(value string) string {

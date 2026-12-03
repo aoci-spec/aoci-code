@@ -10,11 +10,19 @@ import (
 
 func TestInspectHostBinaryBindingsNormalizesSymlinksAndNeverExecutes(t *testing.T) {
 	dir := t.TempDir()
-	realBin := filepath.Join(dir, "real-aoci")
+	realDir := filepath.Join(dir, "current")
+	linkDir := filepath.Join(dir, "link")
+	hostileDir := filepath.Join(dir, "hostile")
+	for _, d := range []string{realDir, linkDir, hostileDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realBin := filepath.Join(realDir, "aoci")
 	if err := os.WriteFile(realBin, []byte("#!/bin/sh\necho real\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	linkBin := filepath.Join(dir, "link-aoci")
+	linkBin := filepath.Join(linkDir, "aoci")
 	if runtime.GOOS != "windows" {
 		if err := os.Symlink(realBin, linkBin); err != nil {
 			t.Fatal(err)
@@ -23,9 +31,9 @@ func TestInspectHostBinaryBindingsNormalizesSymlinksAndNeverExecutes(t *testing.
 		linkBin = realBin
 	}
 
-	// Hostile executable script that would create a sentinel file if executed.
+	// Hostile executable named aoci that would create a sentinel file if executed.
 	sentinel := filepath.Join(dir, "executed.sentinel")
-	hostileBin := filepath.Join(dir, "hostile-aoci.sh")
+	hostileBin := filepath.Join(hostileDir, "aoci")
 	if err := os.WriteFile(hostileBin, []byte("#!/bin/sh\ntouch '"+sentinel+"'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +54,7 @@ func TestInspectHostBinaryBindingsNormalizesSymlinksAndNeverExecutes(t *testing.
 		[]byte(`{"mcpServers":{"aoci":{"command":"`+toSlash(linkBin)+`","args":["mcp"]}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// .pi/mcp.json points to hostile script -> MUST mismatch AND NEVER execute.
+	// .pi/mcp.json points to hostile aoci binary -> MUST mismatch AND NEVER execute.
 	if err := os.WriteFile(filepath.Join(root, ".pi", "mcp.json"),
 		[]byte(`{"mcpServers":{"aoci":{"command":"`+toSlash(hostileBin)+`","args":["mcp"]}}}`), 0o644); err != nil {
 		t.Fatal(err)
@@ -56,9 +64,9 @@ func TestInspectHostBinaryBindingsNormalizesSymlinksAndNeverExecutes(t *testing.
 		[]byte("[mcp_servers.aoci]\ncommand = \"aoci\"\nargs = [\"mcp\"]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// opencode.json points to another path -> MUST mismatch.
+	// opencode.json points to Windows aoci.exe path -> MUST mismatch.
 	if err := os.WriteFile(filepath.Join(root, "opencode.json"),
-		[]byte(`{"$schema":"https://opencode.ai/config.json","mcp":{"aoci":{"type":"local","command":["/opt/old/aoci","mcp"],"enabled":true}}}`), 0o644); err != nil {
+		[]byte(`{"$schema":"https://opencode.ai/config.json","mcp":{"aoci":{"type":"local","command":["C:\\opt\\old\\AOCI.EXE","mcp"],"enabled":true}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -83,6 +91,47 @@ func TestInspectHostBinaryBindingsNormalizesSymlinksAndNeverExecutes(t *testing.
 		if byConfig[rel].MatchesCurrent {
 			t.Fatalf("%s should report mismatch: %+v", rel, byConfig[rel])
 		}
+	}
+}
+
+func TestInspectHostBinaryBindingsIgnoresWrappersAndNonAOCICommands(t *testing.T) {
+	dir := t.TempDir()
+	realBin := filepath.Join(dir, "aoci")
+	if err := os.WriteFile(realBin, []byte("#!/bin/sh\necho real\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prevExec := currentExecutablePath
+	currentExecutablePath = func() (string, error) { return realBin, nil }
+	t.Cleanup(func() { currentExecutablePath = prevExec })
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".pi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Documented WSL wrapper (wsl.exe), custom shell wrapper, env launcher, and Node wrapper must all be ignored.
+	if err := os.WriteFile(filepath.Join(root, ".mcp.json"),
+		[]byte(`{"mcpServers":{"aoci":{"command":"wsl.exe","args":["--cd","/repo","--","/usr/local/bin/aoci","mcp"]}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".pi", "mcp.json"),
+		[]byte(`{"mcpServers":{"aoci":{"command":"/repo/tools/aoci-wrapper.sh","args":["mcp"]}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".codex", "config.toml"),
+		[]byte("[mcp_servers.aoci]\ncommand = \"C:\\\\Windows\\\\System32\\\\wsl.exe\"\nargs = [\"aoci\", \"mcp\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "opencode.json"),
+		[]byte(`{"$schema":"https://opencode.ai/config.json","mcp":{"aoci":{"type":"local","command":["/usr/bin/env","aoci","mcp"],"enabled":true}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bindings, _ := InspectHostBinaryBindings(root)
+	if len(bindings) != 0 {
+		t.Fatalf("wrapper / non-aoci commands must not produce host binary warnings, got %+v", bindings)
 	}
 }
 
