@@ -110,9 +110,12 @@ func recordCapacityEvents(root string, enabled bool, indexSHA256 string, interru
 }
 
 // recordOverviewContinuationRejected writes one Ledger row when a continuation
-// request belonging to a known delivery is rejected (#235). It records only
-// machine tokens, chain/chunk identity, and index digest — never cursor bytes,
-// file paths, or source/index bodies.
+// request is rejected by the server for a cursor or snapshot fault (#235). When
+// the delivery is known it carries delivery_chain_id, chunk_index (chunks
+// already served for that delivery), and chunk_count; when the delivery cannot
+// be identified (e.g. damaged ID segment, missing prefix, oversized, expired,
+// evicted, or unretained v1 cursor) it carries fail_code and the current
+// index_sha256 only. It never records cursor bytes, file paths, or bodies.
 func recordOverviewContinuationRejected(root string, enabled bool, indexSHA256, chainID string, chunkIndex, chunkCount int, failCode, fallbackReason string) {
 	if !isNonCapacityContinuationFault(failCode) {
 		return

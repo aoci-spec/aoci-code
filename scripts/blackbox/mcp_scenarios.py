@@ -533,6 +533,101 @@ def group_a():
            "exemption is bounded to one damaged reload per proven completion; second damaged reload stops"
            if not a9_failed else f"failed={a9_failed} ev2={second_a9_text[:80]} ev3={third_a9_text[:80]}")
 
+    # A10: t19 — alternating a damaged reload with a fully served reload whose
+    # attestation is wrong and end_marker_observed=false must NOT re-arm the
+    # exemption; it must reach capacity_stop in finite steps.
+    s = Session(REAL)
+    a10_stopped = False
+    a10_trace = []
+    for rnd in range(1, 5):
+        e_text, e_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": f"a10-d-{rnd}"}))
+        e_kv = parse_kv(e_text)
+        if not e_err and e_kv.get("delivery_mode") == "capacity_stop":
+            a10_stopped = True
+            a10_trace.append(f"d{rnd}:STOP")
+            break
+        e_meta, _ = meta_and_body(e_text)
+        cur = (e_meta or {}).get("next_cursor") or ""
+        bad = cur[:-1] + ("0" if cur[-1:] != "0" else "1") if cur else ""
+        s.call("aoci_overview", {"cursor": bad})
+        a10_trace.append(f"d{rnd}:dmg")
+
+        f_text, f_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": f"a10-f-{rnd}"}))
+        f_kv = parse_kv(f_text)
+        if not f_err and f_kv.get("delivery_mode") == "capacity_stop":
+            a10_stopped = True
+            a10_trace.append(f"f{rnd}:STOP")
+            break
+        f_meta, f_body = meta_and_body(f_text)
+        last_meta = f_meta or {}
+        cur = last_meta.get("next_cursor") or ""
+        hops = 0
+        while cur and hops < 16:
+            nt, _ = text_of(s.call("aoci_overview", {"cursor": cur}))
+            nm, _ = meta_and_body(nt)
+            if not nm:
+                break
+            last_meta = nm
+            cur = nm.get("next_cursor") or ""
+            hops += 1
+        ords = last_meta.get("challenge_ordinals") or []
+        if isinstance(ords, str):
+            ords = [int(x) for x in ords.replace("[", "").replace("]", "").replace(",", " ").split() if x.isdigit()]
+        wrong_answers = [
+            {"ordinal": int(o), "object_identity": "code:wrong.go", "tag": "CD5T", "core_f": "wrong answer"}
+            for o in ords
+        ]
+        s.call("aoci_overview", {
+            "host_delivery_confirmation": {
+                "version": 1,
+                "body_sha256": (f_meta or {}).get("body_sha256", ""),
+                "body_utf8_bytes": int((f_meta or {}).get("body_utf8_bytes") or 0),
+                "end_marker_observed": False,
+            },
+            "model_cognition_attestation": {
+                "version": 1,
+                "index_sha256": last_meta.get("index_sha256", ""),
+                "entry_sequence_sha256": last_meta.get("entry_sequence_sha256", ""),
+                "entry_count": int(last_meta.get("entry_count") or 0),
+                "challenge_digest": last_meta.get("challenge_digest", ""),
+                "challenge_answers": wrong_answers,
+                "system_mastery_percent": 10,
+            },
+        })
+        a10_trace.append(f"f{rnd}:failed_proof")
+    s.close()
+    record(g, "A10.failed-proof-does-not-rearm-exemption", "PASS" if a10_stopped else "FAIL",
+           f"stopped in finite steps: {' '.join(a10_trace)}")
+
+    # A11: 1-char damage in the v2 delivery-ID segment (rejected with
+    # overview_session_unavailable_restart_required) still exempts the next
+    # compaction reload, while a subsequent fault-free interruption stops.
+    s = Session(REAL)
+    first_a11 = chain(s, {"refresh_reasons": COMPACTION, "refresh_event_id": "a11-compact-1"})
+    cur_a11 = first_a11.get("next_cursor") or ""
+    parts_a11 = cur_a11.split(":")
+    bad_id_a11 = ""
+    if len(parts_a11) == 7 and parts_a11[1]:
+        parts_a11[1] = parts_a11[1][:-1] + ("0" if parts_a11[1][-1] != "0" else "1")
+        bad_id_a11 = ":".join(parts_a11)
+    bad_id_text, bad_id_err = text_of(s.call("aoci_overview", {"cursor": bad_id_a11}))
+    ev2_a11_text, ev2_a11_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a11-compact-2"}))
+    ev2_a11, _ = meta_and_body(ev2_a11_text)
+    ev3_a11_text, ev3_a11_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a11-compact-3"}))
+    ev3_a11 = parse_kv(ev3_a11_text)
+    s.close()
+    a11_checks = {
+        "id_flip_rejected": is_rejection(bad_id_text, bad_id_err) and "overview_session_unavailable_restart_required" in bad_id_text,
+        "ev2_delivers": not ev2_a11_err and ev2_a11 is not None and ev2_a11.get("chunk_index") == 1
+                        and ev2_a11.get("delivery_mode") == "chunked_full",
+        "ev3_fault_free_stops": not ev3_a11_err and ev3_a11.get("delivery_mode") == "capacity_stop"
+                                and ev3_a11.get("fallback_reason") == "host_context_capacity_exceeded",
+    }
+    a11_failed = [name for name, ok in a11_checks.items() if not ok]
+    record(g, "A11.damaged-delivery-id-segment-exempts-next-reload", "PASS" if not a11_failed else "FAIL",
+           "damaged delivery-id segment exempts ev2; fault-free ev3 still stops"
+           if not a11_failed else f"failed={a11_failed} bad={bad_id_text[:80]} ev2={ev2_a11_text[:80]} ev3={ev3_a11_text[:80]}")
+
 # ================================================================ GROUP B (+A5)
 def group_b():
     """Write lifecycle on a 160-file fixture: establish, stale refresh, repair

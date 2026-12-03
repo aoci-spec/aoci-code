@@ -360,6 +360,10 @@ func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx
 	refresh.mu.Lock()
 	defer refresh.mu.Unlock()
 	if !refresh.deliveries.holds(entry) {
+		if input.Cursor != "" {
+			refresh.noteContinuationRejectionLocked(entry.owner, nil, "overview_session_unavailable_restart_required")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, "", 0, 0, "overview_session_unavailable_restart_required", "")
+		}
 		return errResult(errBadArgs, "overview_session_unavailable_restart_required", "")
 	}
 	ctx := entry.ctx
@@ -415,7 +419,7 @@ func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx
 	// matters, because a confirmed complete delivery is the proof that clears
 	// the capacity verdict (#168).
 	fullScope := ctx.EffectiveScope == cognition.ScopeAll && ctx.Delta == nil
-	refresh.noteDeliveryChain(entry.owner, entry.id, &delivery, ctx.Prepared.body.Receipt.BodySHA256, false, fullScope, ctx.Assessment.RefreshReasons, ctx.EstimatedTokens)
+	refresh.noteDeliveryChain(entry.owner, &delivery, ctx.Prepared.body.Receipt.BodySHA256, false, fullScope, ctx.Assessment.RefreshReasons, ctx.EstimatedTokens)
 	refresh.recordAttestedDelivery(entry.owner, fullScope, ctx.Receipt, delivery.Attestation, entry.semantic.GovernanceAligned)
 	refresh.settleDeltaBase(ctx, delivery.Attestation)
 	ledger.Append(root, loaded.cfg.LedgerEnabled, delivery.Facts.ledgerEvent(time.Since(start).Milliseconds()))

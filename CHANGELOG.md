@@ -4,33 +4,45 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
-- A compaction reload whose continuation the server itself rejected
-  (`overview_cursor_chain_mismatch`, `overview_cursor_invalid`, or
-  `overview_snapshot_changed`) is now exempt from setting or strengthening the
-  Host capacity verdict at most once per owner between proven completions
-  (#236). The first damaged interruption records `overview_delivery_interrupted`
-  with the rejection reason instead of `host_context_capacity_exceeded`, marks
-  that owner's in-memory exemption spent, and lets the new reload deliver
-  normally; until reset by either a proof closing the owner's open compaction
-  attempt or a confirmed complete delivery clearing the capacity verdict, any
-  later interrupted reload for that owner sets or strengthens the capacity
-  verdict regardless of continuation faults (recording
-  `result=host_context_capacity_exceeded` with the rejection reason in
-  `fallback_reason`) so genuinely capacity-limited Hosts still reach
-  `capacity_stop` after at most one extra reload. Rejections on foreign,
-  forged, or unrelated deliveries never mark an attempt, and one owner's spent
-  exemption does not affect another owner.
+- A compaction reload whose Host session had a continuation request (non-empty
+  `cursor`, not `check_only`) rejected by the server for a cursor or snapshot
+  fault (`overview_cursor_chain_mismatch`, `overview_cursor_invalid`,
+  `overview_snapshot_changed`, `overview_session_unavailable_restart_required`,
+  `overview_cursor_out_of_order`, or `overview_chunk_tokens_changed`) while
+  that attempt was open — with no subsequent chunk of that attempt served
+  afterward — is now exempt from setting or strengthening the Host capacity
+  verdict at most once per Host session between proven completions (#236).
+  Serving a subsequent chunk of the open attempt clears its fault mark so a
+  later interruption is treated as a capacity signal. The first damaged
+  interruption records `overview_delivery_interrupted` with the rejection
+  reason instead of `host_context_capacity_exceeded`, marks that Host
+  session's in-memory exemption spent, and lets the new reload deliver
+  normally; until reset by a proven complete full-scope delivery (Host
+  confirmation or passing attestation on the open attempt, or a confirmed
+  complete full-scope delivery without an open attempt) at least as large as
+  any active capacity verdict, any later interrupted reload for that Host
+  session sets or strengthens the capacity verdict regardless of continuation
+  faults (recording `result=host_context_capacity_exceeded` with the rejection
+  reason in `fallback_reason`) so genuinely capacity-limited Hosts still reach
+  `capacity_stop` after at most one extra reload. Failed or partial
+  attestations without Host confirmation close an open attempt without
+  resetting the exemption, confirmed smaller scopes never reset it, requests
+  from another Host session never mark an attempt, and one Host session's
+  spent exemption does not affect another.
 - Overview Ledger diagnostics now record `overview_continuation_rejected`
-  (`fail_code`, `delivery_chain_id`, `chunk_index`, `index_sha256`, and a
-  path-free `fallback_reason` change category for `overview_snapshot_changed`,
-  never cursor bytes, file paths, or bodies) when a known delivery's
-  continuation is rejected, and `overview_capacity_stop` now includes the
-  triggering `failed_estimated_tokens` threshold in its existing `result`
-  summary without bumping Ledger schema v9 (#235).
+  (`fail_code`, `index_sha256`, and when the delivery is identified
+  `delivery_chain_id`, `chunk_index` as the number of chunks already served
+  for that delivery, `chunk_count`, and a path-free `fallback_reason` change
+  category for `overview_snapshot_changed`; when the delivery cannot be
+  identified, `fail_code` and the current `index_sha256` only — never cursor
+  bytes, file paths, or bodies) when a continuation request is rejected, and
+  `overview_capacity_stop` now starts its `result` with `capacity_stop`
+  followed by the triggering `failed_estimated_tokens` threshold and
+  interruption counts (previously the bare `capacity_stop` token) without
+  bumping Ledger schema v9 (#235).
 - Single-response non-empty incremental Overview deliveries
   (`delivery_mode=delta`) now report `full_text_included: false` to match
-  empty and chunked delta responses, since only changed and added objects are
-  sent (#243).
+  empty delta responses, since only changed and added objects are sent (#243).
 
 ## v0.2.0-rc9
 

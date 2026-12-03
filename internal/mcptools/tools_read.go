@@ -320,15 +320,23 @@ func registerReadTools(
 						Sequence: sequence, Session: refreshSession, Owner: owner, LedgerEnabled: loaded.cfg.LedgerEnabled,
 					}, input, loaded.cfg.OverviewDelivery.ChunkTokens)
 					if resourceErr != nil {
+						if input.Cursor != "" {
+							refreshSession.noteContinuationRejectionLocked(owner, nil, resourceErr.Error())
+							recordOverviewContinuationRejected(root, repository.cfg.LedgerEnabled, currentReceipt.IndexSHA256, "", 0, 0, resourceErr.Error(), "")
+						}
 						return errResult(errBadArgs, resourceErr.Error(), "")
 					}
 					if snapshotFail := confirmCognitionSnapshot(root, loaded.set); snapshotFail != nil {
+						if input.Cursor != "" {
+							refreshSession.noteContinuationRejectionLocked(owner, nil, "overview_snapshot_changed")
+							recordOverviewContinuationRejected(root, repository.cfg.LedgerEnabled, currentReceipt.IndexSHA256, "", 0, 0, "overview_snapshot_changed", "cognition_snapshot_changed")
+						}
 						return failResult(snapshotFail)
 					}
 					delivery.evidence.commit()
 					refreshSession.commitTransport(owner, cognitionScopeRepositoryFull, "", input, delivery.Facts)
 					refreshSession.recordCheckpointProof(owner, deliveredReceipt, semantic.baselineSHA256, input, delivery.Facts)
-					refreshSession.noteDeliveryChain(owner, "", &delivery, legacyFramed.Receipt.BodySHA256, fresh, true, assessment.RefreshReasons, estimatedTokens)
+					refreshSession.noteDeliveryChain(owner, &delivery, legacyFramed.Receipt.BodySHA256, fresh, true, assessment.RefreshReasons, estimatedTokens)
 					refreshSession.recordAttestedDelivery(
 						owner, true, deliveredReceipt, delivery.Attestation, markDelivered,
 					)

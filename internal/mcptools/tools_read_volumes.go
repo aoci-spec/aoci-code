@@ -43,6 +43,8 @@ func handleVolumeOverview(
 			return errResult(errBadArgs, "overview_cursor_requires_full_delivery", "")
 		}
 		if len(input.Cursor) > machinecontract.OverviewDeliveryCursorMaxBytes {
+			refreshSession.noteContinuationRejection(owner, nil, "overview_cursor_invalid")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_cursor_invalid", "")
 			return errResult(errBadArgs, "overview_cursor_invalid", "")
 		}
 		parts := strings.Split(input.Cursor, ":")
@@ -51,13 +53,17 @@ func handleVolumeOverview(
 			entry = refreshSession.deliveries.lookup(parts[1], owner)
 		}
 		if len(parts) != 7 {
+			chainID, chunkIdx, chunkCnt := refreshSession.noteContinuationRejection(owner, entry, "overview_cursor_invalid")
+			scopeID := view.ScopeIdentity
 			if entry != nil {
-				chainID, chunkIdx, chunkCnt := refreshSession.noteContinuationRejection(owner, entry, "overview_cursor_invalid")
-				recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, chainID, chunkIdx, chunkCnt, "overview_cursor_invalid", "")
+				scopeID = entry.ctx.ScopeIdentity
 			}
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, scopeID, chainID, chunkIdx, chunkCnt, "overview_cursor_invalid", "")
 			return errResult(errBadArgs, "overview_cursor_invalid", "")
 		}
 		if entry == nil {
+			refreshSession.noteContinuationRejection(owner, nil, "overview_session_unavailable_restart_required")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_session_unavailable_restart_required", "")
 			return errResult(errBadArgs, "overview_session_unavailable_restart_required", "")
 		}
 		legacy, err := entry.decode(input.Cursor)
@@ -124,6 +130,10 @@ func handleVolumeOverview(
 	defer refreshSession.mu.Unlock()
 	if !refreshSession.deliveryCurrent(owner, view.RequestedScope, selected) {
 		// The delivery this request picked was replaced while it fell back.
+		if !input.CheckOnly && input.Cursor != "" {
+			refreshSession.noteContinuationRejectionLocked(owner, nil, "overview_session_unavailable_restart_required")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_session_unavailable_restart_required", "")
+		}
 		return errResult(errBadArgs, "overview_session_unavailable_restart_required", "")
 	}
 	assessment := refreshSession.evaluateOverview(input, current, semantic, hostReasons, eventID, owner)
@@ -314,12 +324,20 @@ func handleVolumeOverview(
 	}
 	delivery, renderErr := renderOverviewDelivery(renderCtx, input, loaded.cfg.OverviewDelivery.ChunkTokens)
 	if renderErr != nil {
+		if input.Cursor != "" {
+			refreshSession.noteContinuationRejectionLocked(owner, nil, renderErr.Error())
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, renderErr.Error(), "")
+		}
 		return errResult(errBadArgs, renderErr.Error(), "")
 	}
 	if overviewRenderedHook != nil {
 		overviewRenderedHook()
 	}
 	if snapshotFail := confirmCognitionSnapshot(root, loaded.set); snapshotFail != nil {
+		if input.Cursor != "" {
+			refreshSession.noteContinuationRejectionLocked(owner, nil, "overview_snapshot_changed")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_snapshot_changed", "cognition_snapshot_changed")
+		}
 		return failResult(snapshotFail)
 	}
 	if guard != nil {
@@ -344,6 +362,10 @@ func handleVolumeOverview(
 	} else {
 		work.GovernanceEvals++
 		if snapshotFail := confirmVolumeGovernanceSnapshot(root, loaded, governanceIdentity); snapshotFail != nil {
+			if input.Cursor != "" {
+				refreshSession.noteContinuationRejectionLocked(owner, nil, "overview_snapshot_changed")
+				recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_snapshot_changed", "governance_snapshot_changed")
+			}
 			return failResult(snapshotFail)
 		}
 	}
@@ -365,7 +387,7 @@ func handleVolumeOverview(
 	refreshSession.commitTransport(owner, view.RequestedScope, deliveryID, input, delivery.Facts)
 	refreshSession.recordCheckpointProof(owner, delivered, semantic.baselineSHA256, input, delivery.Facts)
 	fullScope := view.EffectiveScope == cognition.ScopeAll && deltaFacts == nil
-	refreshSession.noteDeliveryChain(owner, deliveryID, &delivery, framed.Receipt.BodySHA256, fresh, fullScope, assessment.RefreshReasons, estimatedTokens)
+	refreshSession.noteDeliveryChain(owner, &delivery, framed.Receipt.BodySHA256, fresh, fullScope, assessment.RefreshReasons, estimatedTokens)
 	refreshSession.recordAttestedDelivery(owner, fullScope, delivered, delivery.Attestation, markDelivered)
 	refreshSession.settleDeltaBase(renderCtx, delivery.Attestation)
 	ledger.Append(root, loaded.cfg.LedgerEnabled, delivery.Facts.ledgerEvent(time.Since(start).Milliseconds()))

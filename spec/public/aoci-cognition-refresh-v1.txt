@@ -331,23 +331,36 @@ outlives Host compactions, so the server records what the Host cannot:
 - a context_compaction declared with a fresh refresh_event_id while an attempt
   is open is an interruption. It sets the Host-capacity verdict to the
   attempt's estimated tokens (the smallest interrupted size wins) and closes
-  the attempt. If the server itself had already rejected a continuation of
-  that exact open delivery (overview_cursor_chain_mismatch,
-  overview_cursor_invalid, or overview_snapshot_changed), that owner may exempt
-  at most one damaged reload between proven completions: the first such
-  interruption records overview_delivery_interrupted with that fault as its
-  result instead of host_context_capacity_exceeded, does not set or strengthen
-  the verdict, marks the owner's exemption used in session memory, and lets the
-  new compaction reload deliver normally. Until that owner's exemption is reset
-  — either when a proof closes its open compaction attempt or when a confirmed
-  complete delivery clears its capacity verdict (clearCapacityVerdict) — any
-  later interrupted reload for that owner sets or strengthens the capacity
-  verdict regardless of continuation faults (recording
-  result=host_context_capacity_exceeded with the fault in fallback_reason when
-  damaged), so a Host that cannot hold the index still reaches capacity_stop
-  after at most one extra reload. Rejections on another owner's, forged, or
-  unrelated delivery never mark an attempt, and one owner's spent exemption
-  never affects another owner;
+  the attempt. If, while that Host session's attempt was open, the server
+  itself rejected any continuation request (non-empty cursor, not check_only)
+  from that Host session for a cursor or snapshot fault
+  (overview_cursor_chain_mismatch, overview_cursor_invalid,
+  overview_snapshot_changed, overview_session_unavailable_restart_required,
+  overview_cursor_out_of_order, or overview_chunk_tokens_changed), and no
+  subsequent chunk of that attempt was served afterward (serving a later chunk
+  clears the fault mark so a later interruption is treated as a capacity
+  signal), that Host session may exempt at most one damaged reload between
+  proven completions: the first such interruption records
+  overview_delivery_interrupted with that fault as its result instead of
+  host_context_capacity_exceeded, does not set or strengthen the verdict,
+  marks that Host session's exemption spent in session memory, and lets the
+  new compaction reload deliver normally. Until that Host session's exemption
+  is reset — only when it proves a complete full-scope delivery (either a
+  confirmed Host delivery confirmation or a passing model attestation on the
+  open compaction attempt, or a confirmed complete full-scope delivery without
+  an open attempt) that is at least as large as any active capacity verdict
+  (when no verdict is active, a confirmed complete full-scope delivery resets
+  it as well) — any later interrupted reload for that Host session sets or
+  strengthens the capacity verdict regardless of continuation faults
+  (recording result=host_context_capacity_exceeded with the fault in
+  fallback_reason when damaged), so a Host that cannot hold the index still
+  reaches capacity_stop after at most one extra reload. Failed or partial
+  attestations and unconfirmed reports may close an open attempt without
+  resetting the exemption, and a confirmed smaller scope never resets the
+  exemption whether an attempt is open or not. Requests from another Host
+  session, check_only requests, and proof-only requests without a cursor never
+  mark an attempt, and one Host session's spent exemption never affects
+  another Host session;
 - while a declared context_compaction is pending and the verdict covers a scope
   at least as large as the requested one, a fresh complete request answers
   delivery_mode=capacity_stop with

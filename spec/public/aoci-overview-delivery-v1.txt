@@ -607,9 +607,16 @@ Ledger operations separately record `overview_delivery_completed`,
 `overview_host_confirmation_accepted`, `overview_attestation_schema_rejected`,
 `overview_attestation_schema_accepted`, `overview_attestation_scoring_started`,
 and `overview_attestation_scored` (result pass, partial, or fail), plus
-`overview_delivery_interrupted` and `overview_capacity_stop` for the Host
-capacity stop. Overview events carry `delivery_chain_id`, which a fresh complete
+`overview_continuation_rejected`, `overview_delivery_interrupted`, and
+`overview_capacity_stop` for continuation diagnostics and the Host capacity
+stop. Overview events carry `delivery_chain_id`, which a fresh complete
 delivery mints and its continuations and proof calls inherit, and delivered
-responses carry `chunk_index`, `chunk_count`, and `delivery_completed`. Schema errors
+responses carry `chunk_index`, `chunk_count`, and `delivery_completed`. On
+`overview_continuation_rejected`, when the server identifies the delivery,
+`delivery_chain_id`, `chunk_index` (the number of chunks already served for
+that delivery), and `chunk_count` are included alongside `fail_code`,
+`index_sha256`, and any path-free `fallback_reason`; when the delivery cannot
+be identified, only `fail_code` and the current `index_sha256` are recorded,
+and raw cursor bytes, file paths, and bodies are never written. Schema errors
 carry no cognition-level or semantic-score claim. Semantic thresholds and
 strict proof fields are unchanged.
