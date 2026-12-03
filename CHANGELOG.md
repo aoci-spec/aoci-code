@@ -4,16 +4,17 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
-- A compaction reload whose Host session had a continuation request (non-empty
-  `cursor`, not `check_only`) rejected by the server for a cursor or snapshot
+- A compaction reload whose Host session had a continuation request without a
+  new refresh declaration (non-empty `cursor`, not `check_only`,
+  `refresh_reasons` absent) rejected by the server for a cursor or snapshot
   fault (`overview_cursor_chain_mismatch`, `overview_cursor_invalid`,
   `overview_snapshot_changed`, `overview_session_unavailable_restart_required`,
   `overview_cursor_out_of_order`, or `overview_chunk_tokens_changed`) while
   that attempt was open — with no subsequent chunk of that attempt served
   afterward — is now exempt from setting or strengthening the Host capacity
-  verdict at most once per Host session between proven completions (#236).
-  Serving a subsequent chunk of the open attempt clears its fault mark so a
-  later interruption is treated as a capacity signal. The first damaged
+  verdict at most once per Host session between proven full-scope completions
+  (#236). Serving a subsequent chunk of the open attempt clears its fault mark
+  so a later interruption is treated as a capacity signal. The first damaged
   interruption records `overview_delivery_interrupted` with the rejection
   reason instead of `host_context_capacity_exceeded`, marks that Host
   session's in-memory exemption spent, and lets the new reload deliver
@@ -23,23 +24,24 @@ All notable public changes to AOCI-CODE will be documented in this file.
   any active capacity verdict, any later interrupted reload for that Host
   session sets or strengthens the capacity verdict regardless of continuation
   faults (recording `result=host_context_capacity_exceeded` with the rejection
-  reason in `fallback_reason`) so genuinely capacity-limited Hosts still reach
-  `capacity_stop` after at most one extra reload. Failed or partial
-  attestations without Host confirmation close an open attempt without
-  resetting the exemption, confirmed smaller scopes never reset it, requests
-  from another Host session never mark an attempt, and one Host session's
-  spent exemption does not affect another.
+  reason in `fallback_reason`), so a Host session exempts at most one damaged
+  reload between proven full-scope completions before reaching `capacity_stop`.
+  Failed or partial attestations without Host confirmation close an open
+  attempt without resetting the exemption, confirmed smaller scopes never reset
+  it, requests from another Host session never mark an attempt, and one Host
+  session's spent exemption does not affect another.
 - Overview Ledger diagnostics now record `overview_continuation_rejected`
   (`fail_code`, `index_sha256`, and when the delivery is identified
   `delivery_chain_id`, `chunk_index` as the number of chunks already served
   for that delivery, `chunk_count`, and a path-free `fallback_reason` change
   category for `overview_snapshot_changed`; when the delivery cannot be
-  identified, `fail_code` and the current `index_sha256` only — never cursor
-  bytes, file paths, or bodies) when a continuation request is rejected, and
-  `overview_capacity_stop` now starts its `result` with `capacity_stop`
-  followed by the triggering `failed_estimated_tokens` threshold and
-  interruption counts (previously the bare `capacity_stop` token) without
-  bumping Ledger schema v9 (#235).
+  identified, at least `fail_code` and the current `index_sha256`, with
+  live-path snapshot rejections also carrying the change category in
+  `fallback_reason` — never cursor bytes, file paths, or bodies) when a
+  continuation request is rejected, and `overview_capacity_stop` now starts its
+  `result` with `capacity_stop` followed by the triggering
+  `failed_estimated_tokens` threshold and interruption counts (previously the
+  bare `capacity_stop` token) without bumping Ledger schema v9 (#235).
 - Single-response non-empty incremental Overview deliveries
   (`delivery_mode=delta`) now report `full_text_included: false` to match
   empty delta responses, since only changed and added objects are sent (#243).

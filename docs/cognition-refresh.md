@@ -220,30 +220,35 @@ fresh complete delivery of the whole scope started while a declared
 `context_compaction` declaration before the reload was proven. That
 interruption is the capacity verdict, sized at the interrupted reload's
 estimated tokens. When, while that Host session's compaction reload attempt is
-open, the server itself rejects any continuation request (non-empty `cursor`,
-not `check_only`) from that Host session for a cursor or snapshot fault
+open, the server itself rejects a continuation request without a new refresh
+declaration (non-empty `cursor`, not `check_only`, `refresh_reasons` absent)
+from that Host session for a cursor or snapshot fault
 (`overview_cursor_chain_mismatch`, `overview_cursor_invalid`,
 `overview_snapshot_changed`, `overview_session_unavailable_restart_required`,
 `overview_cursor_out_of_order`, or `overview_chunk_tokens_changed`), and no
 subsequent chunk of that attempt is served afterward (serving a later chunk
 clears the fault mark so a later interruption is treated as a capacity signal),
 that Host session may exempt at most one damaged reload between proven
-completions: the first such interruption closes the damaged attempt with that
-fault as its Ledger `result` instead of setting or strengthening the capacity
-verdict, records that Host session's exemption as spent in session memory, and
-lets the new reload deliver normally. Until that Host session's exemption is
-reset — only by proving a complete full-scope delivery (Host confirmation or
-passing attestation on the open attempt, or a confirmed complete full-scope
-delivery when no attempt is open) at least as large as any active capacity
-verdict — any subsequent interrupted reload for that Host session sets or
-strengthens the capacity verdict even when damaged (recording
+full-scope completions: the first such interruption closes the damaged attempt
+with that fault as its Ledger `result` instead of setting or strengthening the
+capacity verdict, records that Host session's exemption as spent in session
+memory, and lets the new reload deliver normally. Until that Host session's
+exemption is reset — only by proving a complete full-scope delivery (Host
+confirmation or passing attestation on the open attempt, or a confirmed
+complete full-scope delivery when no attempt is open) at least as large as any
+active capacity verdict — any subsequent interrupted reload for that Host
+session sets or strengthens the capacity verdict even when damaged (recording
 `result=host_context_capacity_exceeded` and the fault in `fallback_reason`),
-guaranteeing termination at `capacity_stop` after at most one extra reload. A
+enforcing the bound of at most one exempt damaged reload per Host session
+between proven full-scope completions before reaching `capacity_stop`. A
 failed or partial attestation without Host confirmation closes the attempt
 without resetting the exemption, and a confirmed smaller scope never resets the
 exemption whether an attempt is open or not. Exemption state is tracked per
 Host session in memory only, never persisted, and never affects another Host
-session.
+session. Known limitation: when a request carries both a new refresh
+declaration and a rejected cursor and is evaluated under the declaration path,
+no `overview_delivery_interrupted` Ledger row is written — only
+`overview_continuation_rejected` (matching the previous release).
 
 From then on, until the Host confirms a complete delivery of a scope that
 large, a fresh request for a scope at least that large, made while a

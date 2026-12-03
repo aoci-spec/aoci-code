@@ -481,8 +481,9 @@ def group_a():
     # declaration into capacity_stop; a subsequent fault-free interruption
     # still trips capacity_stop.
     s = Session(REAL)
-    first_a8 = chain(s, {"refresh_reasons": COMPACTION, "refresh_event_id": "a8-compact-1"})
-    cur_a8 = first_a8.get("next_cursor") or ""
+    first_a8_text, first_a8_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a8-compact-1"}))
+    first_a8, _ = meta_and_body(first_a8_text)
+    cur_a8 = (first_a8 or {}).get("next_cursor") or ""
     bad_cur_a8 = cur_a8[:-1] + ("0" if cur_a8[-1:] != "0" else "1") if cur_a8 else ""
     bad_text, bad_err = text_of(s.call("aoci_overview", {"cursor": bad_cur_a8}))
     second_a8_text, second_a8_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a8-compact-2"}))
@@ -491,7 +492,7 @@ def group_a():
     third_a8 = parse_kv(third_a8_text)
     s.close()
     a8_checks = {
-        "first_chunked": first_a8.get("continuation_required") is True and bool(cur_a8),
+        "first_chunked": not first_a8_err and first_a8 is not None and first_a8.get("continuation_required") is True and bool(cur_a8),
         "bad_cursor_rejected": is_rejection(bad_text, bad_err) and "overview_cursor_chain_mismatch" in bad_text,
         "ev2_delivers_normally": not second_a8_err and second_a8 is not None and second_a8.get("chunk_index") == 1
                                  and second_a8.get("delivery_mode") == "chunked_full",
@@ -507,8 +508,9 @@ def group_a():
     # exemption between proven completions. Repeating the bad-cursor-then-compact
     # sequence on ev1 and ev2 must still stop at capacity_stop on ev3.
     s = Session(REAL)
-    first_a9 = chain(s, {"refresh_reasons": COMPACTION, "refresh_event_id": "a9-compact-1"})
-    cur1_a9 = first_a9.get("next_cursor") or ""
+    first_a9_text, first_a9_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a9-compact-1"}))
+    first_a9, _ = meta_and_body(first_a9_text)
+    cur1_a9 = (first_a9 or {}).get("next_cursor") or ""
     bad1_a9 = cur1_a9[:-1] + ("0" if cur1_a9[-1:] != "0" else "1") if cur1_a9 else ""
     bad1_text, bad1_err = text_of(s.call("aoci_overview", {"cursor": bad1_a9}))
     second_a9_text, second_a9_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a9-compact-2"}))
@@ -520,7 +522,7 @@ def group_a():
     third_a9 = parse_kv(third_a9_text)
     s.close()
     a9_checks = {
-        "first_chunked": first_a9.get("continuation_required") is True and bool(cur1_a9),
+        "first_chunked": not first_a9_err and first_a9 is not None and first_a9.get("continuation_required") is True and bool(cur1_a9),
         "ev1_bad_cursor_rejected": is_rejection(bad1_text, bad1_err) and "overview_cursor_chain_mismatch" in bad1_text,
         "ev2_exempt_delivers": not second_a9_err and second_a9 is not None and second_a9.get("chunk_index") == 1
                                and second_a9.get("delivery_mode") == "chunked_full" and bool(cur2_a9),
@@ -538,73 +540,121 @@ def group_a():
     # exemption; it must reach capacity_stop in finite steps.
     s = Session(REAL)
     a10_stopped = False
+    a10_failed_reasons = []
+    a10_proofs_scored = 0
     a10_trace = []
     for rnd in range(1, 5):
         e_text, e_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": f"a10-d-{rnd}"}))
+        if e_err:
+            a10_failed_reasons.append(f"d{rnd}_err={e_text[:80]}")
+            break
         e_kv = parse_kv(e_text)
-        if not e_err and e_kv.get("delivery_mode") == "capacity_stop":
+        if e_kv.get("delivery_mode") == "capacity_stop":
             a10_stopped = True
             a10_trace.append(f"d{rnd}:STOP")
             break
         e_meta, _ = meta_and_body(e_text)
         cur = (e_meta or {}).get("next_cursor") or ""
-        bad = cur[:-1] + ("0" if cur[-1:] != "0" else "1") if cur else ""
-        s.call("aoci_overview", {"cursor": bad})
+        if not cur:
+            a10_failed_reasons.append(f"d{rnd}_no_cursor")
+            break
+        bad = cur[:-1] + ("0" if cur[-1:] != "0" else "1")
+        bad_t, bad_err = text_of(s.call("aoci_overview", {"cursor": bad}))
+        if not (is_rejection(bad_t, bad_err) and "overview_cursor_chain_mismatch" in bad_t):
+            a10_failed_reasons.append(f"d{rnd}_bad_cursor={bad_t[:80]}")
+            break
         a10_trace.append(f"d{rnd}:dmg")
 
         f_text, f_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": f"a10-f-{rnd}"}))
+        if f_err:
+            a10_failed_reasons.append(f"f{rnd}_err={f_text[:80]}")
+            break
         f_kv = parse_kv(f_text)
-        if not f_err and f_kv.get("delivery_mode") == "capacity_stop":
+        if f_kv.get("delivery_mode") == "capacity_stop":
             a10_stopped = True
             a10_trace.append(f"f{rnd}:STOP")
             break
-        f_meta, f_body = meta_and_body(f_text)
-        last_meta = f_meta or {}
+        f_meta, _ = meta_and_body(f_text)
+        if not f_meta:
+            a10_failed_reasons.append(f"f{rnd}_no_meta")
+            break
+        last_meta = f_meta
         cur = last_meta.get("next_cursor") or ""
         hops = 0
         while cur and hops < 16:
-            nt, _ = text_of(s.call("aoci_overview", {"cursor": cur}))
+            nt, nt_err = text_of(s.call("aoci_overview", {"cursor": cur}))
             nm, _ = meta_and_body(nt)
-            if not nm:
+            if nt_err or not nm:
+                a10_failed_reasons.append(f"f{rnd}_hop{hops}_err={nt[:80]}")
                 break
             last_meta = nm
             cur = nm.get("next_cursor") or ""
             hops += 1
+        if a10_failed_reasons:
+            break
+        if not last_meta.get("completed"):
+            a10_failed_reasons.append(f"f{rnd}_not_completed")
+            break
         ords = last_meta.get("challenge_ordinals") or []
         if isinstance(ords, str):
             ords = [int(x) for x in ords.replace("[", "").replace("]", "").replace(",", " ").split() if x.isdigit()]
+        if not ords:
+            a10_failed_reasons.append(f"f{rnd}_no_challenge_ordinals")
+            break
+        entry_count = int(last_meta.get("challenge_entry_count") or f_meta.get("entry_count") or 0)
+        est_tokens = int(f_meta.get("estimated_tokens") or 0)
         wrong_answers = [
             {"ordinal": int(o), "object_identity": "code:wrong.go", "tag": "CD5T", "core_f": "wrong answer"}
             for o in ords
         ]
-        s.call("aoci_overview", {
+        proof_text, proof_err = text_of(s.call("aoci_overview", {
             "host_delivery_confirmation": {
-                "version": 1,
-                "body_sha256": (f_meta or {}).get("body_sha256", ""),
-                "body_utf8_bytes": int((f_meta or {}).get("body_utf8_bytes") or 0),
+                "version": "overview-delivery-receipt/v1",
+                "body_sha256": f_meta.get("body_sha256", ""),
+                "body_bytes": int(f_meta.get("body_utf8_bytes") or 0),
                 "end_marker_observed": False,
             },
             "model_cognition_attestation": {
-                "version": 1,
-                "index_sha256": last_meta.get("index_sha256", ""),
-                "entry_sequence_sha256": last_meta.get("entry_sequence_sha256", ""),
-                "entry_count": int(last_meta.get("entry_count") or 0),
+                "version": "model-cognition-attestation/v1",
+                "index_sha256": last_meta.get("challenge_index_sha256") or last_meta.get("index_sha256", ""),
+                "entry_sequence_sha256": last_meta.get("challenge_entry_sequence_sha256", ""),
+                "entry_count": entry_count,
                 "challenge_digest": last_meta.get("challenge_digest", ""),
-                "challenge_answers": wrong_answers,
+                "reported_entry_count": entry_count,
+                "reported_estimated_tokens": est_tokens,
+                "coverage_percent": 100,
                 "system_mastery_percent": 10,
+                "confidence_percent": 10,
+                "truncation_detected": False,
+                "unseen_sections": [],
+                "uncertainty_reasons": [],
+                "challenge_answers": wrong_answers,
             },
-        })
+        }))
+        proof_kv = parse_kv(proof_text)
+        if proof_err or proof_kv.get("delivery_mode") != "attestation" or \
+                proof_kv.get("host_delivery_status") != "host_delivery_incomplete" or \
+                proof_kv.get("model_attestation") != "fail":
+            a10_failed_reasons.append(
+                f"f{rnd}_proof_rejected(err={proof_err},mode={proof_kv.get('delivery_mode')},"
+                f"host={proof_kv.get('host_delivery_status')},att={proof_kv.get('model_attestation')}): {proof_text[:100]}"
+            )
+            break
+        a10_proofs_scored += 1
         a10_trace.append(f"f{rnd}:failed_proof")
     s.close()
-    record(g, "A10.failed-proof-does-not-rearm-exemption", "PASS" if a10_stopped else "FAIL",
-           f"stopped in finite steps: {' '.join(a10_trace)}")
+    a10_ok = a10_stopped and not a10_failed_reasons and a10_proofs_scored >= 1
+    record(g, "A10.failed-proof-does-not-rearm-exemption", "PASS" if a10_ok else "FAIL",
+           f"stopped in finite steps after {a10_proofs_scored} scored failed proof(s): {' '.join(a10_trace)}"
+           if a10_ok else f"stopped={a10_stopped} proofs={a10_proofs_scored} reasons={a10_failed_reasons} trace={' '.join(a10_trace)}")
 
     # A11: 1-char damage in the v2 delivery-ID segment (rejected with
     # overview_session_unavailable_restart_required) still exempts the next
     # compaction reload, while a subsequent fault-free interruption stops.
     s = Session(REAL)
-    first_a11 = chain(s, {"refresh_reasons": COMPACTION, "refresh_event_id": "a11-compact-1"})
-    cur_a11 = first_a11.get("next_cursor") or ""
+    first_a11_text, first_a11_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a11-compact-1"}))
+    first_a11, _ = meta_and_body(first_a11_text)
+    cur_a11 = (first_a11 or {}).get("next_cursor") or ""
     parts_a11 = cur_a11.split(":")
     bad_id_a11 = ""
     if len(parts_a11) == 7 and parts_a11[1]:
@@ -617,6 +667,7 @@ def group_a():
     ev3_a11 = parse_kv(ev3_a11_text)
     s.close()
     a11_checks = {
+        "first_chunked": not first_a11_err and first_a11 is not None and first_a11.get("continuation_required") is True and bool(bad_id_a11),
         "id_flip_rejected": is_rejection(bad_id_text, bad_id_err) and "overview_session_unavailable_restart_required" in bad_id_text,
         "ev2_delivers": not ev2_a11_err and ev2_a11 is not None and ev2_a11.get("chunk_index") == 1
                         and ev2_a11.get("delivery_mode") == "chunked_full",

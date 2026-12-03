@@ -616,7 +616,9 @@ responses carry `chunk_index`, `chunk_count`, and `delivery_completed`. On
 `delivery_chain_id`, `chunk_index` (the number of chunks already served for
 that delivery), and `chunk_count` are included alongside `fail_code`,
 `index_sha256`, and any path-free `fallback_reason`; when the delivery cannot
-be identified, only `fail_code` and the current `index_sha256` are recorded,
-and raw cursor bytes, file paths, and bodies are never written. Schema errors
+be identified, at least `fail_code` and the current `index_sha256` are
+recorded (live-path snapshot rejections also carry the change category in
+`fallback_reason`), and raw cursor bytes, file paths, and bodies are never
+written. Schema errors
 carry no cognition-level or semantic-score claim. Semantic thresholds and
 strict proof fields are unchanged.
