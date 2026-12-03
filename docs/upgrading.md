@@ -274,8 +274,8 @@ removed object are deleted with it rather than retaining an empty object.
 
 Team configuration validation is stricter on both reads and writes:
 `.aoci/config.json` rejects duplicate keys and case-colliding keys at any
-nesting level, rejects payloads exceeding 4 MiB (never writing a file that cannot
-be read back), and detects the `locale` key case-insensitively to match Go
+nesting level, rejects nesting deeper than 10000 levels, rejects payloads
+exceeding 4 MiB (never writing a file that cannot be read back), and detects the `locale` key case-insensitively to match Go
 struct decoding.
 
 Future releases may also set an optional top-level `min_aoci_version` string

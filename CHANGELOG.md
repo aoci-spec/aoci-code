@@ -30,9 +30,9 @@ All notable public changes to AOCI-CODE will be documented in this file.
   when the value is malformed. Read-only entry points (`aoci_overview`,
   `status`, `verify`, `doctor`, `config get/list`, `scope show`,
   `index header show`) continue to work (skipping legacy `locale`
-  materialization when blocked) and surface the low-version notice;
-  `aoci doctor` reports an error-level finding with absolute-path upgrade
-  guidance and exits non-zero.
+  materialization when blocked); `status`, `verify`, and `aoci_overview` also
+  surface the low-version notice, and `aoci doctor` reports an error-level
+  finding with absolute-path upgrade guidance and exits non-zero.
 - When a guarded filesystem operation inside `AtomicWriteCAS` fails (resolving
   the target, taking the CAS lock, settling recovery, reading the target,
   writing the intent, staging the swap, or the exchange itself), prewrite
