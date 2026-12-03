@@ -62,6 +62,7 @@ type cognitionVolumeBatchPlan struct {
 	targets             []cognitionVolumeWriteTarget
 	unchangedGuards     []atomicBatchRecoveryGuard
 	volumePaths         []string
+	removedCodePaths    []string
 	sourceFingerprints  map[string]baseline.Fingerprint
 	recovery            *atomicBatchRecovery
 	allPost             bool
@@ -599,10 +600,21 @@ func planCognitionVolumeUpdates(
 	if len(targets) == 0 && len(databaseBindings) > 0 {
 		allPost = databaseBindingsMatch(loaded.bl, databaseBindings)
 	}
+	removedCodePaths := make([]string, 0, len(landedRemovals))
+	for _, item := range landedRemovals {
+		if item.rel != "" {
+			removedCodePaths = append(removedCodePaths, item.rel)
+		}
+	}
+	for _, item := range ordered {
+		if item.remove && item.rel != "" {
+			removedCodePaths = append(removedCodePaths, item.rel)
+		}
+	}
 	return &atomicBatchPlan{
 		outcomes: outcomes, rels: rels, normalizedItems: ordered, rc: rc,
 		indexHash: preIdentity, finalText: postIdentity, changeEnvelope: envelope,
-		volumePlan: &cognitionVolumeBatchPlan{targets: targets, unchangedGuards: unchangedGuards, volumePaths: volumePaths, sourceFingerprints: sourceFingerprints,
+		volumePlan: &cognitionVolumeBatchPlan{targets: targets, unchangedGuards: unchangedGuards, volumePaths: volumePaths, removedCodePaths: removedCodePaths, sourceFingerprints: sourceFingerprints,
 			recovery: recovery, allPost: allPost, databaseBindings: databaseBindings, databaseReceipt: databaseReceipt, codeReceipt: codeReceipt},
 		batchKey: batchKey, start: start,
 	}, nil
@@ -1719,15 +1731,15 @@ func advanceCognitionVolumeBaseline(root string, state *baseline.Baseline, plan 
 	for _, rel := range plan.volumePlan.volumePaths {
 		volumePathSet[rel] = true
 	}
-	for _, item := range plan.normalizedItems {
-		if !item.remove || item.rel == "" || volumePathSet[item.rel] {
+	for _, rel := range plan.volumePlan.removedCodePaths {
+		if rel == "" || volumePathSet[rel] {
 			continue
 		}
-		if _, updated := plan.volumePlan.sourceFingerprints[item.rel]; updated {
+		if _, updated := plan.volumePlan.sourceFingerprints[rel]; updated {
 			continue
 		}
-		if before, exists := state.Files[item.rel]; exists && baseline.EffectiveRole(before) == machinecontract.ScopeRoleIndex {
-			baseline.RemoveOne(state, item.rel)
+		if before, exists := state.Files[rel]; exists && baseline.EffectiveRole(before) == machinecontract.ScopeRoleIndex {
+			baseline.RemoveOne(state, rel)
 		}
 	}
 	for _, rel := range plan.volumePlan.volumePaths {

@@ -693,11 +693,11 @@ func hasAtomicCASStagingFilesBestEffort(absTarget string) bool {
 }
 
 // isProvenCASIntentBytes checks whether data strictly decodes to a JSON object
-// written by AtomicWriteCAS for targetBase: exact keys {"target",
-// "expected_sha256", "new_sha256"}, no duplicate keys, no trailing bytes,
-// target matching targetBase, and valid 64-hex SHA-256 digests.
+// written by AtomicWriteCAS for targetBase: no leading/trailing whitespace or
+// extra bytes, exact keys {"target", "expected_sha256", "new_sha256"}, no
+// duplicate keys, target matching targetBase, and valid 64-hex SHA-256 digests.
 func isProvenCASIntentBytes(data []byte, targetBase string) bool {
-	if len(data) == 0 || len(data) > maxAtomicCASIntentBytes {
+	if len(data) == 0 || len(data) > maxAtomicCASIntentBytes || data[0] != '{' || data[len(data)-1] != '}' {
 		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -732,6 +732,9 @@ func isProvenCASIntentBytes(data []byte, targetBase string) bool {
 	if err != nil || endTok != json.Delim('}') {
 		return false
 	}
+	if int(dec.InputOffset()) != len(data) {
+		return false
+	}
 	if _, err := dec.Token(); err != io.EOF {
 		return false
 	}
@@ -754,7 +757,7 @@ func isProvenAtomicCASStagingFile(full string, info os.FileInfo, targetBase stri
 	if info.Size() == 0 {
 		return true
 	}
-	// (b) Strict CAS intent JSON bound to this target.
+	// (b) Strict CAS intent JSON bound to this target (or small staged postimage).
 	if info.Size() <= maxAtomicCASIntentBytes {
 		data, err := os.ReadFile(full)
 		if err != nil {
@@ -763,24 +766,21 @@ func isProvenAtomicCASStagingFile(full string, info os.FileInfo, targetBase stri
 		if isProvenCASIntentBytes(data, targetBase) {
 			return true
 		}
-		if settledIntent != nil {
+		if settledIntent != nil && settledIntent.NewSHA256 != "" {
 			sum := sha256.Sum256(data)
-			digest := hex.EncodeToString(sum[:])
-			return (settledIntent.NewSHA256 != "" && digest == settledIntent.NewSHA256) ||
-				(settledIntent.ExpectedSHA256 != "" && digest == settledIntent.ExpectedSHA256)
+			return hex.EncodeToString(sum[:]) == settledIntent.NewSHA256
 		}
 		return false
 	}
-	// (c) Large staged payload matching the settled pending intent's digest.
-	if settledIntent == nil {
+	// (c) Large staged postimage payload matching the settled pending intent's new_sha256.
+	if settledIntent == nil || settledIntent.NewSHA256 == "" {
 		return false
 	}
 	digest, err := atomicFileSHA256(full)
 	if err != nil {
 		return false
 	}
-	return (settledIntent.NewSHA256 != "" && digest == settledIntent.NewSHA256) ||
-		(settledIntent.ExpectedSHA256 != "" && digest == settledIntent.ExpectedSHA256)
+	return digest == settledIntent.NewSHA256
 }
 
 // cleanupAtomicCASStagingBestEffort removes content-proven target-bound CAS

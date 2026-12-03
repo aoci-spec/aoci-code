@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -153,14 +154,19 @@ func TestAtomicWriteCASCleanupAfterCrashDuringStaging(t *testing.T) {
 }
 
 // Locks every cleanup call site inside recoverAtomicCAS (killing M05, M08, M10)
-// as well as empty-file and intent-JSON content proofs.
+// as well as empty-file, intent-JSON, and large-file (>4096B) digest proofs.
 func TestRecoverAtomicWriteCASCleansProvenStagingOnEverySettledBranch(t *testing.T) {
 	original := []byte("v1-original\n")
 	ours := []byte("v2-ours\n")
 	boundary := []byte("v3-third-party-boundary\n")
+	largeOriginal := bytes.Repeat([]byte("o"), 5000)
+	largeOurs := bytes.Repeat([]byte("n"), 5000)
+	largeUnrelated := bytes.Repeat([]byte("u"), 5000)
 
 	cases := []struct {
 		name            string
+		intentOriginal  []byte
+		intentOurs      []byte
 		targetBytes     []byte
 		swapBytes       []byte
 		stagingBytes    []byte
@@ -169,6 +175,8 @@ func TestRecoverAtomicWriteCASCleansProvenStagingOnEverySettledBranch(t *testing
 	}{
 		{
 			name:            "swap_equals_new_pre_exchange_M08",
+			intentOriginal:  original,
+			intentOurs:      ours,
 			targetBytes:     original,
 			swapBytes:       ours,
 			stagingBytes:    ours,
@@ -177,6 +185,8 @@ func TestRecoverAtomicWriteCASCleansProvenStagingOnEverySettledBranch(t *testing
 		},
 		{
 			name:            "swap_equals_expected_post_exchange_M05",
+			intentOriginal:  original,
+			intentOurs:      ours,
 			targetBytes:     ours,
 			swapBytes:       original,
 			stagingBytes:    ours,
@@ -185,6 +195,8 @@ func TestRecoverAtomicWriteCASCleansProvenStagingOnEverySettledBranch(t *testing
 		},
 		{
 			name:            "target_equals_new_rollback_M10",
+			intentOriginal:  original,
+			intentOurs:      ours,
 			targetBytes:     ours,
 			swapBytes:       boundary,
 			stagingBytes:    ours,
@@ -192,15 +204,19 @@ func TestRecoverAtomicWriteCASCleansProvenStagingOnEverySettledBranch(t *testing
 			wantStagingGone: true,
 		},
 		{
-			name:            "swap_equals_expected_matches_expected_sha",
+			name:            "swap_equals_expected_preimage_bytes_preserved",
+			intentOriginal:  original,
+			intentOurs:      ours,
 			targetBytes:     ours,
 			swapBytes:       original,
 			stagingBytes:    original,
 			wantTarget:      ours,
-			wantStagingGone: true,
+			wantStagingGone: false,
 		},
 		{
 			name:            "swap_equals_expected_empty_staging",
+			intentOriginal:  original,
+			intentOurs:      ours,
 			targetBytes:     ours,
 			swapBytes:       original,
 			stagingBytes:    nil,
@@ -209,10 +225,42 @@ func TestRecoverAtomicWriteCASCleansProvenStagingOnEverySettledBranch(t *testing
 		},
 		{
 			name:            "swap_equals_expected_unrelated_staging_preserved",
+			intentOriginal:  original,
+			intentOurs:      ours,
 			targetBytes:     ours,
 			swapBytes:       original,
 			stagingBytes:    []byte("unrelated user content\n"),
 			wantTarget:      ours,
+			wantStagingGone: false,
+		},
+		{
+			name:            "large_staging_matches_new_sha256_deleted",
+			intentOriginal:  largeOriginal,
+			intentOurs:      largeOurs,
+			targetBytes:     largeOurs,
+			swapBytes:       largeOriginal,
+			stagingBytes:    largeOurs,
+			wantTarget:      largeOurs,
+			wantStagingGone: true,
+		},
+		{
+			name:            "large_staging_unrelated_preserved",
+			intentOriginal:  largeOriginal,
+			intentOurs:      largeOurs,
+			targetBytes:     largeOurs,
+			swapBytes:       largeOriginal,
+			stagingBytes:    largeUnrelated,
+			wantTarget:      largeOurs,
+			wantStagingGone: false,
+		},
+		{
+			name:            "large_staging_matches_expected_sha256_preserved",
+			intentOriginal:  largeOriginal,
+			intentOurs:      largeOurs,
+			targetBytes:     largeOurs,
+			swapBytes:       largeOriginal,
+			stagingBytes:    largeOriginal,
+			wantTarget:      largeOurs,
 			wantStagingGone: false,
 		},
 	}
@@ -227,7 +275,7 @@ func TestRecoverAtomicWriteCASCleansProvenStagingOnEverySettledBranch(t *testing
 			if err := os.WriteFile(target+".aoci-cas.swap", tc.swapBytes, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(target+".aoci-cas.intent", stagingTestIntentJSON(t, "aoci.code.txt", original, ours), 0o644); err != nil {
+			if err := os.WriteFile(target+".aoci-cas.intent", stagingTestIntentJSON(t, "aoci.code.txt", tc.intentOriginal, tc.intentOurs), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			staging := filepath.Join(dir, atomicCASStagingPrefix(target)+"123456")
@@ -370,6 +418,14 @@ func TestAtomicStagingCleanupIsBestEffortOnReadDirAndRemoveErrors(t *testing.T) 
 		if err := SettlePendingAtomicWriteCAS(target); err != nil {
 			t.Fatalf("SettlePendingAtomicWriteCAS in 0300 dir must return nil: %v", err)
 		}
+		// Directly invoke cleanupAtomicCASStagingBestEffort while dir is 0300
+		// so os.ReadDir error handling inside the cleanup helper itself is locked (N12).
+		cleanupAtomicCASStagingBestEffort(target, nil)
+		resetAtomicCASStagingSweepForTest(target)
+		if err := RecoverAtomicWriteCAS(target); err != nil {
+			t.Fatalf("RecoverAtomicWriteCAS in 0300 dir must return nil: %v", err)
+		}
+		resetAtomicCASStagingSweepForTest(target)
 		if err := AtomicWriteCAS(target, []byte("v2\n"), stagingTestDigest(original)); err != nil {
 			t.Fatalf("AtomicWriteCAS in 0300 dir must return nil: %v", err)
 		}
@@ -419,6 +475,10 @@ func TestIsProvenCASIntentBytesStrictValidation(t *testing.T) {
 		{"extra_key", `{"target":"aoci.code.txt","expected_sha256":"` + shaA + `","new_sha256":"` + shaB + `","k":"v"}`},
 		{"duplicate_key", `{"target":"aoci.code.txt","target":"aoci.code.txt","expected_sha256":"` + shaA + `","new_sha256":"` + shaB + `"}`},
 		{"trailing_bytes", `{"target":"aoci.code.txt","expected_sha256":"` + shaA + `","new_sha256":"` + shaB + `"} trailing`},
+		{"trailing_newline", `{"target":"aoci.code.txt","expected_sha256":"` + shaA + `","new_sha256":"` + shaB + `"}` + "\n"},
+		{"trailing_space", `{"target":"aoci.code.txt","expected_sha256":"` + shaA + `","new_sha256":"` + shaB + `"} `},
+		{"leading_space", ` {"target":"aoci.code.txt","expected_sha256":"` + shaA + `","new_sha256":"` + shaB + `"}`},
+		{"leading_newline", "\n" + `{"target":"aoci.code.txt","expected_sha256":"` + shaA + `","new_sha256":"` + shaB + `"}`},
 		{"uppercase_sha", `{"target":"aoci.code.txt","expected_sha256":"` + strings.ToUpper(shaA) + `","new_sha256":"` + shaB + `"}`},
 		{"short_sha", `{"target":"aoci.code.txt","expected_sha256":"abc","new_sha256":"` + shaB + `"}`},
 	}

@@ -10,6 +10,7 @@
 package mcptools
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 )
 
@@ -81,6 +84,13 @@ func TestVolumeCodeOrphanRemoveIsExplicitGuardedAndResumable(t *testing.T) {
 	if err != nil || !facts.GovernanceAligned || len(facts.CodeDrift.Orphan) != 0 {
 		t.Fatalf("orphan remove did not close governance: facts=%#v err=%v", facts, err)
 	}
+	afterBaseline, _, err := baseline.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, residual := afterBaseline.Files["main.go"]; residual {
+		t.Fatalf("orphan remove left residual index-role Baseline record for main.go")
+	}
 }
 
 func TestVolumeOwnershipRepairRemovesOnlyRootEntryFromCodeVolume(t *testing.T) {
@@ -122,6 +132,154 @@ func TestVolumeOwnershipRepairRemovesOnlyRootEntryFromCodeVolume(t *testing.T) {
 	facts, err := volumegovernance.Assess(root, cfg, set)
 	if err != nil || !facts.GovernanceAligned || facts.CodeSourceCount != 1 || facts.CodeEntryCount != 1 {
 		t.Fatalf("ownership repair did not align governance: facts=%#v err=%v", facts, err)
+	}
+	afterBaseline, _, err := baseline.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, preserved := afterBaseline.Files["aoci.txt"]; !preserved {
+		t.Fatalf("ownership repair must preserve the formal Root Baseline record for aoci.txt")
+	}
+}
+
+// Removing a Code orphan whose Baseline record is observe-role (e.g. a file
+// reclassified from index to observe) drops its Code Entry while keeping its
+// observe-role Baseline record intact (locks N23).
+func TestVolumeRemoveOrphanPreservesObserveRoleBaselineRecord(t *testing.T) {
+	root := buildVolumeRepo(t, true, false)
+	writeVolumeTestFile(t, root, "notes.md", "observed notes\n")
+	writeVolumeTestFile(t, root, "aoci.code.txt", cognition.CodeVolumeMarker+"\n===Go sources"+filepath.ToSlash(root)+"/===\n"+
+		"main.go[CD9S]: F:run the fixture | R:- | A:main | S:Keep execution deterministic\n"+
+		"notes.md[CD5T]: F:old indexed notes | R:- | A:- | S:-\n")
+	cfg, err := config.LoadReadOnly(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, _, err := baseline.Snapshot(root, cfg.WalkOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bl := baseline.NewBaseline(snapshot)
+	obsFP := bl.Files["notes.md"]
+	obsFP.Role = machinecontract.ScopeRoleObserve
+	bl.Files["notes.md"] = obsFP
+	if err := baseline.Save(root, bl); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "notes.md")); err != nil {
+		t.Fatal(err)
+	}
+	outcome, fail := ApplyRemoveEntry(root, "code:notes.md", "agent", true, false)
+	if fail != nil || outcome == nil || !strings.Contains(outcome.RemovedLine, "notes.md[") {
+		t.Fatalf("remove observe-role orphan failed: outcome=%#v fail=%+v", outcome, fail)
+	}
+	afterBaseline, _, err := baseline.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, preserved := afterBaseline.Files["notes.md"]
+	if !preserved || baseline.EffectiveRole(got) != machinecontract.ScopeRoleObserve {
+		t.Fatalf("observe-role Baseline record must survive orphan removal: preserved=%v rec=%+v", preserved, got)
+	}
+}
+
+// A SIGKILL mid-exchange during aoci_remove_entry leaves .aoci-cas.{intent,swap}
+// beside aoci.code.txt or .aoci/baseline.json. Retrying aoci_remove_entry must
+// settle both exchanges before reading the Volume/Baseline, clean proven staging
+// leftovers, align governance, and unblock aoci_overview.
+func TestVolumeRemoveSettlesCutAtomicCASExchangeBeforeRead(t *testing.T) {
+	root := buildVolumeRepo(t, true, false)
+	writeVolumeTestFile(t, root, "aoci.code.txt", cognition.CodeVolumeMarker+"\n===Go sources"+filepath.ToSlash(root)+"/===\n"+
+		"main.go[CD9S]: F:run the fixture | R:- | A:main | S:Keep execution deterministic\n")
+	cfg, err := config.LoadReadOnly(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, _, err := baseline.Snapshot(root, cfg.WalkOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := baseline.Save(root, baseline.NewBaseline(snapshot)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "main.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, fail := planVolumeRemoveEntry(root, "code:main.go", true)
+	if fail != nil {
+		t.Fatalf("planVolumeRemoveEntry: %+v", fail)
+	}
+	receiptFromPlan(t, root, plan)
+
+	// Simulate SIGKILL right after the Volume CAS exchange completed (target holds
+	// postimage, swap holds preimage, intent still present) plus a pre-exchange
+	// CAS pair on .aoci/baseline.json (target holds preimage, swap holds postimage).
+	codePath := filepath.Join(root, "aoci.code.txt")
+	codePre, err := os.ReadFile(codePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codePost := []byte(plan.newText)
+	if err := os.WriteFile(codePath, codePost, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codePath+".aoci-cas.swap", codePre, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	codeIntent, _ := json.Marshal(struct {
+		Target         string `json:"target"`
+		ExpectedSHA256 string `json:"expected_sha256"`
+		NewSHA256      string `json:"new_sha256"`
+	}{Target: "aoci.code.txt", ExpectedSHA256: plan.indexHash, NewSHA256: indexTextHash(plan.newText)})
+	if err := os.WriteFile(codePath+".aoci-cas.intent", codeIntent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
+	if err := os.WriteFile(baselinePath+".aoci-cas.swap", []byte(plan.baselinePostimage), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	blIntent, _ := json.Marshal(struct {
+		Target         string `json:"target"`
+		ExpectedSHA256 string `json:"expected_sha256"`
+		NewSHA256      string `json:"new_sha256"`
+	}{Target: "baseline.json", ExpectedSHA256: plan.baselinePreSHA256, NewSHA256: plan.baselinePostSHA256})
+	if err := os.WriteFile(baselinePath+".aoci-cas.intent", blIntent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Retry the exact same removal: must settle both exchanges and finish cleanly.
+	outcome, fail := ApplyRemoveEntry(root, "code:main.go", "agent", true, false)
+	if fail != nil || outcome == nil {
+		t.Fatalf("retry aoci_remove_entry over cut CAS exchanges failed: outcome=%#v fail=%+v", outcome, fail)
+	}
+	for _, leftover := range []string{
+		codePath + ".aoci-cas.intent", codePath + ".aoci-cas.swap",
+		baselinePath + ".aoci-cas.intent", baselinePath + ".aoci-cas.swap",
+	} {
+		if _, statErr := os.Lstat(leftover); !os.IsNotExist(statErr) {
+			t.Fatalf("CAS artifact %s survived resumed aoci_remove_entry", leftover)
+		}
+	}
+	// Governance must report aligned and Overview must deliver cleanly (not recovery_pending).
+	facts := assessVolumeRepo(t, root)
+	if !facts.GovernanceAligned || facts.RecoveryPending {
+		t.Fatalf("expected aligned governance after cut remove recovery, got %+v", facts.Findings)
+	}
+	overview := callVolumeTool(t, connectMCPClient(t, root), "aoci_overview", nil)
+	if strings.Contains(overview, `"fallback_reason":"recovery_pending"`) || strings.Contains(overview, "pending_atomic_write") {
+		t.Fatalf("aoci_overview still blocked after resumed aoci_remove_entry:\n%s", overview)
+	}
+	// Verify no atomic artifact remains in repo root.
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if afs.IsAOCIAtomicArtifactPath(entry.Name()) {
+			t.Fatalf("atomic artifact %q left in repo root", entry.Name())
+		}
 	}
 }
 

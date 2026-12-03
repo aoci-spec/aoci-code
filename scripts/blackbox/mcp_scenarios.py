@@ -944,11 +944,18 @@ def group_c():
     # by Safe Inventory (never reported as missing/unbaselined or candidates),
     # and recovery during the next aoci_update_entry must delete a content-proven
     # target-bound staging file while leaving unrelated content and untagged
-    # files untouched.
+    # files untouched. Uses its own aligned fixture so a dead-PID .aoci/lock
+    # left by C2's final SIGKILL (after alignment, before lock.Release) cannot
+    # block C3's write for the 60s stale-lock window.
+    fx3 = make_fixture("fx-crash-c3", 12)
+    s3_init = Session(fx3)
+    m3_init, _, _ = maintain(s3_init)
+    submit_batch(s3_init, m3_init)
+    s3_init.close()
     code_tag = hashlib.sha256(b"aoci.code.txt").hexdigest()[:12]
-    bound_tmp = os.path.join(fx, f".aoci-tmp-{code_tag}-987654321")
-    unrelated_bound_tmp = os.path.join(fx, f".aoci-tmp-{code_tag}-222333")
-    untagged_tmp = os.path.join(fx, ".aoci-tmp-123456789")
+    bound_tmp = os.path.join(fx3, f".aoci-tmp-{code_tag}-987654321")
+    unrelated_bound_tmp = os.path.join(fx3, f".aoci-tmp-{code_tag}-222333")
+    untagged_tmp = os.path.join(fx3, ".aoci-tmp-123456789")
     dummy_sha = "0" * 64
     with open(bound_tmp, "w", encoding="utf-8") as f:
         json.dump({"target": "aoci.code.txt", "expected_sha256": dummy_sha, "new_sha256": dummy_sha}, f)
@@ -958,14 +965,14 @@ def group_c():
         f.write("untagged leftover\n")
     s3 = None
     try:
-        al_before, v_before = fixture_aligned(fx)
-        s3 = Session(fx)
+        al_before, v_before = fixture_aligned(fx3)
+        s3 = Session(fx3)
         m3, t3, _ = maintain(s3)
         cands_before = [c.get("path", "") for c in (m3.get("candidates") or [])]
-        _, ex_b_out, _, _ = cli(fx, "--json", "scope", "explain", os.path.basename(bound_tmp))
-        _, ex_u_out, _, _ = cli(fx, "--json", "scope", "explain", os.path.basename(untagged_tmp))
-        _, ex_i_out, _, _ = cli(fx, "--json", "scope", "explain", "aoci.code.txt.aoci-cas.intent")
-        _, ex_c_out, _, _ = cli(fx, "--json", "scope", "explain", "aoci.code.txt.aoci-cas-conflict.abcdef123456.1")
+        _, ex_b_out, _, _ = cli(fx3, "--json", "scope", "explain", os.path.basename(bound_tmp))
+        _, ex_u_out, _, _ = cli(fx3, "--json", "scope", "explain", os.path.basename(untagged_tmp))
+        _, ex_i_out, _, _ = cli(fx3, "--json", "scope", "explain", "aoci.code.txt.aoci-cas.intent")
+        _, ex_c_out, _, _ = cli(fx3, "--json", "scope", "explain", "aoci.code.txt.aoci-cas-conflict.abcdef123456.1")
         ex_b = ex_b_out if isinstance(ex_b_out, dict) else {}
         ex_u = ex_u_out if isinstance(ex_u_out, dict) else {}
         ex_i = ex_i_out if isinstance(ex_i_out, dict) else {}
@@ -981,14 +988,14 @@ def group_c():
         )
         # Add a new source file and author it via aoci_update_entry so aoci.code.txt
         # is written through AtomicWriteCAS and settles its target-bound staging file.
-        new_src = os.path.join(fx, "pkg", "f_c3_new.go")
+        new_src = os.path.join(fx3, "pkg", "f_c3_new.go")
         with open(new_src, "w", encoding="utf-8") as f:
             f.write("package pkg\nfunc Fc3New() int { return 9999 }\n")
         m4, _, _ = maintain(s3)
         r4, t4, _ = submit_batch(s3, m4)
         s3.close()
         s3 = None
-        al_after, _ = fixture_aligned(fx)
+        al_after, _ = fixture_aligned(fx3)
         bound_cleaned = not os.path.exists(bound_tmp)
         unrelated_preserved = os.path.exists(unrelated_bound_tmp)
         untagged_preserved = os.path.exists(untagged_tmp)

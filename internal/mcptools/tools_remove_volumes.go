@@ -484,6 +484,13 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 	if err := saveRemoveRecovery(root, recovery); err != nil {
 		return &Fail{Code: errInternal, Msg: writeMessage("remove.recovery_save_failed", localeSafeWriteDetail(err.Error()))}
 	}
+	if err := afs.SettlePendingAtomicWriteCAS(plan.rc.paths.IndexPath); err != nil {
+		return &Fail{Code: errWriteConflict, Msg: "remove_volume_exchange_unsettled"}
+	}
+	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
+	if err := afs.SettlePendingAtomicWriteCAS(baselinePath); err != nil {
+		return &Fail{Code: errWriteConflict, Msg: "remove_baseline_exchange_unsettled"}
+	}
 	volumeRaw, readErr := os.ReadFile(plan.rc.paths.IndexPath)
 	if readErr != nil {
 		return &Fail{Code: errInternal, Msg: "remove_volume_read_failed"}
@@ -503,7 +510,6 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 	} else if volumeSHA != recovery.PostIndexSHA256 {
 		return &Fail{Code: errWriteConflict, Msg: "remove_volume_third_party_conflict"}
 	}
-	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
 	baselineRaw, baselineErr := os.ReadFile(baselinePath)
 	if baselineErr != nil {
 		return &Fail{Code: errInternal, Msg: "remove_baseline_read_failed"}

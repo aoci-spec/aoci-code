@@ -35,7 +35,7 @@ func pendingCognitionDeliveryFail(root string, set *cognition.Set) *Fail {
 		}
 	}
 
-	for _, rel := range cognitionFormalAssetPaths(set) {
+	for _, rel := range append(cognitionFormalAssetPaths(set), ".aoci/baseline.json") {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
 			if _, statErr := os.Lstat(path + suffix); statErr == nil {

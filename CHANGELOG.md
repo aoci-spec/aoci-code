@@ -116,10 +116,10 @@ All notable public changes to AOCI-CODE will be documented in this file.
   unbaselined source files. `AtomicWriteCAS` now binds its staging filenames to
   the target (`.aoci-tmp-<12hex>-<digits>`) and recovery removes content-proven
   staging leftovers (empty file, strict target-matching CAS intent JSON, or
-  digest matching a pending intent's `new_sha256` or `expected_sha256`) on a
-  best-effort basis with a once-per-process startup sweep so steady-state writes
-  perform no directory listing. Safe Inventory now hard-excludes AOCI's exact
-  lowercase reserved atomic staging and CAS exchange filenames at any depth
+  digest matching a pending intent's `new_sha256`) on a best-effort basis with a
+  once-per-process startup sweep so steady-state writes perform no directory
+  listing. Safe Inventory now hard-excludes AOCI's exact lowercase reserved
+  atomic staging and CAS exchange filenames at any depth
   (`.aoci-tmp-<digits>[.bak]`, `.aoci-tmp-<12hex>-<digits>[.bak]`,
   `.aoci-create-<digits>`, `<name>.aoci-cas.intent`, `<name>.aoci-cas.swap`,
   `<name>.aoci-cas.swap.capture`, and `<name>.aoci-cas.swap.exchange-backup`,
@@ -128,7 +128,10 @@ All notable public changes to AOCI-CODE will be documented in this file.
   authored an Entry for one of these reserved names (such as an older binary's
   crash leftover or a tracked file of that exact shape) will surface it once as
   an Orphan for normal batch removal (`remove_orphans_in_update_batch`), which
-  also clears its index-role Baseline record.
+  also clears its index-role Baseline record. Deleting a managed file, removing
+  its Entry, and later recreating the same path with identical bytes now
+  surfaces as both `missing` and `unbaselined` until the next Maintain batch
+  re-authors it.
 
 ## v0.2.0-rc9
 

@@ -341,6 +341,16 @@ func applyVolumeBlockedRemediation(guide *volumeAgentGuide, facts *volumegoverna
 		affected := ".aoci/transactions"
 		if len(files) > 0 {
 			affected = ".aoci/transactions/" + files[0]
+		} else {
+			for _, finding := range facts.Findings {
+				if finding.Code == "recovery_pending" && finding.Cause == "pending_atomic_write" && finding.Target != "" {
+					files = append(files, finding.Target)
+					actions = append(actions, recoveryPendingAction("unknown", finding.Target))
+				}
+			}
+			if len(files) > 0 {
+				affected = files[0]
+			}
 		}
 		guide.Stop = &volumeGuideStopFacts{
 			AffectedAsset: affected, Field: "transactions", RuleCode: "recovery_pending",

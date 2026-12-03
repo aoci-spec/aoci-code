@@ -85,7 +85,8 @@ never denote source (`node_modules`, `__pycache__`, `.next`, `.nuxt`,
 `.output`, `.cache`), log/PID/socket files by suffix, database data
 files/directories, PM2 and `pids` state, AOCI Draft/transaction/Evidence/Ledger
 runtime content, AOCI's own reserved atomic staging and CAS exchange filenames
-(exact lowercase regular files at any directory depth: `.aoci-tmp-<digits>`,
+(exact lowercase filenames at any directory depth — matched by file name only,
+never pruning directories of those names: `.aoci-tmp-<digits>`,
 `.aoci-tmp-<digits>.bak`, `.aoci-tmp-<12 lowercase hex>-<digits>`,
 `.aoci-tmp-<12 lowercase hex>-<digits>.bak`, `.aoci-create-<digits>`,
 `<name>.aoci-cas.intent`, `<name>.aoci-cas.swap`,

@@ -331,9 +331,14 @@ refused until it closes, and when receipts of several kinds are pending only
 the commands every kind allows run; the remove and update paths also refuse to
 write over any receipt that is not their own. Releases up to v0.1.0-rc14 recognised only
 five receipt kinds outside Overview, so a stale remove receipt blocked delivery
-while Verify reported aligned (#74). Untagged `.aoci-tmp-*` staging files left
-in the repository root by a hard kill on an older binary are excluded by Safe
-Inventory and may be deleted manually once no transaction receipt is pending.
+while Verify reported aligned (#74). A hard kill (`SIGKILL` or power loss) can
+still leave three classes of staging files that recovery cannot safely auto-delete:
+untagged `.aoci-tmp-<digits>` files (from older binaries or plain non-CAS writes
+such as `init`), `.aoci-create-<digits>` files, and non-empty partial
+`.aoci-tmp-<12hex>-<digits>` files whose bytes do not match a pending intent's
+`new_sha256`. Safe Inventory hard-excludes all of them as runtime artifacts so
+they do not affect governance, and they may be deleted manually once no
+transaction receipt is pending.
 
 ## Files appear under the Host's own data directory
 

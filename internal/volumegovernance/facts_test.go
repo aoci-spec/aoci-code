@@ -453,3 +453,55 @@ func TestBoundListsForTransportDropsCurrentDatabaseItems(t *testing.T) {
 			len(folded.DatabaseCognition.Items), folded.ListTruncation)
 	}
 }
+
+// A cut AtomicWriteCAS exchange (.aoci-cas.intent or .aoci-cas.swap beside any
+// formal asset or .aoci/baseline.json) without a pending transaction receipt
+// must prevent governance from reporting aligned and must leave the tree untouched
+// (read-only contract).
+func TestAssessReportsRecoveryPendingOnUnsettledAtomicCASExchangeWithoutReceipt(t *testing.T) {
+	cases := []string{
+		"aoci.code.txt.aoci-cas.intent",
+		"aoci.code.txt.aoci-cas.swap",
+		"aoci.txt.aoci-cas.intent",
+		"aoci.meta.txt.aoci-cas.swap",
+		".aoci/baseline.json.aoci-cas.intent",
+		".aoci/baseline.json.aoci-cas.swap",
+	}
+	for _, rel := range cases {
+		t.Run(rel, func(t *testing.T) {
+			root, cfg := alignedFixture(t, true, false)
+			artifact := filepath.Join(root, filepath.FromSlash(rel))
+			if err := os.WriteFile(artifact, []byte(`{"target":"x"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			set, err := cognition.Load(root, cfg.IndexPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts, err := Assess(root, cfg, set)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !facts.RecoveryPending || facts.GovernanceAligned || facts.Result != ResultBlocked {
+				t.Fatalf("%s must report recovery_pending and not aligned: %#v", rel, facts)
+			}
+			code, action := facts.BlockingRemediation()
+			if code != "recovery_pending" || action != machinecontract.MaintainActionClosePendingRecovery {
+				t.Fatalf("%s blocking remediation = (%q, %q), want (recovery_pending, %q)",
+					rel, code, action, machinecontract.MaintainActionClosePendingRecovery)
+			}
+			found := false
+			for _, f := range facts.Findings {
+				if f.Code == "recovery_pending" && f.Target == rel && f.Cause == "pending_atomic_write" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("%s missing recovery_pending/pending_atomic_write finding: %+v", rel, facts.Findings)
+			}
+			if _, statErr := os.Lstat(artifact); statErr != nil {
+				t.Fatalf("read-only Assess must not modify or delete %s: %v", rel, statErr)
+			}
+		})
+	}
+}

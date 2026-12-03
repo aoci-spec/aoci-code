@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -741,12 +742,57 @@ func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **mana
 			facts.Findings = append(facts.Findings, Finding{Code: "recovery_pending", Target: receipt.Filename, Cause: receipt.Operation})
 		}
 	}
+	assessPendingAtomicExchanges(root, set, facts)
 
 	for _, finding := range facts.RelationFindings {
 		facts.Findings = append(facts.Findings, Finding{Code: finding.Code, Domain: finding.AssetID})
 	}
 	finalize(facts)
 	return facts, nil
+}
+
+// assessPendingAtomicExchanges mirrors transaction_guard.go on the read-only
+// governance surfaces (verify, status, Maintain, Guide): a cut AtomicWriteCAS
+// exchange (.aoci-cas.intent or .aoci-cas.swap beside any formal asset or
+// .aoci/baseline.json) must surface as recovery_pending even when no receipt
+// remains under .aoci/transactions, without writing anything on read-only paths.
+func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts) {
+	paths := []string{}
+	seen := map[string]bool{}
+	add := func(rel string) {
+		if rel == "" || seen[rel] {
+			return
+		}
+		seen[rel] = true
+		paths = append(paths, rel)
+	}
+	if set != nil {
+		add(set.Root.Descriptor.Path)
+		add(set.Meta.Descriptor.Path)
+		if set.LayoutMode == cognition.LayoutVolumesV1 {
+			for _, id := range set.DeclaredOrder {
+				if asset := set.Volumes[id]; asset != nil {
+					add(asset.Descriptor.Path)
+				}
+			}
+		}
+	}
+	add(".aoci/baseline.json")
+	for _, rel := range paths {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
+			if _, statErr := os.Lstat(full + suffix); statErr == nil {
+				facts.RecoveryPending = true
+				facts.Findings = append(facts.Findings, Finding{
+					Code:   "recovery_pending",
+					Target: rel + suffix,
+					Cause:  "pending_atomic_write",
+				})
+			} else if !os.IsNotExist(statErr) {
+				facts.Findings = append(facts.Findings, Finding{Code: "pending_transaction_state_invalid"})
+			}
+		}
+	}
 }
 
 // assessRootLocale reports a Root whose #Locale line disagrees with the
