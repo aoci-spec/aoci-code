@@ -11,6 +11,8 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/codebatch"
+	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/config"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
@@ -388,4 +390,414 @@ func TestNonSiblingSingleBatchDoesNotEnterLockedRevalidation(t *testing.T) {
 		<-done
 		t.Fatal("non-sibling single batch blocked on .aoci/lock (must not enter locked sibling re-validation)")
 	}
+}
+
+// TestParallelSiblingLockedRevalidationRejectsRollbackToPreimage pins M1
+// (mutants Q01 & Q02): sibling B hits unlocked ErrVolumePreimageStale, waits on
+// .aoci/lock, and while waiting the Code Volume is rolled back to the plan's
+// initial preimage (which ReplayProvesReached accepts, but ReplayProves rejects
+// because sibling A already applied). Under the lock, B MUST fail closed with
+// code_candidate_volume_preimage_stale and restore_formal_assets_from_one_commit
+// without overwriting aoci.code.txt or dropping sibling A's Entries.
+func TestParallelSiblingLockedRevalidationRejectsRollbackToPreimage(t *testing.T) {
+	root, sibA, sibB := cutTwoParallelSiblings(t, 150)
+	volPath := filepath.Join(root, "aoci.code.txt")
+	initialPreimage, err := os.ReadFile(volPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionA := connectMCPClient(t, root)
+	if res := applyVolumeBatch(t, sessionA, codeBatchArguments(wireCodePlan(sibA))); res.Status != autoStatusApplied {
+		t.Fatalf("sibling A failed: %#v", res)
+	}
+
+	// Acquire .aoci/lock and temporarily write foreign bytes so sibling B's
+	// unlocked pre-check fails with ErrVolumePreimageStale and enters
+	// applyParallelSiblingUnderLock, blocking on .aoci/lock.
+	lock, err := afs.AcquireIndexLock(root)
+	if err != nil {
+		t.Fatalf("acquire index lock: %v", err)
+	}
+	released := false
+	releaseLock := func() {
+		if !released {
+			released = true
+			_ = lock.Release()
+		}
+	}
+	t.Cleanup(releaseLock)
+
+	if err := os.WriteFile(volPath, append(append([]byte{}, initialPreimage...), []byte("\n# transient foreign bytes\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionB := connectMCPClient(t, root)
+	bDone := make(chan string, 1)
+	go func() {
+		bDone <- callVolumeTool(t, sessionB, "aoci_update_entry", codeBatchArguments(wireCodePlan(sibB)))
+	}()
+
+	// Confirm B reached the lock wait inside applyParallelSiblingUnderLock.
+	select {
+	case early := <-bDone:
+		releaseLock()
+		t.Fatalf("sibling B returned before lock release (expected locked re-validation): %s", early)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// While B waits on .aoci/lock, roll aoci.code.txt back to the plan's
+	// initial preimage (an earlier reached state, NOT the latest state!).
+	if err := os.WriteFile(volPath, initialPreimage, 0o644); err != nil {
+		releaseLock()
+		t.Fatal(err)
+	}
+	releaseLock()
+
+	rawB := <-bDone
+	var resB struct {
+		Status     string `json:"status"`
+		Applied    int    `json:"applied"`
+		NextAction string `json:"next_action"`
+	}
+	if err := json.Unmarshal([]byte(rawB), &resB); err != nil {
+		t.Fatalf("decode sibling B response: %v\n%s", err, rawB)
+	}
+	if resB.Status != autoStatusStopped || resB.Applied != 0 || !strings.Contains(rawB, "code_candidate_volume_preimage_stale") {
+		t.Fatalf("rollback to initial preimage under lock must stop with code_candidate_volume_preimage_stale and zero writes, got:\n%s", rawB)
+	}
+	if resB.NextAction != machinecontract.MaintainActionRestoreFormalAssets {
+		t.Fatalf("rollback under lock with Baseline still at postA must surface %q, got %q\n%s",
+			machinecontract.MaintainActionRestoreFormalAssets, resB.NextAction, rawB)
+	}
+	after, err := os.ReadFile(volPath)
+	if err != nil || !bytes.Equal(after, initialPreimage) {
+		t.Fatalf("refused sibling B must not overwrite rolled-back aoci.code.txt")
+	}
+}
+
+// TestDryRunStaleParallelSiblingNeverLocksOrWrites pins M2 (mutant Q08):
+// a dry-run preview over a stale parallel sibling must fail with zero writes
+// and must never enter applyParallelSiblingUnderLock or acquire .aoci/lock.
+func TestDryRunStaleParallelSiblingNeverLocksOrWrites(t *testing.T) {
+	root, _, sibB := cutTwoParallelSiblings(t, 150)
+	volPath := filepath.Join(root, "aoci.code.txt")
+	orig, err := os.ReadFile(volPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := append(append([]byte{}, orig...), []byte("\n# stale dry run\n")...)
+	if err := os.WriteFile(volPath, tampered, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lock, err := afs.AcquireIndexLock(root)
+	if err != nil {
+		t.Fatalf("acquire index lock: %v", err)
+	}
+	released := false
+	releaseLock := func() {
+		if !released {
+			released = true
+			_ = lock.Release()
+		}
+	}
+	t.Cleanup(releaseLock)
+
+	wire := wireCodePlan(sibB)
+	items := make([]AtomicUpdateItem, 0, len(wire.Candidates))
+	for _, cand := range wire.Candidates {
+		items = append(items, AtomicUpdateItem{
+			Path:         cand.Path,
+			NewEntry:     filepath.Base(cand.Path) + "[CD5T]: F:Test | R:- | A:- | S:-",
+			SourceSHA256: cand.SourceSHA256,
+			CandidateID:  cand.CandidateID,
+			BatchID:      wire.BatchID,
+		})
+	}
+
+	type callResult struct {
+		outcome *AtomicBatchOutcome
+		fail    *Fail
+	}
+	done := make(chan callResult, 1)
+	go func() {
+		o, f := applyUpdateEntriesAtomicWithBatches(root, items, ledger.SourceAgent, true, "", false, explicitVolumeBatchIDs{Code: wire.BatchID})
+		done <- callResult{outcome: o, fail: f}
+	}()
+
+	select {
+	case res := <-done:
+		if res.outcome != nil || res.fail == nil {
+			t.Fatalf("dry-run stale sibling must fail with zero writes, got outcome=%#v fail=%#v", res.outcome, res.fail)
+		}
+		if res.fail.LockedAssessed {
+			t.Fatalf("dry-run stale sibling must NOT enter locked re-validation: %#v", res.fail)
+		}
+		after, readErr := os.ReadFile(volPath)
+		if readErr != nil || !bytes.Equal(after, tampered) {
+			t.Fatalf("dry-run stale sibling must not modify aoci.code.txt")
+		}
+	case <-time.After(1500 * time.Millisecond):
+		releaseLock()
+		<-done
+		t.Fatal("dry-run stale parallel sibling blocked on .aoci/lock (must never lock or commit)")
+	}
+}
+
+// TestMixedParallelSiblingAndDatabaseBatchPreservesBaseBehavior pins S1 (Q07):
+// a mixed request carrying both a parallel Code sibling batch_id and a Database
+// batch_id keeps the 5436357 validator path (returning database_candidate_receipt_missing
+// after a sibling applied, not code_candidate_plan_stale) and never enters
+// locked parallel-sibling re-validation when Code is stale.
+func TestMixedParallelSiblingAndDatabaseBatchPreservesBaseBehavior(t *testing.T) {
+	t.Run("after_sibling_applied_returns_database_receipt_missing", func(t *testing.T) {
+		root, sibA, sibB := cutTwoParallelSiblings(t, 150)
+		session := connectMCPClient(t, root)
+		if res := applyVolumeBatch(t, session, codeBatchArguments(wireCodePlan(sibA))); res.Status != autoStatusApplied {
+			t.Fatalf("sibling A failed: %#v", res)
+		}
+		wire := wireCodePlan(sibB)
+		items := make([]AtomicUpdateItem, 0, len(wire.Candidates))
+		for _, cand := range wire.Candidates {
+			items = append(items, AtomicUpdateItem{
+				Path:         cand.Path,
+				NewEntry:     filepath.Base(cand.Path) + "[CD5T]: F:Test | R:- | A:- | S:-",
+				SourceSHA256: cand.SourceSHA256,
+				CandidateID:  cand.CandidateID,
+				BatchID:      wire.BatchID,
+			})
+		}
+		_, fail := planUpdateEntriesAtomicWithBatches(root, items, false, explicitVolumeBatchIDs{
+			Code:     wire.BatchID,
+			Database: strings.Repeat("d", 64),
+		})
+		if fail == nil || !strings.Contains(fail.Msg, "database_candidate_receipt_missing") {
+			t.Fatalf("mixed parallel sibling + missing database batch must answer database_candidate_receipt_missing (5436357 parity), got %#v", fail)
+		}
+		if fail.ParallelSiblingStale {
+			t.Fatalf("mixed request must never set ParallelSiblingStale: %#v", fail)
+		}
+	})
+
+	t.Run("stale_mixed_request_never_enters_locked_revalidation", func(t *testing.T) {
+		root, _, sibB := cutTwoParallelSiblings(t, 150)
+		volPath := filepath.Join(root, "aoci.code.txt")
+		orig, err := os.ReadFile(volPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(volPath, append(orig, []byte("\n# stale mixed\n")...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wire := wireCodePlan(sibB)
+		items := make([]AtomicUpdateItem, 0, len(wire.Candidates))
+		for _, cand := range wire.Candidates {
+			items = append(items, AtomicUpdateItem{
+				Path:         cand.Path,
+				NewEntry:     filepath.Base(cand.Path) + "[CD5T]: F:Test | R:- | A:- | S:-",
+				SourceSHA256: cand.SourceSHA256,
+				CandidateID:  cand.CandidateID,
+				BatchID:      wire.BatchID,
+			})
+		}
+		_, fail := planUpdateEntriesAtomicWithBatches(root, items, false, explicitVolumeBatchIDs{
+			Code:     wire.BatchID,
+			Database: strings.Repeat("d", 64),
+		})
+		if fail == nil || fail.ParallelSiblingStale {
+			t.Fatalf("stale mixed Code+Database request must fail unlocked with ParallelSiblingStale=false, got %#v", fail)
+		}
+	})
+}
+
+// TestLockTimeoutDoesNotSetLockedAssessed pins S3 (Q16): lockTimeoutFail did
+// not acquire .aoci/lock and therefore must not claim LockedAssessed=true,
+// preserving ordinary handler evaluation.
+func TestLockTimeoutDoesNotSetLockedAssessed(t *testing.T) {
+	fail := lockTimeoutFail(&afs.LockTimeoutError{
+		Timeout:   10 * time.Second,
+		LockPath:  "/repo/.aoci/lock",
+		HolderPID: 12345,
+	})
+	if fail.Code != errWriteConflict || fail.ConflictKind != writeConflictLockTimeout {
+		t.Fatalf("expected writeConflictLockTimeout, got %#v", fail)
+	}
+	if fail.LockedAssessed {
+		t.Fatalf("lockTimeoutFail did not assess under .aoci/lock and must leave LockedAssessed=false: %#v", fail)
+	}
+}
+
+// TestLockedFailureIgnoresPostUnlockTamperInHandler pins Q12 and Q22: once a
+// failure was assessed under .aoci/lock as not restore-blocked, a subsequent
+// unlocked tamper (simulating another writer starting right after lock release)
+// must NOT cause handleMCPUpdateBatchReviewed to re-read unlocked and falsely
+// emit restore_formal_assets_from_one_commit.
+func TestLockedFailureIgnoresPostUnlockTamperInHandler(t *testing.T) {
+	runCase := func(t *testing.T, root string, sibB volumeMaintainResult) {
+		t.Helper()
+		volPath := filepath.Join(root, "aoci.code.txt")
+		origHook := afterBatchWriteFailUnlocked
+		tampered := false
+		afterBatchWriteFailUnlocked = func(dir string) {
+			if dir == root && !tampered {
+				tampered = true
+				if cur, err := os.ReadFile(volPath); err == nil {
+					_ = os.WriteFile(volPath, append(cur, []byte("\n# simulated post-unlock in-flight write\n")...), 0o644)
+				}
+			}
+		}
+		t.Cleanup(func() { afterBatchWriteFailUnlocked = origHook })
+
+		session := connectMCPClient(t, root)
+		raw := callVolumeTool(t, session, "aoci_update_entry", codeBatchArguments(wireCodePlan(sibB)))
+		if !tampered {
+			t.Fatal("expected afterBatchWriteFailUnlocked hook to run on stopped failure")
+		}
+		var res struct {
+			Status     string `json:"status"`
+			NextAction string `json:"next_action"`
+		}
+		if err := json.Unmarshal([]byte(raw), &res); err != nil {
+			t.Fatalf("decode response: %v\n%s", err, raw)
+		}
+		if res.Status != autoStatusStopped {
+			t.Fatalf("expected stopped, got:\n%s", raw)
+		}
+		if res.NextAction == machinecontract.MaintainActionRestoreFormalAssets {
+			t.Fatalf("handler re-assessed unlocked after lock release and misdiagnosed post-unlock write as %q:\n%s",
+				machinecontract.MaintainActionRestoreFormalAssets, raw)
+		}
+	}
+
+	t.Run("locked_revalidation_failure", func(t *testing.T) {
+		root, _, sibB := cutTwoParallelSiblings(t, 150)
+		volPath := filepath.Join(root, "aoci.code.txt")
+		orig, _ := os.ReadFile(volPath)
+		// External edit aligned with Baseline -> locked re-validation fails with
+		// LockedAssessed=true, LockedRestoreBlocked=false.
+		if err := os.WriteFile(volPath, append(orig, []byte("\n# external aligned\n")...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		state, _, err := baseline.Load(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp, err := baseline.HashFile(volPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp.Role = machinecontract.ScopeRoleIndex
+		state.Files["aoci.code.txt"] = fp
+		if err := baseline.Save(root, state); err != nil {
+			t.Fatal(err)
+		}
+		runCase(t, root, sibB)
+	})
+
+	t.Run("ordinary_commit_failure", func(t *testing.T) {
+		root, sibA, sibB := cutTwoParallelSiblings(t, 150)
+		volPath := filepath.Join(root, "aoci.code.txt")
+		preimage, _ := os.ReadFile(volPath)
+		session := connectMCPClient(t, root)
+		if res := applyVolumeBatch(t, session, codeBatchArguments(wireCodePlan(sibA))); res.Status != autoStatusApplied {
+			t.Fatalf("sibling A failed: %#v", res)
+		}
+		// Roll back to preimage + sync Baseline -> passes unlocked ReplayProvesReached,
+		// enters ordinary commitAtomicBatch, fails in reprojectParallelSiblingUnderLock
+		// with LockedAssessed=true, LockedRestoreBlocked=false.
+		if err := os.WriteFile(volPath, preimage, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		state, _, err := baseline.Load(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp, err := baseline.HashFile(volPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp.Role = machinecontract.ScopeRoleIndex
+		state.Files["aoci.code.txt"] = fp
+		if err := baseline.Save(root, state); err != nil {
+			t.Fatal(err)
+		}
+		runCase(t, root, sibB)
+	})
+}
+
+// TestReprojectParallelSiblingChecksPreSHAEvenWhenLockedReplayProven pins Q15:
+// lockedReplayProven may skip re-replaying only when currentSHA still equals
+// code.PreSHA; if disk bytes moved, reprojectParallelSiblingUnderLock must NOT
+// silently skip reprojection/ReplayProves.
+func TestReprojectParallelSiblingChecksPreSHAEvenWhenLockedReplayProven(t *testing.T) {
+	root, _, sibB := cutTwoParallelSiblings(t, 150)
+	volPath := filepath.Join(root, "aoci.code.txt")
+	orig, err := os.ReadFile(volPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preSHA := codebatch.BytesSHA256(orig)
+	if err := os.WriteFile(volPath, append(orig, []byte("\n# moved after locked plan\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := &atomicBatchPlan{
+		volumePlan: &cognitionVolumeBatchPlan{
+			codeReceipt: &codebatch.Receipt{
+				BatchID:     sibB.CodePlan.BatchID,
+				LogicalPlan: sibB.CodePlan.LogicalPlan,
+			},
+			targets:            []cognitionVolumeWriteTarget{{VolumeID: cognition.ScopeCode, Path: "aoci.code.txt", PreSHA: preSHA}},
+			lockedReplayProven: true,
+		},
+	}
+	fail := reprojectParallelSiblingUnderLock(root, plan)
+	if fail == nil || !strings.Contains(fail.Msg, "code_candidate_volume_preimage_stale") {
+		t.Fatalf("expected code_candidate_volume_preimage_stale when volume moved after locked plan, got %#v", fail)
+	}
+}
+
+// TestCaptureLockedRestoreStatusSkipsWhenFormalWritesStarted pins Q23:
+// failures that occur after formal writes started must not be marked
+// LockedAssessed by captureLockedRestoreStatus.
+func TestCaptureLockedRestoreStatusSkipsWhenFormalWritesStarted(t *testing.T) {
+	root := buildManyFileVolumesRepo(t, 5)
+	fail := &Fail{Code: errWriteConflict, Msg: "after_write", FormalWritesStarted: true}
+	captureLockedRestoreStatus(root, fail)
+	if fail.LockedAssessed || fail.LockedRestoreBlocked {
+		t.Fatalf("captureLockedRestoreStatus must skip when FormalWritesStarted=true, got %#v", fail)
+	}
+}
+
+// TestSharedAtomicBatchPreCommitAndPendingHeaderGates pins the shared helpers
+// used by both ordinary and locked-sibling commit paths (Q17, Q18, Q20).
+func TestSharedAtomicBatchPreCommitAndPendingHeaderGates(t *testing.T) {
+	t.Run("bound_index_digest_mismatch", func(t *testing.T) {
+		fail := validateAtomicBatchPreCommit(&atomicBatchPlan{indexHash: strings.Repeat("a", 64)}, strings.Repeat("b", 64))
+		if fail == nil || fail.Code != errWriteConflict {
+			t.Fatalf("expected generation_plan_stale write_conflict, got %#v", fail)
+		}
+	})
+	t.Run("index_source_mismatch", func(t *testing.T) {
+		fail := validateAtomicBatchPreCommit(&atomicBatchPlan{
+			indexSourceMismatch: true,
+			rc:                  &repoCtx{cfg: &config.Config{IndexPath: "aoci.code.txt"}},
+		}, "")
+		if fail == nil || fail.Code != errWriteConflict {
+			t.Fatalf("expected source_cas_conflict write_conflict, got %#v", fail)
+		}
+	})
+	t.Run("pending_header_transaction_refused", func(t *testing.T) {
+		root := buildManyFileVolumesRepo(t, 5)
+		txDir := filepath.Join(root, ".aoci", "transactions")
+		if err := os.MkdirAll(txDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(txDir, "header-test.json"), []byte(`{"version":1}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, _, fail := commitAtomicBatchLocked(root, ledger.SourceAgent, &atomicBatchPlan{volumePlan: &cognitionVolumeBatchPlan{}}, false)
+		if fail == nil || fail.Code != errWriteConflict || fail.Msg != writeMessage("entry.transaction.pending_header") {
+			t.Fatalf("expected pending Header transaction refusal (%q), got %#v", writeMessage("entry.transaction.pending_header"), fail)
+		}
+	})
 }
