@@ -13,6 +13,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/codebatch"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
+	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/dbcognition"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
@@ -142,10 +143,6 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 	if input.ObserveReview != nil {
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_observe_review_requires_observe_review_intent"})
 	}
-	// Validate request shape before touching any recovery state on disk.
-	if argFail := validateMaintainDispatchArgs(input); argFail != nil {
-		return failResult(argFail)
-	}
 	// A Root overview write cut short is rolled forward here, so it never
 	// stands in the way as a pending receipt.
 	progress, recoveryFail := completeRootOverviewRecovery(root, ledger.SourceAgent)
@@ -154,12 +151,10 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 		return failResult(recoveryFail)
 	}
 	loaded, fail := loadCognitionCtx(root)
-	if fail == nil && loaded.set.LayoutMode == cognition.LayoutVolumesV1 {
-		if settleReceiptlessAtomicExchanges(root, loaded.set) {
-			loaded, fail = loadCognitionCtx(root)
-		}
-	}
 	if input.Intent != "" {
+		if input.Intent != maintainIntentCognitionOptimization {
+			return failResult(&Fail{Code: errBadArgs, Msg: "maintain_intent_invalid"})
+		}
 		if fail != nil {
 			return failResult(fail)
 		}
@@ -171,7 +166,13 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 		}
 		return handleCognitionOptimizationMaintain(root, mcpServiceVersion, input, loaded, refreshSession)
 	}
+	if len(input.ObjectRefs) != 0 {
+		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_object_refs_require_cognition_optimization"})
+	}
 	if input.BatchID != "" {
+		if input.Scope != "" {
+			return failResult(&Fail{Code: errBadArgs, Msg: "maintain_batch_id_takes_no_scope"})
+		}
 		if fail != nil {
 			return failResult(fail)
 		}
@@ -183,6 +184,12 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 	if fail == nil && loaded.set.LayoutMode == cognition.LayoutVolumesV1 {
 		switch input.Scope {
 		case "", cognition.ScopeCode, cognition.ScopeAll:
+			if settleReceiptlessAtomicExchanges(root, loaded.cfg, loaded.set) {
+				loaded, fail = loadCognitionCtx(root)
+				if fail != nil {
+					return failResult(fail)
+				}
+			}
 			return handleVolumeMaintain(root, mcpServiceVersion, input.Scope, input.IncludeInstructions, loaded, refreshSession)
 		case cognition.ScopeDatabase:
 			return handleDatabaseMaintainWithSession(root, mcpServiceVersion, input.Scope, refreshSession)
@@ -217,40 +224,21 @@ var acquireMaintainSettleLock = afs.AcquireIndexLock
 // in the window between the lock-free pre-check and index-lock acquisition.
 var beforeMaintainSettleLock = func(string) {}
 
-func validateMaintainDispatchArgs(input maintainIn) *Fail {
-	if input.Intent != "" {
-		if input.Intent != maintainIntentCognitionOptimization {
-			return &Fail{Code: errBadArgs, Msg: "maintain_intent_invalid"}
+func countPendingAtomicWriteFiles(full string) int {
+	count := 0
+	for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
+		if _, err := os.Lstat(full + suffix); err == nil {
+			count++
 		}
-		if input.Scope != "" && input.Scope != cognition.ScopeCode {
-			return &Fail{Code: errBadArgs, Msg: "cognition_optimization_scope_must_be_code"}
-		}
-		return nil
 	}
-	if len(input.ObjectRefs) != 0 {
-		return &Fail{Code: errBadArgs, Msg: "maintain_object_refs_require_cognition_optimization"}
-	}
-	if input.BatchID != "" {
-		if input.Scope != "" {
-			return &Fail{Code: errBadArgs, Msg: "maintain_batch_id_takes_no_scope"}
-		}
-		return nil
-	}
-	switch input.Scope {
-	case "", cognition.ScopeCode, cognition.ScopeAll, cognition.ScopeDatabase:
-		return nil
-	default:
-		return &Fail{Code: errBadArgs, Msg: "maintain_scope_invalid"}
-	}
+	return count
 }
 
-func hasPendingAtomicWriteFiles(root string, paths []string) bool {
+func hasSettleableAtomicWriteFiles(root string, paths []string) bool {
 	for _, rel := range paths {
 		full := filepath.Join(root, filepath.FromSlash(rel))
-		for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
-			if _, err := os.Lstat(full + suffix); err == nil {
-				return true
-			}
+		if settleable, pending := afs.CanSettleAtomicWriteCASWithoutContentChange(full); pending && settleable {
+			return true
 		}
 	}
 	return false
@@ -260,16 +248,17 @@ func hasPendingAtomicWriteFiles(root string, paths []string) bool {
 // exchange leftovers (.aoci-cas.intent / .aoci-cas.swap) beside guarded formal
 // assets or .aoci/baseline.json when no transaction receipt is pending under
 // .aoci/transactions. Every write happens strictly under the repository index
-// lock after re-verifying that no receipt appeared and re-reading the guarded
-// asset set, so a live writer's in-flight exchange or a receipted transaction
-// is never disturbed. Unprovable leftovers (swap-only or corrupt intent) are
-// left untouched so Maintain still stops with recovery_pending.
-func settleReceiptlessAtomicExchanges(root string, set *cognition.Set) bool {
+// lock after re-verifying that no receipt appeared, re-reading the guarded
+// asset set, and proving via CanSettleAtomicWriteCASWithoutContentChange that
+// settling only deletes exchange files and never modifies any guarded asset's
+// bytes. Unprovable or content-changing leftovers are left untouched so
+// Maintain stays blocked.
+func settleReceiptlessAtomicExchanges(root string, cfg *config.Config, set *cognition.Set) bool {
 	pending, err := cognitiontxn.Pending(root)
 	if err != nil || len(pending) > 0 {
 		return false
 	}
-	if !hasPendingAtomicWriteFiles(root, volumegovernance.GuardedAtomicWritePaths(set)) {
+	if !hasSettleableAtomicWriteFiles(root, volumegovernance.GuardedAtomicWritePaths(set)) {
 		return false
 	}
 	beforeMaintainSettleLock(root)
@@ -289,17 +278,33 @@ func settleReceiptlessAtomicExchanges(root string, set *cognition.Set) bool {
 	if current, loadFail := loadCognitionCtx(root); loadFail == nil && current != nil && current.set != nil {
 		paths = volumegovernance.GuardedAtomicWritePaths(current.set)
 	}
-	settled := false
+	removedFiles := 0
 	for _, rel := range paths {
 		full := filepath.Join(root, filepath.FromSlash(rel))
-		if !hasPendingAtomicWriteFiles(root, []string{rel}) {
+		settleable, isPending := afs.CanSettleAtomicWriteCASWithoutContentChange(full)
+		if !isPending || !settleable {
+			continue
+		}
+		before := countPendingAtomicWriteFiles(full)
+		if before == 0 {
 			continue
 		}
 		if settleErr := afs.SettlePendingAtomicWriteCAS(full); settleErr == nil {
-			settled = true
+			after := countPendingAtomicWriteFiles(full)
+			if before > after {
+				removedFiles += before - after
+			}
 		}
 	}
-	return settled
+	if removedFiles > 0 && cfg != nil {
+		ledger.Append(root, cfg.LedgerEnabled, ledger.Event{
+			Op:         "maintain_settle_atomic_exchange",
+			Source:     ledger.SourceAgent,
+			Result:     ledger.ResultOK,
+			PathsCount: removedFiles,
+		})
+	}
+	return removedFiles > 0
 }
 
 // databaseWaitsForCodeSiblings applies the sibling hold to the explicit

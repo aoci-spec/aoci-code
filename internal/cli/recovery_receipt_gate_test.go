@@ -151,15 +151,19 @@ func TestRecoveryGateTakesTheNarrowestKind(t *testing.T) {
 
 // Receiptless .aoci-cas.{intent,swap} files beside formal assets or
 // .aoci/baseline.json must stay strictly read-only on verify/check/status/guide,
-// point next_action at no-argument aoci_maintain, and format accurate atomic-write
-// guidance in both en-US and zh-CN (never claiming the file is a foreign receipt
-// under .aoci/transactions). Adding a real transaction receipt beside it must
-// restore receipt-mode guidance.
+// classify settleable vs unsettleable leftovers accurately (pointing
+// next_action at no-argument aoci_maintain only when settleable, and keeping
+// next_action=blocked without looping for swap-only or target==new+unrelated-swap
+// leftovers), format accurate atomic-write guidance in both en-US and zh-CN
+// (never claiming the file is a foreign receipt under .aoci/transactions and
+// never advising "restore the asset from Git"), and preserve receipt-mode
+// guidance when a real transaction receipt exists beside it.
 func TestReceiptlessPendingAtomicWriteGuideAndReadOnlySurfaces(t *testing.T) {
 	for _, tc := range []struct {
 		locale          string
 		wantInAction    string
 		forbidInAction  string
+		forbidGitAdvice string
 		forbidInCause   string
 		wantInHumanNext string
 	}{
@@ -167,6 +171,7 @@ func TestReceiptlessPendingAtomicWriteGuideAndReadOnlySurfaces(t *testing.T) {
 			locale:          "en-US",
 			wantInAction:    "aoci_maintain",
 			forbidInAction:  "not a receipt AOCI writes",
+			forbidGitAdvice: "restore the asset from Git",
 			forbidInCause:   "unfinished transaction receipts exist under .aoci/transactions",
 			wantInHumanNext: "aoci_maintain",
 		},
@@ -174,6 +179,7 @@ func TestReceiptlessPendingAtomicWriteGuideAndReadOnlySurfaces(t *testing.T) {
 			locale:          "zh-CN",
 			wantInAction:    "aoci_maintain",
 			forbidInAction:  "不是 AOCI 写出的收据",
+			forbidGitAdvice: "用 Git 恢复目标资产",
 			forbidInCause:   ".aoci/transactions 下存在未完成的事务收据",
 			wantInHumanNext: "aoci_maintain",
 		},
@@ -194,12 +200,13 @@ func TestReceiptlessPendingAtomicWriteGuideAndReadOnlySurfaces(t *testing.T) {
 			if code, out, errs := run("scan", "--quiet"); code != ExitOK {
 				t.Fatalf("scan: %d %s %s", code, out, errs)
 			}
-			swap := filepath.Join(root, "aoci.code.txt.aoci-cas.swap")
-			if err := os.WriteFile(swap, []byte("swap bytes\n"), 0o644); err != nil {
+
+			// 1. Settleable receiptless intent-only leftover -> next_action points at Maintain.
+			intent := filepath.Join(root, "aoci.code.txt.aoci-cas.intent")
+			if err := os.WriteFile(intent, []byte(`{"target":"aoci.code.txt","expected_sha256":"`+strings.Repeat("a", 64)+`","new_sha256":"`+strings.Repeat("b", 64)+`"}`), 0o644); err != nil {
 				t.Fatal(err)
 			}
 
-			// verify --json
 			code, out, errs := run("verify", "--json")
 			if code != ExitDrift {
 				t.Fatalf("verify exit = %d, want %d: %s %s", code, ExitDrift, out, errs)
@@ -216,16 +223,13 @@ func TestReceiptlessPendingAtomicWriteGuideAndReadOnlySurfaces(t *testing.T) {
 			}
 			if verifyRep.GovernanceAligned || !verifyRep.Governance.RecoveryPending ||
 				verifyRep.Governance.NextRequiredAction != "call_no_argument_aoci_maintain_for_current_machine_batch" {
-				t.Fatalf("verify governance mismatch: %+v", verifyRep)
+				t.Fatalf("settleable verify governance mismatch: %+v", verifyRep)
 			}
-
-			// verify human output
 			_, verifyHuman, _ := run("verify")
 			if !strings.Contains(verifyHuman, tc.wantInHumanNext) {
-				t.Fatalf("verify human output must mention %q:\n%s", tc.wantInHumanNext, verifyHuman)
+				t.Fatalf("settleable verify human output must mention %q:\n%s", tc.wantInHumanNext, verifyHuman)
 			}
 
-			// check --json
 			code, out, errs = run("check", "--json")
 			if code != ExitDrift {
 				t.Fatalf("check exit = %d, want %d: %s %s", code, ExitDrift, out, errs)
@@ -238,10 +242,9 @@ func TestReceiptlessPendingAtomicWriteGuideAndReadOnlySurfaces(t *testing.T) {
 				t.Fatalf("check json: %v\n%s", err, out)
 			}
 			if checkRep.OK || checkRep.NextAction != "call_no_argument_aoci_maintain_for_current_machine_batch" {
-				t.Fatalf("check report mismatch: %+v", checkRep)
+				t.Fatalf("settleable check report mismatch: %+v", checkRep)
 			}
 
-			// status --json
 			_, out, _ = run("status", "--json")
 			var statusRep struct {
 				Governance *struct {
@@ -254,10 +257,9 @@ func TestReceiptlessPendingAtomicWriteGuideAndReadOnlySurfaces(t *testing.T) {
 			}
 			if statusRep.Governance == nil || statusRep.Governance.Aligned ||
 				statusRep.Governance.NextAction != "call_no_argument_aoci_maintain_for_current_machine_batch" {
-				t.Fatalf("status governance mismatch: %+v", statusRep.Governance)
+				t.Fatalf("settleable status governance mismatch: %+v", statusRep.Governance)
 			}
 
-			// index agent guide --json
 			_, out, errs = run("index", "agent", "guide", "--agent", "claude-code", "--json")
 			var guide struct {
 				Complete   bool   `json:"complete"`
@@ -272,27 +274,76 @@ func TestReceiptlessPendingAtomicWriteGuideAndReadOnlySurfaces(t *testing.T) {
 				} `json:"stop"`
 			}
 			if err := json.Unmarshal([]byte(out), &guide); err != nil {
-				t.Fatalf("guide json: %v\n%s\n%s", err, out, errs)
+				t.Fatalf("settleable guide json: %v\n%s\n%s", err, out, errs)
 			}
 			if guide.Complete || guide.NextAction != "call_no_argument_aoci_maintain_for_current_machine_batch" || guide.Stop == nil {
-				t.Fatalf("guide mismatch: %+v", guide)
+				t.Fatalf("settleable guide mismatch: %+v", guide)
 			}
 			if guide.Stop.RuleCode != "recovery_pending" || guide.Stop.Field != "atomic_exchange" ||
-				guide.Stop.Expected != "no_pending_atomic_write" || guide.Stop.AffectedAsset != "aoci.code.txt.aoci-cas.swap" {
-				t.Fatalf("guide stop fields mismatch: %+v", guide.Stop)
+				guide.Stop.Expected != "no_pending_atomic_write" || guide.Stop.AffectedAsset != "aoci.code.txt.aoci-cas.intent" {
+				t.Fatalf("settleable guide stop fields mismatch: %+v", guide.Stop)
 			}
 			if !strings.Contains(guide.Stop.SafeNextAction, tc.wantInAction) ||
 				strings.Contains(guide.Stop.SafeNextAction, tc.forbidInAction) ||
+				strings.Contains(guide.Stop.SafeNextAction, tc.forbidGitAdvice) ||
 				strings.Contains(guide.Stop.Cause, tc.forbidInCause) {
-				t.Fatalf("guide stop wording mismatch: %+v", guide.Stop)
+				t.Fatalf("settleable guide stop wording mismatch: %+v", guide.Stop)
+			}
+			if _, err := os.Lstat(intent); err != nil {
+				t.Fatalf("read-only CLI commands must not delete %s: %v", intent, err)
+			}
+			if err := os.Remove(intent); err != nil {
+				t.Fatal(err)
 			}
 
-			// All read-only commands must have left the swap file untouched.
+			// 2. Unsettleable swap-only leftover -> verify/check/status/guide must stay blocked (no loop!).
+			swap := filepath.Join(root, "aoci.code.txt.aoci-cas.swap")
+			if err := os.WriteFile(swap, []byte("swap bytes\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, out, _ = run("verify", "--json")
+			verifyRep = struct {
+				GovernanceAligned bool `json:"governance_aligned"`
+				Governance        struct {
+					RecoveryPending    bool   `json:"recovery_pending"`
+					NextRequiredAction string `json:"next_required_action"`
+				} `json:"governance"`
+			}{}
+			if err := json.Unmarshal([]byte(out), &verifyRep); err != nil || !verifyRep.Governance.RecoveryPending || verifyRep.Governance.NextRequiredAction != "blocked" {
+				t.Fatalf("unsettleable verify must stay blocked without looping: err=%v rep=%+v", err, verifyRep)
+			}
+			_, verifyHumanManual, _ := run("verify")
+			if !strings.Contains(verifyHumanManual, "index agent guide") {
+				t.Fatalf("unsettleable verify human output must point to index agent guide:\n%s", verifyHumanManual)
+			}
+			_, out, _ = run("check", "--json")
+			checkRep = struct {
+				OK         bool   `json:"ok"`
+				NextAction string `json:"next_action"`
+			}{}
+			if err := json.Unmarshal([]byte(out), &checkRep); err != nil || checkRep.OK || checkRep.NextAction != "blocked" {
+				t.Fatalf("unsettleable check must stay blocked without looping: err=%v rep=%+v", err, checkRep)
+			}
+			_, out, _ = run("index", "agent", "guide", "--agent", "claude-code", "--json")
+			guide.Stop = nil
+			if err := json.Unmarshal([]byte(out), &guide); err != nil || guide.Stop == nil {
+				t.Fatalf("unsettleable guide json: %v\n%s", err, out)
+			}
+			if guide.NextAction != "blocked" || guide.Stop.Field != "atomic_exchange" ||
+				guide.Stop.AffectedAsset != "aoci.code.txt.aoci-cas.swap" {
+				t.Fatalf("unsettleable guide must stay blocked with atomic_exchange stop: %+v %+v", guide, guide.Stop)
+			}
+			if !strings.Contains(guide.Stop.SafeNextAction, tc.wantInAction) ||
+				strings.Contains(guide.Stop.SafeNextAction, tc.forbidInAction) ||
+				strings.Contains(guide.Stop.SafeNextAction, tc.forbidGitAdvice) ||
+				strings.Contains(guide.Stop.Cause, tc.forbidInCause) {
+				t.Fatalf("unsettleable guide stop wording mismatch: %+v", guide.Stop)
+			}
 			if _, err := os.Lstat(swap); err != nil {
 				t.Fatalf("read-only CLI commands must not delete %s: %v", swap, err)
 			}
 
-			// Once a real receipt exists under .aoci/transactions, receipt-mode guidance wins.
+			// 3. Once a real receipt exists under .aoci/transactions, receipt-mode guidance wins.
 			txDir := filepath.Join(root, ".aoci", "transactions")
 			if err := os.MkdirAll(txDir, 0o755); err != nil {
 				t.Fatal(err)

@@ -342,10 +342,14 @@ transaction receipt is pending. If an unsettled `.aoci-cas.intent` or
 `.aoci-cas.swap` file sits beside a formal asset or `.aoci/baseline.json` with
 no receipt under `.aoci/transactions`, `aoci verify`, `aoci check`,
 `aoci status`, and `aoci index agent guide` report `recovery_pending`
-(`pending_atomic_write`) without writing; call no-argument `aoci_maintain` to
-settle content-proven leftovers under the index lock, or inspect and move aside
-an unprovable swap-only or corrupt file (or restore the asset from Git) if
-`aoci_maintain` remains blocked.
+(`pending_atomic_write`) without writing. Call ordinary `aoci_maintain` (no
+arguments, or `scope=code`/`scope=all`) to remove content-proven exchange files
+under the index lock without modifying any guarded asset's bytes; if the
+leftover cannot be settled without changing asset bytes (such as a swap-only,
+corrupt, or mismatched exchange file), `aoci verify`, `aoci index agent guide`,
+and `aoci_maintain` stay `blocked`—inspect the exchange file's contents to see
+whether you need them, move the exchange file out of the repository, and then
+call `aoci_maintain`.
 
 ## Files appear under the Host's own data directory
 

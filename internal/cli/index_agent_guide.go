@@ -351,7 +351,11 @@ func applyVolumeBlockedRemediation(guide *volumeAgentGuide, facts *volumegoverna
 		for _, finding := range facts.Findings {
 			if finding.Code == "recovery_pending" && finding.Cause == "pending_atomic_write" && finding.Target != "" {
 				files = append(files, finding.Target)
-				actions = append(actions, cliMessage("guide.recovery_pending.atomic_write", finding.Target))
+				if facts.HasOnlySettleableReceiptlessAtomicWritePending() {
+					actions = append(actions, cliMessage("guide.recovery_pending.atomic_write", finding.Target))
+				} else {
+					actions = append(actions, cliMessage("guide.recovery_pending.atomic_write_manual", finding.Target))
+				}
 			}
 		}
 		if len(files) > 0 {

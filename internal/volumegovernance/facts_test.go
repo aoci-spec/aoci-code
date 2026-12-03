@@ -459,15 +459,20 @@ func TestBoundListsForTransportDropsCurrentDatabaseItems(t *testing.T) {
 // must prevent governance from reporting aligned and must leave the tree untouched
 // (read-only contract).
 func TestAssessReportsRecoveryPendingOnUnsettledAtomicCASExchangeWithoutReceipt(t *testing.T) {
-	cases := []string{
-		"aoci.code.txt.aoci-cas.intent",
-		"aoci.code.txt.aoci-cas.swap",
-		"aoci.txt.aoci-cas.intent",
-		"aoci.meta.txt.aoci-cas.swap",
-		".aoci/baseline.json.aoci-cas.intent",
-		".aoci/baseline.json.aoci-cas.swap",
+	cases := []struct {
+		rel            string
+		wantSettleable bool
+		wantNextAction string
+	}{
+		{"aoci.code.txt.aoci-cas.intent", true, machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch},
+		{"aoci.code.txt.aoci-cas.swap", false, ResultBlocked},
+		{"aoci.txt.aoci-cas.intent", true, machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch},
+		{"aoci.meta.txt.aoci-cas.swap", false, ResultBlocked},
+		{".aoci/baseline.json.aoci-cas.intent", true, machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch},
+		{".aoci/baseline.json.aoci-cas.swap", false, ResultBlocked},
 	}
-	for _, rel := range cases {
+	for _, tc := range cases {
+		rel := tc.rel
 		t.Run(rel, func(t *testing.T) {
 			root, cfg := alignedFixture(t, true, false)
 			artifact := filepath.Join(root, filepath.FromSlash(rel))
@@ -488,9 +493,13 @@ func TestAssessReportsRecoveryPendingOnUnsettledAtomicCASExchangeWithoutReceipt(
 			if !facts.HasOnlyReceiptlessAtomicWritePending() {
 				t.Fatalf("%s must report HasOnlyReceiptlessAtomicWritePending=true", rel)
 			}
-			if facts.NextRequiredAction != machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch {
+			if facts.HasOnlySettleableReceiptlessAtomicWritePending() != tc.wantSettleable {
+				t.Fatalf("%s HasOnlySettleableReceiptlessAtomicWritePending = %v, want %v",
+					rel, facts.HasOnlySettleableReceiptlessAtomicWritePending(), tc.wantSettleable)
+			}
+			if facts.NextRequiredAction != tc.wantNextAction {
 				t.Fatalf("%s NextRequiredAction = %q, want %q",
-					rel, facts.NextRequiredAction, machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch)
+					rel, facts.NextRequiredAction, tc.wantNextAction)
 			}
 			code, action := facts.BlockingRemediation()
 			if code != "recovery_pending" || action != machinecontract.MaintainActionClosePendingRecovery {
@@ -553,4 +562,160 @@ func TestAssessIgnoresAtomicCASArtifactsOnNonFormalPathsAndPreservesReceiptPrece
 	if factsWithReceipt.NextRequiredAction != ResultBlocked {
 		t.Fatalf("pending receipt NextRequiredAction = %q, want %q", factsWithReceipt.NextRequiredAction, ResultBlocked)
 	}
+}
+
+// Governance must distinguish settleable receiptless CAS leftovers (which
+// ordinary Maintain can clear without changing asset bytes) from unsettleable
+// ones (swap-only, corrupt intent, both unplanned, target==new with unrelated
+// swap, or mixed with any unsettleable asset) so Guide/Verify/Check never loop
+// back to aoci_maintain, and must never override next_required_action when
+// another blocking finding or pending receipt/other recovery cause is present.
+func TestReceiptlessAtomicWriteClassificationAndBlockerPrecedence(t *testing.T) {
+	hashOf := func(t *testing.T, path string) string {
+		t.Helper()
+		fp, err := baseline.HashFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fp.SHA256
+	}
+	writeIntent := func(t *testing.T, target, expected, next string) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]string{
+			"target":          filepath.Base(target),
+			"expected_sha256": expected,
+			"new_sha256":      next,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target+".aoci-cas.intent", raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Unsettleable shapes must keep NextRequiredAction=blocked (never loop maintain).
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, root string)
+	}{
+		{
+			name: "S9_target_equals_new_and_swap_unrelated",
+			plant: func(t *testing.T, root string) {
+				code := filepath.Join(root, "aoci.code.txt")
+				writeIntent(t, code, strings.Repeat("1", 64), hashOf(t, code))
+				writeFixtureFile(t, root, "aoci.code.txt.aoci-cas.swap", "#AOCI-CODE-VOLUME: 1\nunplanned swap\n")
+			},
+		},
+		{
+			name: "S4_corrupt_intent_and_swap",
+			plant: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "aoci.code.txt.aoci-cas.intent", "{broken json")
+				writeFixtureFile(t, root, "aoci.code.txt.aoci-cas.swap", "unmatched")
+			},
+		},
+		{
+			name: "both_unplanned",
+			plant: func(t *testing.T, root string) {
+				code := filepath.Join(root, "aoci.code.txt")
+				writeIntent(t, code, strings.Repeat("1", 64), strings.Repeat("2", 64))
+				writeFixtureFile(t, root, "aoci.code.txt.aoci-cas.swap", "neither expected nor new")
+			},
+		},
+		{
+			name: "S8_mixed_settleable_and_unsettleable",
+			plant: func(t *testing.T, root string) {
+				rootFile := filepath.Join(root, "aoci.txt")
+				writeIntent(t, rootFile, hashOf(t, rootFile), strings.Repeat("a", 64))
+				writeFixtureFile(t, root, "aoci.meta.txt.aoci-cas.swap", "orphan swap")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, cfg := alignedFixture(t, true, false)
+			tc.plant(t, root)
+			set, err := cognition.Load(root, cfg.IndexPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts, err := Assess(root, cfg, set)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !facts.RecoveryPending || !facts.HasOnlyReceiptlessAtomicWritePending() {
+				t.Fatalf("%s must report receiptless recovery_pending: %+v", tc.name, facts)
+			}
+			if facts.HasOnlySettleableReceiptlessAtomicWritePending() {
+				t.Fatalf("%s must not classify as settleable", tc.name)
+			}
+			if facts.NextRequiredAction != ResultBlocked {
+				t.Fatalf("%s NextRequiredAction = %q, want %q", tc.name, facts.NextRequiredAction, ResultBlocked)
+			}
+		})
+	}
+
+	// Q14: a settleable receiptless leftover alongside another blocking finding
+	// (such as root_locale_mismatch) must NOT override NextRequiredAction to Maintain.
+	t.Run("Q14_other_blocker_prevents_maintain_override", func(t *testing.T) {
+		root, cfg := alignedFixture(t, true, false)
+		code := filepath.Join(root, "aoci.code.txt")
+		writeIntent(t, code, hashOf(t, code), strings.Repeat("a", 64))
+		cfg.Locale = "zh-CN" // Root has en-US -> root_locale_mismatch blocking finding.
+		set, err := cognition.Load(root, cfg.IndexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts, err := Assess(root, cfg, set)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !facts.HasOnlySettleableReceiptlessAtomicWritePending() {
+			t.Fatalf("expected settleable receiptless atomic write alongside locale mismatch: %+v", facts)
+		}
+		if facts.NextRequiredAction != ResultBlocked {
+			t.Fatalf("Q14: other blocker beside settleable atomic write must keep NextRequiredAction=%q, got %q", ResultBlocked, facts.NextRequiredAction)
+		}
+	})
+
+	// Q15: HasOnlyReceiptlessAtomicWritePending must return false whenever
+	// PendingTransactions > 0 or PendingTransactionFiles is non-empty, even if
+	// every recovery_pending finding carries Cause="pending_atomic_write".
+	t.Run("Q15_pending_transactions_count_or_files_rejects_receiptless", func(t *testing.T) {
+		baseFindings := []Finding{{Code: "recovery_pending", Target: "aoci.code.txt.aoci-cas.intent", Cause: "pending_atomic_write"}}
+		withCount := &Facts{
+			RecoveryPending:                     true,
+			PendingTransactions:                 1,
+			Findings:                            baseFindings,
+			receiptlessAtomicWriteAllSettleable: true,
+		}
+		if withCount.HasOnlyReceiptlessAtomicWritePending() || withCount.HasOnlySettleableReceiptlessAtomicWritePending() {
+			t.Fatalf("Q15: PendingTransactions>0 must return false")
+		}
+		withFiles := &Facts{
+			RecoveryPending:                     true,
+			PendingTransactionFiles:             []string{"remove-deadbeef.json"},
+			Findings:                            baseFindings,
+			receiptlessAtomicWriteAllSettleable: true,
+		}
+		if withFiles.HasOnlyReceiptlessAtomicWritePending() || withFiles.HasOnlySettleableReceiptlessAtomicWritePending() {
+			t.Fatalf("Q15: non-empty PendingTransactionFiles must return false")
+		}
+	})
+
+	// Q16: HasOnlyReceiptlessAtomicWritePending must return false when any
+	// recovery_pending finding has a Cause other than "pending_atomic_write",
+	// even if PendingTransactions==0 and PendingTransactionFiles is empty.
+	t.Run("Q16_other_recovery_cause_rejects_receiptless", func(t *testing.T) {
+		mixed := &Facts{
+			RecoveryPending: true,
+			Findings: []Finding{
+				{Code: "recovery_pending", Target: "aoci.code.txt.aoci-cas.intent", Cause: "pending_atomic_write"},
+				{Code: "recovery_pending", Target: "remove-deadbeef.json", Cause: "remove"},
+			},
+			receiptlessAtomicWriteAllSettleable: true,
+		}
+		if mixed.HasOnlyReceiptlessAtomicWritePending() || mixed.HasOnlySettleableReceiptlessAtomicWritePending() {
+			t.Fatalf("Q16: non-pending_atomic_write recovery cause must return false")
+		}
+	})
 }

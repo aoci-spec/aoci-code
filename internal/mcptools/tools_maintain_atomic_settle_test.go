@@ -13,6 +13,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
+	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 )
@@ -366,7 +367,21 @@ func TestMaintainSettleRespectsIndexLockAndPendingReceipts(t *testing.T) {
 		writeCASIntentFile(t, codePath, sha256HexBytes(codeBytes), strings.Repeat("f", 64))
 		writeVolumeTestFile(t, root, ".aoci/transactions/remove-deadbeef.json", "{}\n")
 
+		// Q03: when a transaction receipt is pending, the lock-free pre-check
+		// must return before acquiring the repository index lock so Maintain
+		// never queues behind a live writer owning that receipt.
+		lockCalled := false
+		origLock := acquireMaintainSettleLock
+		acquireMaintainSettleLock = func(r string) (*afs.Lock, error) {
+			lockCalled = true
+			return origLock(r)
+		}
+		t.Cleanup(func() { acquireMaintainSettleLock = origLock })
+
 		res := decodeMaintainResponse(t, callVolumeTool(t, connectMCPClient(t, root), "aoci_maintain", nil))
+		if lockCalled {
+			t.Fatalf("Q03: pending receipt must short-circuit before acquiring the index lock")
+		}
 		if res.Status != autoStatusStopped || res.Result != volumegovernance.ResultBlocked || res.NextAction != machinecontract.MaintainActionClosePendingRecovery {
 			t.Fatalf("pending receipt must keep Maintain blocked: %+v", res)
 		}
@@ -401,16 +416,58 @@ func TestMaintainSettleRespectsIndexLockAndPendingReceipts(t *testing.T) {
 	})
 }
 
-// All valid Volumes v1 Maintain entry points settle provable receiptless
-// exchanges, while invalid Maintain arguments perform zero writes.
-func TestMaintainSettlesAcrossAllEntryPointsAndNotOnBadArgs(t *testing.T) {
+// Only ordinary Volumes v1 Maintain (no arguments, scope=code, scope=all)
+// settles provable receiptless exchanges and emits a Ledger trace; explicit
+// scope=database (read-only contract), intent=cognition_optimization, batch_id,
+// invalid arguments, and Legacy repositories perform zero settlement writes.
+func TestMaintainSettlesOnlyOnOrdinaryVolumesEntryPointsAndLogsLedger(t *testing.T) {
+	readSettleLedgerEvents := func(t *testing.T, root string) []ledger.Event {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(root, ".aoci", "ledger.jsonl"))
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []ledger.Event
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			var ev ledger.Event
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				t.Fatalf("unmarshal ledger line: %v\n%s", err, line)
+			}
+			if ev.Op == "maintain_settle_atomic_exchange" {
+				if strings.Contains(line, "aoci.code.txt") || strings.Contains(line, "baseline.json") || strings.Contains(line, "aoci.txt") {
+					t.Fatalf("settle ledger event must not record asset paths or content: %s", line)
+				}
+				out = append(out, ev)
+			}
+		}
+		return out
+	}
+
+	enableLedger := func(t *testing.T, root string) {
+		t.Helper()
+		cfg, err := config.LoadBase(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.LedgerEnabled = true
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	t.Run("invalid_args_write_nothing", func(t *testing.T) {
 		root := alignedCodeVolumeRepo(t)
+		enableLedger(t, root)
 		codePath := filepath.Join(root, "aoci.code.txt")
 		codeBytes, _ := os.ReadFile(codePath)
 		writeCASIntentFile(t, codePath, sha256HexBytes(codeBytes), strings.Repeat("2", 64))
 
-		// Passes MCP JSON Schema validation and reaches maintainInput's arg guard.
 		raw := callVolumeTool(t, connectMCPClient(t, root), "aoci_maintain", map[string]any{"batch_id": strings.Repeat("a", 64), "scope": "code"})
 		if !strings.Contains(raw, "maintain_batch_id_takes_no_scope") {
 			t.Fatalf("expected maintain_batch_id_takes_no_scope, got: %s", raw)
@@ -418,27 +475,355 @@ func TestMaintainSettlesAcrossAllEntryPointsAndNotOnBadArgs(t *testing.T) {
 		if _, err := os.Lstat(codePath + ".aoci-cas.intent"); err != nil {
 			t.Fatalf("invalid Maintain args must not settle CAS files: %v", err)
 		}
+		if evs := readSettleLedgerEvents(t, root); len(evs) != 0 {
+			t.Fatalf("invalid args must not log settle ledger events: %+v", evs)
+		}
 	})
 
+	// Ordinary entry points MUST settle and log exactly one ledger event.
 	for _, tc := range []struct {
 		name string
 		args map[string]any
 	}{
+		{name: "no_arg", args: nil},
 		{name: "scope_code", args: map[string]any{"scope": "code"}},
-		{name: "intent_cognition_optimization", args: map[string]any{"intent": "cognition_optimization"}},
+		{name: "scope_all", args: map[string]any{"scope": "all"}},
+	} {
+		t.Run("settles_"+tc.name, func(t *testing.T) {
+			root := alignedCodeVolumeRepo(t)
+			enableLedger(t, root)
+			codePath := filepath.Join(root, "aoci.code.txt")
+			preBytes, _ := os.ReadFile(codePath)
+			postBytes := append(append([]byte{}, preBytes...), []byte("# unused\n")...)
+			if err := os.WriteFile(codePath+".aoci-cas.swap", postBytes, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			writeCASIntentFile(t, codePath, sha256HexBytes(preBytes), sha256HexBytes(postBytes))
+
+			_ = callVolumeTool(t, connectMCPClient(t, root), "aoci_maintain", tc.args)
+			for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
+				if _, err := os.Lstat(codePath + suffix); !os.IsNotExist(err) {
+					t.Fatalf("%s must settle %s, err=%v", tc.name, suffix, err)
+				}
+			}
+			evs := readSettleLedgerEvents(t, root)
+			if len(evs) != 1 || evs[0].Result != ledger.ResultOK || evs[0].PathsCount != 2 || evs[0].SchemaVersion != ledger.EventSchemaVersion {
+				t.Fatalf("%s expected 1 ledger settle event with paths_count=2, got: %+v", tc.name, evs)
+			}
+		})
+	}
+
+	// Non-ordinary entry points MUST NOT settle (spec read-only for scope=database;
+	// optimization and batch_id do not settle either).
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
 		{name: "scope_database", args: map[string]any{"scope": "database"}},
+		{name: "intent_cognition_optimization", args: map[string]any{"intent": "cognition_optimization"}},
 		{name: "batch_id", args: map[string]any{"batch_id": strings.Repeat("b", 64)}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run("must_not_settle_"+tc.name, func(t *testing.T) {
 			root := alignedCodeVolumeRepo(t)
+			enableLedger(t, root)
 			codePath := filepath.Join(root, "aoci.code.txt")
 			codeBytes, _ := os.ReadFile(codePath)
 			writeCASIntentFile(t, codePath, sha256HexBytes(codeBytes), strings.Repeat("3", 64))
 
 			_ = callVolumeTool(t, connectMCPClient(t, root), "aoci_maintain", tc.args)
-			if _, err := os.Lstat(codePath + ".aoci-cas.intent"); !os.IsNotExist(err) {
-				t.Fatalf("%s must settle provable receiptless CAS intent, err=%v", tc.name, err)
+			if _, err := os.Lstat(codePath + ".aoci-cas.intent"); err != nil {
+				t.Fatalf("%s must NOT settle receiptless CAS intent, err=%v", tc.name, err)
+			}
+			if evs := readSettleLedgerEvents(t, root); len(evs) != 0 {
+				t.Fatalf("%s must NOT emit settle ledger events: %+v", tc.name, evs)
 			}
 		})
+	}
+
+	// Q02: Legacy layout Maintain is read-only and must NEVER settle CAS leftovers.
+	t.Run("Q02_legacy_layout_never_settles", func(t *testing.T) {
+		root := t.TempDir()
+		writeVolumeTestFile(t, root, "main.go", "package main\nfunc main() {}\n")
+		writeVolumeTestFile(t, root, "aoci.txt", "#AOCI-INDEX-HEADER: 1\n#Project: legacy\n#Tags: C=Code D=Domain 7=High S=Small\n\n===root/===\nmain.go[CD7S]: F:main | R:- | A:main | S:-\n")
+		cfg := config.DefaultConfig()
+		cfg.LedgerEnabled = true
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		snap, _, err := baseline.Snapshot(root, cfg.WalkOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := baseline.Save(root, baseline.NewBaseline(snap)); err != nil {
+			t.Fatal(err)
+		}
+		legacyIdx := filepath.Join(root, "aoci.txt")
+		idxBytes, _ := os.ReadFile(legacyIdx)
+		writeCASIntentFile(t, legacyIdx, sha256HexBytes(idxBytes), strings.Repeat("4", 64))
+		blPath := filepath.Join(root, ".aoci", "baseline.json")
+		blBytes, _ := os.ReadFile(blPath)
+		writeCASIntentFile(t, blPath, sha256HexBytes(blBytes), strings.Repeat("5", 64))
+
+		_ = callVolumeTool(t, connectMCPClient(t, root), "aoci_maintain", nil)
+		for _, p := range []string{legacyIdx + ".aoci-cas.intent", blPath + ".aoci-cas.intent"} {
+			if _, err := os.Lstat(p); err != nil {
+				t.Fatalf("Q02: Legacy layout Maintain must not settle %s: %v", p, err)
+			}
+		}
+	})
+
+	// Should-Fix c: argument dispatch preserves 4fb0106 precedence on Legacy,
+	// broken Root, and uninitialized repos (no early validateMaintainDispatchArgs).
+	t.Run("arg_dispatch_order_matches_4fb0106", func(t *testing.T) {
+		// Uninitialized repo
+		uninit := t.TempDir()
+		for _, scope := range []string{"database", "all"} {
+			raw := callVolumeTool(t, connectMCPClient(t, uninit), "aoci_maintain", map[string]any{"intent": "cognition_optimization", "scope": scope})
+			if !strings.Contains(raw, "[not_initialized]") {
+				t.Fatalf("uninit optimization scope=%s got %q, want [not_initialized]", scope, raw)
+			}
+		}
+		// Broken Volumes Root
+		broken := alignedCodeVolumeRepo(t)
+		writeVolumeTestFile(t, broken, "aoci.txt", "#AOCI-ROOT-MANIFEST: 1\n#Format-Version: cognition-volumes/v1\ngarbage line\n")
+		for _, scope := range []string{"database", "all"} {
+			raw := callVolumeTool(t, connectMCPClient(t, broken), "aoci_maintain", map[string]any{"intent": "cognition_optimization", "scope": scope})
+			if !strings.Contains(raw, "[index_invalid]") {
+				t.Fatalf("broken root optimization scope=%s got %q, want [index_invalid]", scope, raw)
+			}
+		}
+		// Legacy layout
+		legacy := t.TempDir()
+		writeVolumeTestFile(t, legacy, "main.go", "package main\n")
+		writeVolumeTestFile(t, legacy, "aoci.txt", "#AOCI-INDEX-HEADER: 1\n#Project: legacy\n#Tags: C=Code D=Domain 7=High S=Small\n\n===root/===\nmain.go[CD7S]: F:main | R:- | A:main | S:-\n")
+		if err := config.Save(legacy, config.DefaultConfig()); err != nil {
+			t.Fatal(err)
+		}
+		for _, scope := range []string{"database", "all"} {
+			raw := callVolumeTool(t, connectMCPClient(t, legacy), "aoci_maintain", map[string]any{"intent": "cognition_optimization", "scope": scope})
+			if !strings.Contains(raw, "cognition_optimization_requires_volumes_v1") {
+				t.Fatalf("legacy optimization scope=%s got %q, want cognition_optimization_requires_volumes_v1", scope, raw)
+			}
+		}
+	})
+}
+
+// Property test (Must-Fix 1): across every planted receiptless CAS shape and
+// every guarded asset (Root, Meta, Code Volume, .aoci/baseline.json), no
+// aoci_maintain entry point may ever alter any guarded asset's SHA-256 digest.
+// Receiptless settlement may only delete exchange files; shapes whose CAS
+// recovery would replace the target (such as S9: target==new with unrelated
+// swap bytes) must stay blocked with all assets and exchange files untouched.
+func TestMaintainReceiptlessSettleNeverChangesAnyGuardedAssetBytes(t *testing.T) {
+	guardedRels := []string{"aoci.txt", "aoci.meta.txt", "aoci.code.txt", ".aoci/baseline.json"}
+	snapshotDigests := func(t *testing.T, root string) map[string]string {
+		t.Helper()
+		digests := make(map[string]string, len(guardedRels))
+		for _, rel := range guardedRels {
+			b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			digests[rel] = sha256HexBytes(b)
+		}
+		return digests
+	}
+
+	type shape struct {
+		name          string
+		plant         func(t *testing.T, root string)
+		wantBlocked   bool
+		wantFilesKept []string
+		wantFilesGone []string
+	}
+
+	plantS9 := func(rel string, includeTargetField bool) shape {
+		label := "S9_target_eq_new_unrelated_swap_" + strings.NewReplacer("/", "_", ".", "_").Replace(rel)
+		if !includeTargetField {
+			label += "_no_target_field"
+		}
+		return shape{
+			name:        label,
+			wantBlocked: true,
+			wantFilesKept: []string{
+				rel + ".aoci-cas.intent",
+				rel + ".aoci-cas.swap",
+			},
+			plant: func(t *testing.T, root string) {
+				full := filepath.Join(root, filepath.FromSlash(rel))
+				cur, err := os.ReadFile(full)
+				if err != nil {
+					t.Fatal(err)
+				}
+				intentObj := map[string]string{
+					"expected_sha256": sha256HexBytes([]byte("something else")),
+					"new_sha256":      sha256HexBytes(cur),
+				}
+				if includeTargetField {
+					intentObj["target"] = filepath.Base(full)
+				}
+				raw, err := json.Marshal(intentObj)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full+".aoci-cas.intent", raw, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full+".aoci-cas.swap", []byte("#AOCI-CODE-VOLUME: 1\nan unplanned capture\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+		}
+	}
+
+	shapes := []shape{
+		{
+			name:          "S2_code_intent_only",
+			wantBlocked:   false,
+			wantFilesGone: []string{"aoci.code.txt.aoci-cas.intent"},
+			plant: func(t *testing.T, root string) {
+				full := filepath.Join(root, "aoci.code.txt")
+				b, _ := os.ReadFile(full)
+				writeCASIntentFile(t, full, sha256HexBytes(b), strings.Repeat("a", 64))
+			},
+		},
+		{
+			name:          "S5_code_pre_exchange",
+			wantBlocked:   false,
+			wantFilesGone: []string{"aoci.code.txt.aoci-cas.intent", "aoci.code.txt.aoci-cas.swap"},
+			plant: func(t *testing.T, root string) {
+				full := filepath.Join(root, "aoci.code.txt")
+				pre, _ := os.ReadFile(full)
+				post := append(append([]byte{}, pre...), []byte("# next\n")...)
+				_ = os.WriteFile(full+".aoci-cas.swap", post, 0o644)
+				writeCASIntentFile(t, full, sha256HexBytes(pre), sha256HexBytes(post))
+			},
+		},
+		{
+			name:          "S6_code_post_exchange",
+			wantBlocked:   false,
+			wantFilesGone: []string{"aoci.code.txt.aoci-cas.intent", "aoci.code.txt.aoci-cas.swap"},
+			plant: func(t *testing.T, root string) {
+				full := filepath.Join(root, "aoci.code.txt")
+				post, _ := os.ReadFile(full)
+				pre := []byte("prior bytes\n")
+				_ = os.WriteFile(full+".aoci-cas.swap", pre, 0o644)
+				writeCASIntentFile(t, full, sha256HexBytes(pre), sha256HexBytes(post))
+			},
+		},
+		{
+			name:          "S7_baseline_intent_only",
+			wantBlocked:   false,
+			wantFilesGone: []string{".aoci/baseline.json.aoci-cas.intent"},
+			plant: func(t *testing.T, root string) {
+				full := filepath.Join(root, ".aoci", "baseline.json")
+				b, _ := os.ReadFile(full)
+				writeCASIntentFile(t, full, sha256HexBytes(b), strings.Repeat("b", 64))
+			},
+		},
+		{
+			name:          "S3_code_swap_only",
+			wantBlocked:   true,
+			wantFilesKept: []string{"aoci.code.txt.aoci-cas.swap"},
+			plant: func(t *testing.T, root string) {
+				_ = os.WriteFile(filepath.Join(root, "aoci.code.txt.aoci-cas.swap"), []byte("swap only"), 0o644)
+			},
+		},
+		{
+			name:          "S4_corrupt_intent_and_swap",
+			wantBlocked:   true,
+			wantFilesKept: []string{"aoci.code.txt.aoci-cas.intent", "aoci.code.txt.aoci-cas.swap"},
+			plant: func(t *testing.T, root string) {
+				_ = os.WriteFile(filepath.Join(root, "aoci.code.txt.aoci-cas.intent"), []byte("{corrupt"), 0o644)
+				_ = os.WriteFile(filepath.Join(root, "aoci.code.txt.aoci-cas.swap"), []byte("swap bytes"), 0o644)
+			},
+		},
+		{
+			name:          "both_unplanned",
+			wantBlocked:   true,
+			wantFilesKept: []string{"aoci.code.txt.aoci-cas.intent", "aoci.code.txt.aoci-cas.swap"},
+			plant: func(t *testing.T, root string) {
+				full := filepath.Join(root, "aoci.code.txt")
+				writeCASIntentFile(t, full, strings.Repeat("1", 64), strings.Repeat("2", 64))
+				_ = os.WriteFile(full+".aoci-cas.swap", []byte("unplanned swap"), 0o644)
+			},
+		},
+		plantS9("aoci.code.txt", true),
+		plantS9("aoci.code.txt", false),
+		plantS9("aoci.txt", true),
+		plantS9("aoci.meta.txt", true),
+		plantS9(".aoci/baseline.json", true),
+		{
+			name:          "S8_mixed_provable_root_and_S9_code",
+			wantBlocked:   true,
+			wantFilesGone: []string{"aoci.txt.aoci-cas.intent"},
+			wantFilesKept: []string{"aoci.code.txt.aoci-cas.intent", "aoci.code.txt.aoci-cas.swap"},
+			plant: func(t *testing.T, root string) {
+				rf := filepath.Join(root, "aoci.txt")
+				rb, _ := os.ReadFile(rf)
+				writeCASIntentFile(t, rf, sha256HexBytes(rb), strings.Repeat("d", 64))
+				cf := filepath.Join(root, "aoci.code.txt")
+				cb, _ := os.ReadFile(cf)
+				writeCASIntentFile(t, cf, sha256HexBytes([]byte("other")), sha256HexBytes(cb))
+				_ = os.WriteFile(cf+".aoci-cas.swap", []byte("unplanned capture\n"), 0o644)
+			},
+		},
+	}
+
+	entries := []struct {
+		name     string
+		args     map[string]any
+		ordinary bool
+	}{
+		{"no_arg", nil, true},
+		{"scope_code", map[string]any{"scope": "code"}, true},
+		{"scope_all", map[string]any{"scope": "all"}, true},
+		{"scope_database", map[string]any{"scope": "database"}, false},
+	}
+
+	for _, sh := range shapes {
+		for _, entry := range entries {
+			t.Run(sh.name+"__"+entry.name, func(t *testing.T) {
+				root := alignedCodeVolumeRepo(t)
+				sh.plant(t, root)
+				before := snapshotDigests(t, root)
+
+				raw := callVolumeTool(t, connectMCPClient(t, root), "aoci_maintain", entry.args)
+				after := snapshotDigests(t, root)
+				for _, rel := range guardedRels {
+					if before[rel] != after[rel] {
+						t.Fatalf("%s (%s): guarded asset %s SHA-256 changed! before=%s after=%s",
+							sh.name, entry.name, rel, before[rel], after[rel])
+					}
+				}
+				if entry.ordinary {
+					res := decodeMaintainResponse(t, raw)
+					if sh.wantBlocked {
+						if res.Status != autoStatusStopped || res.Result != volumegovernance.ResultBlocked {
+							t.Fatalf("%s (%s): expected stopped/blocked, got %+v", sh.name, entry.name, res)
+						}
+					} else if !res.Aligned {
+						t.Fatalf("%s (%s): expected aligned after settle, got %+v", sh.name, entry.name, res)
+					}
+					for _, kept := range sh.wantFilesKept {
+						if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(kept))); err != nil {
+							t.Fatalf("%s (%s): expected %s to remain untouched: %v", sh.name, entry.name, kept, err)
+						}
+					}
+					for _, gone := range sh.wantFilesGone {
+						if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(gone))); !os.IsNotExist(err) {
+							t.Fatalf("%s (%s): expected %s to be removed, err=%v", sh.name, entry.name, gone, err)
+						}
+					}
+				} else {
+					// Non-ordinary entries (scope=database) must never delete any planted exchange file.
+					for _, rel := range append(append([]string{}, sh.wantFilesKept...), sh.wantFilesGone...) {
+						if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+							t.Fatalf("%s (%s): non-ordinary Maintain deleted %s: %v", sh.name, entry.name, rel, err)
+						}
+					}
+				}
+			})
+		}
 	}
 }

@@ -1087,18 +1087,63 @@ def group_c():
             and m4_blocked.get("result") == "blocked"
             and m4_blocked.get("next_action") == "close_pending_recovery"
             and os.path.exists(c4_swap)
+            and g4_swap.get("next_action") == "blocked"
             and g4_swap_stop.get("field") == "atomic_exchange"
             and g4_swap_stop.get("affected_asset") == "aoci.code.txt.aoci-cas.swap"
             and "aoci_maintain" in swap_action
             and "not a receipt AOCI writes" not in swap_action
+            and "restore the asset from Git" not in swap_action
         )
-        c4_ok = ro_ok and settled_ok and r4_apply.get("status") == "applied" and al4 and blocked_ok
+        os.remove(c4_swap)
+
+        # S9: target==new with unrelated swap bytes must NEVER overwrite the
+        # guarded asset without a receipt; all four guarded asset digests stay
+        # identical, Maintain and Guide stay blocked without looping.
+        guarded_rels = ["aoci.txt", "aoci.meta.txt", "aoci.code.txt", os.path.join(".aoci", "baseline.json")]
+        sha_of = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+        s9_before = {rel: sha_of(os.path.join(fx4, rel)) for rel in guarded_rels}
+        with open(c4_intent, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "target": "aoci.code.txt",
+                    "expected_sha256": hashlib.sha256(b"something else").hexdigest(),
+                    "new_sha256": s9_before["aoci.code.txt"],
+                },
+                f,
+            )
+        with open(c4_swap, "wb") as f:
+            f.write(b"#AOCI-CODE-VOLUME: 1\nan unplanned capture\n")
+        m4_s9, _, _ = maintain(s4)
+        _, v4_s9_out, _, _ = cli(fx4, "verify", "--json")
+        _, g4_s9_out, _, _ = cli(fx4, "index", "agent", "guide", "--agent", "claude-code", "--json")
+        v4_s9 = v4_s9_out if isinstance(v4_s9_out, dict) else {}
+        v4_s9_gov = v4_s9.get("governance") if isinstance(v4_s9.get("governance"), dict) else {}
+        g4_s9 = g4_s9_out if isinstance(g4_s9_out, dict) else {}
+        g4_s9_stop = g4_s9.get("stop") if isinstance(g4_s9.get("stop"), dict) else {}
+        s9_action = str(g4_s9_stop.get("safe_next_action") or "")
+        s9_after = {rel: sha_of(os.path.join(fx4, rel)) for rel in guarded_rels}
+        s9_ok = (
+            m4_s9.get("status") == "stopped"
+            and m4_s9.get("result") == "blocked"
+            and m4_s9.get("next_action") == "close_pending_recovery"
+            and s9_before == s9_after
+            and os.path.exists(c4_intent)
+            and os.path.exists(c4_swap)
+            and v4_s9_gov.get("recovery_pending") is True
+            and v4_s9_gov.get("next_required_action") == "blocked"
+            and g4_s9.get("next_action") == "blocked"
+            and g4_s9_stop.get("field") == "atomic_exchange"
+            and "aoci_maintain" in s9_action
+            and "restore the asset from Git" not in s9_action
+        )
+
+        c4_ok = ro_ok and settled_ok and r4_apply.get("status") == "applied" and al4 and blocked_ok and s9_ok
         record(
             g,
             "C4.receiptless-cas-leftover-settle-and-block",
             "PASS" if c4_ok else "FAIL",
             f"ro={ro_ok} settled={settled_ok} applied={r4_apply.get('status')} "
-            f"aligned={al4} blocked={blocked_ok}",
+            f"aligned={al4} blocked={blocked_ok} s9={s9_ok}",
         )
     finally:
         if s4 is not None:

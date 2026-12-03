@@ -138,10 +138,13 @@ All notable public changes to AOCI-CODE will be documented in this file.
   files behind. Read-only governance surfaces (`aoci verify`, `aoci check`,
   `aoci status`, and `aoci index agent guide`) now report `recovery_pending`
   (`pending_atomic_write`) when an unsettled `.aoci-cas.intent` or
-  `.aoci-cas.swap` sits beside a formal asset or `.aoci/baseline.json`, and
-  no-argument `aoci_maintain` settles content-proven receiptless leftovers
-  under the repository index lock while leaving unprovable swap-only or
-  corrupt exchange files blocked with accurate guidance.
+  `.aoci-cas.swap` sits beside a formal asset or `.aoci/baseline.json`;
+  ordinary `aoci_maintain` (no arguments, or `scope=code`/`scope=all`) settles
+  content-proven receiptless leftovers under the repository index lock—only
+  deleting exchange files and never modifying any guarded asset's bytes—while
+  explicit `scope=database`, `intent=cognition_optimization`, and `batch_id`
+  requests never settle them, and unprovable or content-changing leftovers stay
+  `blocked` with accurate guidance.
 
 ## v0.2.0-rc9
 

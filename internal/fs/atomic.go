@@ -451,6 +451,25 @@ func SettledAtomicWriteCASSHA256(targetPath string) (sha string, pending bool, e
 	}
 }
 
+// CanSettleAtomicWriteCASWithoutContentChange reports whether targetPath has
+// pending .aoci-cas.{intent,swap} exchange files whose settlement would leave
+// targetPath's exact current bytes unchanged (so settling only deletes
+// exchange files and never replaces or modifies targetPath).
+func CanSettleAtomicWriteCASWithoutContentChange(targetPath string) (settleable bool, pending bool) {
+	settledSHA, isPending, err := SettledAtomicWriteCASSHA256(targetPath)
+	if !isPending {
+		return false, false
+	}
+	if err != nil {
+		return false, true
+	}
+	currentSHA, curErr := atomicFileSHA256(targetPath)
+	if curErr != nil || settledSHA != currentSHA {
+		return false, true
+	}
+	return true, true
+}
+
 func atomicCASLockPath(targetPath string) string {
 	digest := sha256.Sum256([]byte(targetPath))
 	return filepath.Join(atomicCASLockDir(), hex.EncodeToString(digest[:])+".lock")
