@@ -999,8 +999,8 @@ def group_d(bigfx=None):
            f"status={rB.get('status')} code={fB.get('code')} next={nxtB[:80]} act={actB[:80]} after_aligned={mB2.get('aligned')}")
     sA.close(); sB.close()
 
-    # D5 (#241): live process holds .aoci/lock past the 10s acquire timeout;
-    # update must stop with write_conflict carrying holder pid/created_at, no non-localized leak, and re-maintain guidance.
+    # D5 (#241): live holder vs dead (SIGKILL) holder lock-timeout diagnostics.
+    d5_start = time.monotonic()
     with open(os.path.join(fx, "pkg", "f008.go"), "a") as f:
         f.write("\nfunc F008b() int { return 2008 }\n")
     sL = Session(fx)
@@ -1026,9 +1026,46 @@ def group_d(bigfx=None):
     msgL = fL.get("message") or ""
     actL = fL.get("safe_repair_action") or ""
     nxtL = rL.get("next_action") or ""
+
+    # Dead-owner check: SIGKILL the holder process while lock is still fresh (< 60s stale window).
+    dead_holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    dead_pid = dead_holder.pid
+    dead_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with open(lock_path, "w") as lf:
+        json.dump({"pid": dead_pid, "token": "bb-dead-lock", "created_at": dead_ts}, lf)
+    dead_holder.kill()
+    dead_holder.wait(timeout=5)
+    scan_proc = subprocess.Popen(
+        [BIN, "--repo", fx, "--json", "scan", "--force"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        rD, tD, _ = submit_batch(sL, mL)
+        scan_out, _ = scan_proc.communicate(timeout=20)
+        scan_rc = scan_proc.returncode
+    finally:
+        if scan_proc.poll() is None:
+            scan_proc.kill()
+            scan_proc.wait(timeout=5)
+        try:
+            os.remove(lock_path)
+        except FileNotFoundError:
+            pass
+    fD = (rD.get("findings") or [{}])[0]
+    msgD = fD.get("message") or ""
+    actD = fD.get("safe_repair_action") or ""
+    nxtD = rD.get("next_action") or ""
+    m_rem = re.search(r"in about (\d+)s", msgD)
+    rem_sec = int(m_rem.group(1)) if m_rem else 0
+    try:
+        scan_json = json.loads(scan_out)
+    except Exception:
+        scan_json = {}
+
     mL2, _, _ = maintain(sL)
     rL2, _, _ = submit_batch(sL, mL2)
     alL, _ = fixture_aligned(fx)
+    d5_elapsed = time.monotonic() - d5_start
     ok_d5 = (
         rL.get("status") == "stopped"
         and rL.get("formal_writes_started") is False
@@ -1036,16 +1073,33 @@ def group_d(bigfx=None):
         and fL.get("code") == "write_conflict"
         and f"pid={holder.pid}" in msgL
         and holder_ts in msgL
+        and "no longer exists" not in msgL
         and "non-localized diagnostic" not in msgL
         and "aoci_maintain" in nxtL
+        and "Another session is currently writing" in nxtL
         and "Preserve the current state" not in nxtL
         and "aoci_maintain" in actL
         and "resubmit the same complete batch" not in actL
+        and rD.get("status") == "stopped"
+        and rD.get("formal_writes_started") is False
+        and rD.get("applied") == 0
+        and fD.get("code") == "write_conflict"
+        and f"pid={dead_pid}" in msgD
+        and "no longer exists" in msgD
+        and rem_sec > 0
+        and "non-localized diagnostic" not in msgD
+        and "already exited" in nxtD
+        and "aoci_maintain" in nxtD
+        and "aoci_maintain" in actD
+        and scan_rc == 10
+        and scan_json.get("error_code") == "index_lock_timeout"
+        and f"pid={dead_pid}" in (scan_json.get("message") or "")
+        and "no longer exists" in (scan_json.get("message") or "")
         and rL2.get("status") == "applied"
         and alL
     )
-    record(g, "D5.live-lock-timeout-guidance", "PASS" if ok_d5 else "FAIL",
-           f"status={rL.get('status')} msg={msgL[:100]} next={nxtL[:60]} act={actL[:60]} recovered={alL}")
+    record(g, "D5.live-and-dead-lock-timeout-guidance", "PASS" if ok_d5 else "FAIL",
+           f"elapsed={d5_elapsed:.1f}s live_pid={holder.pid} dead_pid={dead_pid} rem_sec={rem_sec} scan_code={scan_json.get('error_code')} scan_rc={scan_rc} recovered={alL}")
     sL.close()
 
     # D2: REAL index-byte change mid-chain must fail closed (overview_snapshot_changed)

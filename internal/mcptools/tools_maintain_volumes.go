@@ -1105,12 +1105,7 @@ var beforePlanRecordsCheck = func(string) {}
 // retrying, any other failure (a read-only .aoci, a permission error) is not.
 func maintainLockFailure(lockErr error) *Fail {
 	if errors.Is(lockErr, afs.ErrLockTimeout) {
-		return &Fail{
-			Code:         errWriteConflict,
-			Msg:          formatLockTimeoutMessage(lockErr),
-			Hint:         writeMessage("entry.batch.hint.lock_timeout"),
-			ConflictKind: writeConflictLockTimeout,
-		}
+		return lockTimeoutFail(lockErr)
 	}
 	return &Fail{
 		Code: errInternal,

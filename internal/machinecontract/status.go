@@ -15,6 +15,10 @@ const ActionCallNoArgumentMaintainForCurrentMachineBatch = "call_no_argument_aoc
 // MaintainReasonSnapshotChanged identifies a reload that exhausted its attempts.
 const MaintainReasonSnapshotChanged = "maintain_snapshot_changed"
 
+// ErrorCodeIndexLockTimeout is the stable CLI JSON error_code when acquiring
+// the shared repository index write lock times out (exit code stays ExitInternal).
+const ErrorCodeIndexLockTimeout = "index_lock_timeout"
+
 // CodeDriftStatus reports whether Code drift lists were evaluated against the
 // active Managed Scope and Baseline or skipped because a governance blocker
 // stopped evaluation before drift comparison ran.

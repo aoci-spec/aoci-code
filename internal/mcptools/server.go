@@ -63,24 +63,26 @@ const (
 type writeConflictKind string
 
 const (
-	writeConflictNone        writeConflictKind = ""
-	writeConflictPlanStale   writeConflictKind = "concurrent_plan_stale"
-	writeConflictLockTimeout writeConflictKind = "concurrent_lock_timeout"
+	writeConflictNone                 writeConflictKind = ""
+	writeConflictPlanStale            writeConflictKind = "concurrent_plan_stale"
+	writeConflictLockTimeout          writeConflictKind = "concurrent_lock_timeout"
+	writeConflictLockTimeoutDeadOwner writeConflictKind = "concurrent_lock_timeout_dead_owner"
 )
 
 // Fail is a classified error (classification code + actionable explanation + next-step suggestion), the structured source of truth for error information,
 // rendered separately by the MCP handler and the CLI caller; cross-package comparisons use the Code string literal
 // (its values are the constants above, a stable contract that appears on the first line of the outward error wording).
 type Fail struct {
-	Code                string
-	Msg                 string
-	Hint                string
-	Findings            []cognition.RepairFinding
-	Repairable          bool
-	FormalWritesStarted bool
-	GlobalStop          *GlobalStopFacts
-	CodePlan            *codebatch.Plan
-	ConflictKind        writeConflictKind
+	Code                      string
+	Msg                       string
+	Hint                      string
+	Findings                  []cognition.RepairFinding
+	Repairable                bool
+	FormalWritesStarted       bool
+	GlobalStop                *GlobalStopFacts
+	CodePlan                  *codebatch.Plan
+	ConflictKind              writeConflictKind
+	LockStaleRemainingSeconds int
 }
 
 // GlobalStopFacts describes an asset-level prerequisite failure that no

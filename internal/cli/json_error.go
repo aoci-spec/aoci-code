@@ -9,6 +9,9 @@ import (
 	"errors"
 	"io"
 	"runtime"
+
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
 
 const cliJSONErrorVersion = 1
@@ -102,6 +105,9 @@ func classifyCLIErrorCode(
 		if exitErr.MachineCode != "" {
 			return exitErr.MachineCode
 		}
+		if errors.Is(err, afs.ErrLockTimeout) {
+			return machinecontract.ErrorCodeIndexLockTimeout
+		}
 
 		switch exitErr.Code {
 		case ExitDrift:
@@ -113,6 +119,10 @@ func classifyCLIErrorCode(
 		case ExitInternal:
 			return "internal"
 		}
+	}
+
+	if errors.Is(err, afs.ErrLockTimeout) {
+		return machinecontract.ErrorCodeIndexLockTimeout
 	}
 
 	switch exitCode {

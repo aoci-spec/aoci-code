@@ -1765,12 +1765,7 @@ func reconcileCognitionVolumeBatch(root, source string, plan *atomicBatchPlan, r
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
 		if errors.Is(err, afs.ErrLockTimeout) {
-			return "", false, &Fail{
-				Code:         errWriteConflict,
-				Msg:          formatLockTimeoutMessage(err),
-				Hint:         writeMessage("entry.batch.hint.lock_timeout"),
-				ConflictKind: writeConflictLockTimeout,
-			}
+			return "", false, lockTimeoutFail(err)
 		}
 		return "", false, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.reconcile_lock_failed", localeSafeWriteDetail(err.Error()))}
 	}

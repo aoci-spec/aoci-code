@@ -16,6 +16,7 @@ package fs
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -520,8 +521,154 @@ func TestLockTimeoutErrorCarriesHolderFactsAndSanitizesTimestamp(t *testing.T) {
 	}
 
 	// Malformed created_at containing terminal escape sequences must be dropped.
-	pid, createdAt := parseLockOwnerDiagnostic([]byte(`{"pid":999,"token":"t","created_at":"\u001b[31m2026-01-01\n"}`))
-	if pid != 999 || createdAt != "" {
-		t.Fatalf("malformed created_at must be rejected: pid=%d createdAt=%q", pid, createdAt)
+	pid, createdAt, createdTime := parseLockOwnerDiagnostic([]byte(`{"pid":999,"token":"t","created_at":"\u001b[31m2026-01-01\n"}`))
+	if pid != 999 || createdAt != "" || !createdTime.IsZero() {
+		t.Fatalf("malformed created_at must be rejected: pid=%d createdAt=%q createdTime=%v", pid, createdAt, createdTime)
 	}
+}
+
+func TestLockTimeoutErrorDistinguishesLiveDeadAndUnknownOwners(t *testing.T) {
+	t.Run("live_owner", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), ".aoci", "lock")
+		l1, err := acquireLockWith(p, time.Second, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l1.Release()
+
+		_, err2 := acquireLockWith(p, 80*time.Millisecond, time.Minute)
+		var timeoutErr *LockTimeoutError
+		if !errors.As(err2, &timeoutErr) {
+			t.Fatalf("expected *LockTimeoutError, got %T (%v)", err2, err2)
+		}
+		if timeoutErr.HolderDead {
+			t.Fatalf("live holder must not be reported dead: %+v", timeoutErr)
+		}
+		if timeoutErr.StaleRemainingSeconds != 0 {
+			t.Fatalf("live holder must not report stale remaining seconds: %+v", timeoutErr)
+		}
+		if strings.Contains(timeoutErr.Error(), "no longer exists") {
+			t.Fatalf("live holder error must not claim holder exited: %q", timeoutErr.Error())
+		}
+	})
+
+	t.Run("dead_owner_within_stale_window", func(t *testing.T) {
+		prev := lockProcessIdentity
+		lockProcessIdentity = func(pid int) (string, bool, bool) {
+			if pid == 987654 {
+				return "", false, true
+			}
+			return prev(pid)
+		}
+		t.Cleanup(func() { lockProcessIdentity = prev })
+
+		p := filepath.Join(t.TempDir(), ".aoci", "lock")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		createdAt := time.Now().UTC().Format(time.RFC3339)
+		body := fmt.Sprintf(`{"pid":987654,"token":"dead-tok","created_at":%q}`, createdAt)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := acquireLockWith(p, 80*time.Millisecond, time.Minute)
+		var timeoutErr *LockTimeoutError
+		if !errors.As(err, &timeoutErr) {
+			t.Fatalf("expected *LockTimeoutError, got %T (%v)", err, err)
+		}
+		if !timeoutErr.HolderDead {
+			t.Fatalf("dead holder must set HolderDead=true: %+v", timeoutErr)
+		}
+		if timeoutErr.HolderPID != 987654 {
+			t.Fatalf("expected HolderPID=987654, got %d", timeoutErr.HolderPID)
+		}
+		if timeoutErr.StaleRemainingSeconds <= 0 || timeoutErr.StaleRemainingSeconds > 60 {
+			t.Fatalf("expected positive StaleRemainingSeconds <= 60, got %d", timeoutErr.StaleRemainingSeconds)
+		}
+		if !strings.Contains(timeoutErr.Error(), "exited") || !strings.Contains(timeoutErr.Error(), "automatic reclaim in ~") {
+			t.Fatalf("dead holder error missing expected facts: %q", timeoutErr.Error())
+		}
+	})
+
+	t.Run("dead_owner_missing_created_at_omits_remaining", func(t *testing.T) {
+		prev := lockProcessIdentity
+		lockProcessIdentity = func(pid int) (string, bool, bool) {
+			if pid == 987653 {
+				return "", false, true
+			}
+			return prev(pid)
+		}
+		t.Cleanup(func() { lockProcessIdentity = prev })
+
+		p := filepath.Join(t.TempDir(), ".aoci", "lock")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(`{"pid":987653,"token":"dead-no-ts"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := acquireLockWith(p, 80*time.Millisecond, time.Minute)
+		var timeoutErr *LockTimeoutError
+		if !errors.As(err, &timeoutErr) {
+			t.Fatalf("expected *LockTimeoutError, got %T (%v)", err, err)
+		}
+		if !timeoutErr.HolderDead {
+			t.Fatalf("dead holder must set HolderDead=true: %+v", timeoutErr)
+		}
+		if timeoutErr.StaleRemainingSeconds != 0 {
+			t.Fatalf("missing created_at must omit remaining seconds, got %d", timeoutErr.StaleRemainingSeconds)
+		}
+		if !strings.Contains(timeoutErr.Error(), "exited") || strings.Contains(timeoutErr.Error(), "automatic reclaim in ~") {
+			t.Fatalf("dead holder without timestamp had wrong wording: %q", timeoutErr.Error())
+		}
+	})
+
+	t.Run("unknown_or_missing_identity_stays_live", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			identity string
+			alive    bool
+			known    bool
+			fileID   string
+		}{
+			{name: "unknown_process_status", identity: "", alive: false, known: false, fileID: "proc-start:123"},
+			{name: "missing_recorded_identity", identity: "proc-start:999", alive: true, known: true, fileID: ""},
+			{name: "missing_current_identity", identity: "", alive: true, known: true, fileID: "proc-start:123"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				prev := lockProcessIdentity
+				lockProcessIdentity = func(pid int) (string, bool, bool) {
+					if pid == 987652 {
+						return tc.identity, tc.alive, tc.known
+					}
+					return prev(pid)
+				}
+				t.Cleanup(func() { lockProcessIdentity = prev })
+
+				p := filepath.Join(t.TempDir(), ".aoci", "lock")
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				createdAt := time.Now().UTC().Format(time.RFC3339)
+				body := fmt.Sprintf(`{"pid":987652,"token":"uncertain","created_at":%q,"process_identity":%q}`, createdAt, tc.fileID)
+				if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+
+				_, err := acquireLockWith(p, 80*time.Millisecond, time.Minute)
+				var timeoutErr *LockTimeoutError
+				if !errors.As(err, &timeoutErr) {
+					t.Fatalf("expected *LockTimeoutError, got %T (%v)", err, err)
+				}
+				if timeoutErr.HolderDead {
+					t.Fatalf("uncertain identity must stay non-dead: %+v", timeoutErr)
+				}
+				if timeoutErr.StaleRemainingSeconds != 0 {
+					t.Fatalf("uncertain identity must not emit remaining seconds: %+v", timeoutErr)
+				}
+			})
+		}
+	})
 }

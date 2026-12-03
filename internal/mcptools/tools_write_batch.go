@@ -254,6 +254,18 @@ func formatLockTimeoutMessage(lockErr error) string {
 			return writeMessage("entry.batch.lock_timeout_stale_dir")
 		}
 		timeoutText := timeoutErr.Timeout.String()
+		if timeoutErr.HolderDead {
+			switch {
+			case timeoutErr.HolderPID > 0 && timeoutErr.StaleRemainingSeconds > 0:
+				return writeMessage("entry.batch.lock_timeout_dead_holder_wait", timeoutText, timeoutErr.HolderPID, timeoutErr.StaleRemainingSeconds)
+			case timeoutErr.HolderPID > 0:
+				return writeMessage("entry.batch.lock_timeout_dead_holder", timeoutText, timeoutErr.HolderPID)
+			case timeoutErr.StaleRemainingSeconds > 0:
+				return writeMessage("entry.batch.lock_timeout_dead_wait", timeoutText, timeoutErr.StaleRemainingSeconds)
+			default:
+				return writeMessage("entry.batch.lock_timeout_dead", timeoutText)
+			}
+		}
 		if timeoutErr.HolderPID > 0 && timeoutErr.HolderCreatedAt != "" {
 			return writeMessage("entry.batch.lock_timeout_holder", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderCreatedAt)
 		}
@@ -267,6 +279,29 @@ func formatLockTimeoutMessage(lockErr error) string {
 	return writeMessage("entry.batch.lock_timeout_generic")
 }
 
+func lockTimeoutFail(lockErr error) *Fail {
+	kind := writeConflictLockTimeout
+	hint := writeMessage("entry.batch.hint.lock_timeout")
+	remaining := 0
+	var timeoutErr *afs.LockTimeoutError
+	if errors.As(lockErr, &timeoutErr) && timeoutErr.HolderDead {
+		kind = writeConflictLockTimeoutDeadOwner
+		remaining = timeoutErr.StaleRemainingSeconds
+		if remaining > 0 {
+			hint = writeMessage("entry.batch.hint.lock_timeout_dead_wait", remaining)
+		} else {
+			hint = writeMessage("entry.batch.hint.lock_timeout_dead")
+		}
+	}
+	return &Fail{
+		Code:                      errWriteConflict,
+		Msg:                       formatLockTimeoutMessage(lockErr),
+		Hint:                      hint,
+		ConflictKind:              kind,
+		LockStaleRemainingSeconds: remaining,
+	}
+}
+
 // commitAtomicBatch performs one CAS and one AtomicWrite inside one write-lock critical section.
 func commitAtomicBatch(
 	root,
@@ -277,12 +312,7 @@ func commitAtomicBatch(
 	lock, lockErr := afs.AcquireIndexLock(root)
 	if lockErr != nil {
 		if errors.Is(lockErr, afs.ErrLockTimeout) {
-			return "", false, &Fail{
-				Code:         errWriteConflict,
-				Msg:          formatLockTimeoutMessage(lockErr),
-				Hint:         writeMessage("entry.batch.hint.lock_timeout"),
-				ConflictKind: writeConflictLockTimeout,
-			}
+			return "", false, lockTimeoutFail(lockErr)
 		}
 		return "", false, &Fail{
 			Code: errInternal,

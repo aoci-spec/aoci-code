@@ -108,6 +108,66 @@ func TestLockTimeoutGuidanceCarriesHolderFactsAndAvoidsNonLocalizedLeak(t *testi
 	}
 }
 
+func TestDeadOwnerLockTimeoutGuidanceDistinguishesExitedHolderInBothLocales(t *testing.T) {
+	deadWithWait := &afs.LockTimeoutError{
+		Timeout:               10 * time.Second,
+		LockPath:              "/repo/.aoci/lock",
+		HolderPID:             42424,
+		HolderDead:            true,
+		StaleRemainingSeconds: 45,
+	}
+	deadNoWait := &afs.LockTimeoutError{
+		Timeout:    10 * time.Second,
+		LockPath:   "/repo/.aoci/lock",
+		HolderPID:  42424,
+		HolderDead: true,
+	}
+	for _, locale := range []string{textassets.DefaultLocale, textassets.LegacyLocale} {
+		t.Run(locale, func(t *testing.T) {
+			previous := textassets.ActiveLocale()
+			textassets.SetActiveLocale(locale)
+			t.Cleanup(func() { textassets.SetActiveLocale(previous) })
+
+			failWait := lockTimeoutFail(deadWithWait)
+			if failWait.Code != errWriteConflict || failWait.ConflictKind != writeConflictLockTimeoutDeadOwner {
+				t.Fatalf("dead owner must carry writeConflictLockTimeoutDeadOwner, got %#v", failWait)
+			}
+			if failWait.LockStaleRemainingSeconds != 45 {
+				t.Fatalf("expected LockStaleRemainingSeconds=45, got %d", failWait.LockStaleRemainingSeconds)
+			}
+			if !strings.Contains(failWait.Msg, "pid=42424") || !strings.Contains(failWait.Msg, "45") {
+				t.Fatalf("dead owner msg must include pid and remaining seconds, got %q", failWait.Msg)
+			}
+			if strings.Contains(failWait.Msg, "non-localized diagnostic") || strings.Contains(failWait.Msg, "未本地化") {
+				t.Fatalf("dead owner msg leaked non-localized diagnostic: %q", failWait.Msg)
+			}
+			if !strings.Contains(failWait.Hint, "aoci_maintain") || !strings.Contains(failWait.Hint, "45") {
+				t.Fatalf("dead owner hint must mention remaining wait and aoci_maintain, got %q", failWait.Hint)
+			}
+			if locale == textassets.DefaultLocale {
+				if !strings.Contains(failWait.Msg, "no longer exists") || strings.Contains(failWait.Hint, "Another process is writing") {
+					t.Fatalf("en-US dead owner wording must distinguish exited holder: msg=%q hint=%q", failWait.Msg, failWait.Hint)
+				}
+			} else {
+				if !strings.Contains(failWait.Msg, "已退出") || strings.Contains(failWait.Hint, "另一进程正在写入") {
+					t.Fatalf("zh-CN dead owner wording must distinguish exited holder: msg=%q hint=%q", failWait.Msg, failWait.Hint)
+				}
+			}
+
+			failNoWait := lockTimeoutFail(deadNoWait)
+			if failNoWait.ConflictKind != writeConflictLockTimeoutDeadOwner || failNoWait.LockStaleRemainingSeconds != 0 {
+				t.Fatalf("dead owner without remaining seconds had unexpected fail: %#v", failNoWait)
+			}
+			if !strings.Contains(failNoWait.Msg, "pid=42424") || strings.Contains(failNoWait.Msg, "in about ") || strings.Contains(failNoWait.Msg, "约 ") {
+				t.Fatalf("dead owner without remaining seconds must omit remaining-time estimate: %q", failNoWait.Msg)
+			}
+			if !strings.Contains(failNoWait.Hint, "aoci_maintain") {
+				t.Fatalf("dead owner without remaining seconds must still guide to aoci_maintain: %q", failNoWait.Hint)
+			}
+		})
+	}
+}
+
 func TestThirdPartyConflictKeepsConservativeStopGuidance(t *testing.T) {
 	root := buildLargeCodeCandidateRepo(t, 1)
 	session := connectMCPClient(t, root)

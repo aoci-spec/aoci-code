@@ -74,6 +74,13 @@ func init() {
 				}
 				lock, lockErr := afs.AcquireIndexLock(root)
 				if lockErr != nil {
+					if errors.Is(lockErr, afs.ErrLockTimeout) {
+						return &ExitError{
+							Code:        ExitInternal,
+							MachineCode: machinecontract.ErrorCodeIndexLockTimeout,
+							Err:         lockErr,
+						}
+					}
 					return &ExitError{Code: ExitInternal, Err: errors.New(cliMessage("scan.lock_error", lockErr))}
 				}
 				defer lock.Release()

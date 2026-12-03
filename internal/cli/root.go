@@ -34,6 +34,8 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/buildinfo"
 	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/textassets"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -785,6 +787,12 @@ func localizedCLIErrorMessage(err error, code int) string {
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, afs.ErrLockTimeout) {
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.MachineCode == "" || exitErr.MachineCode == machinecontract.ErrorCodeIndexLockTimeout {
+			return formatCLILockTimeoutMessage(err)
+		}
+	}
 	message := err.Error()
 	if exit, ok := err.(*ExitError); ok && exit.Msg != "" && exit.renderedLocale == textassets.ActiveLocale() {
 		return message
@@ -808,6 +816,35 @@ func localizedCLIErrorMessage(err error, code int) string {
 		localized += " " + cliMessage("cli.localized_error.preserved_facts", facts)
 	}
 	return localized
+}
+
+func formatCLILockTimeoutMessage(err error) string {
+	var timeoutErr *afs.LockTimeoutError
+	if errors.As(err, &timeoutErr) {
+		if timeoutErr.StaleDirNoCAS {
+			return cliMessage("cli.lock_timeout.stale_dir")
+		}
+		timeoutText := timeoutErr.Timeout.String()
+		if timeoutErr.HolderDead {
+			switch {
+			case timeoutErr.HolderPID > 0 && timeoutErr.StaleRemainingSeconds > 0:
+				return cliMessage("cli.lock_timeout.dead_holder_wait", timeoutText, timeoutErr.HolderPID, timeoutErr.StaleRemainingSeconds)
+			case timeoutErr.HolderPID > 0:
+				return cliMessage("cli.lock_timeout.dead_holder", timeoutText, timeoutErr.HolderPID)
+			case timeoutErr.StaleRemainingSeconds > 0:
+				return cliMessage("cli.lock_timeout.dead_wait", timeoutText, timeoutErr.StaleRemainingSeconds)
+			default:
+				return cliMessage("cli.lock_timeout.dead")
+			}
+		}
+		if timeoutErr.HolderPID > 0 && timeoutErr.HolderCreatedAt != "" {
+			return cliMessage("cli.lock_timeout.live_holder", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderCreatedAt)
+		}
+		if timeoutErr.HolderPID > 0 {
+			return cliMessage("cli.lock_timeout.live_holder_pid", timeoutText, timeoutErr.HolderPID)
+		}
+	}
+	return cliMessage("cli.lock_timeout.live")
 }
 
 func localizedCLIDiagnostics(data []byte) []byte {
