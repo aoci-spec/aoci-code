@@ -14,6 +14,16 @@ All notable public changes to AOCI-CODE will be documented in this file.
   visible native Chinese error text and paths. A preimage CAS conflict (another
   writer changed the index first) is not one of these operations and keeps its
   existing message (Refs #224; thanks to `@enqiang` for PR #233).
+- Parallel sibling batches of one logical plan serialize on the index lock
+  (L4). A sibling whose pre-lock check found the plan or Volume preimage
+  stale, because another sibling of the same plan had written its Volume but
+  not yet its applied record, used to stop with
+  `code_candidate_volume_preimage_stale` without taking the lock. It now
+  re-plans and commits under the same lock hold, proving the latest state by
+  replay; a genuine external change still fails closed with the same answer.
+  Single, optimization and database batches, and previews, are unchanged.
+  (Held out of rc10 after a Windows-only test mismatch, since traced to the
+  test comparing two fixtures whose batches were cut differently.)
 
 ## v0.2.0-rc10
 
