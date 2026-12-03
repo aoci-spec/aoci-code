@@ -331,7 +331,14 @@ outlives Host compactions, so the server records what the Host cannot:
 - a context_compaction declared with a fresh refresh_event_id while an attempt
   is open is an interruption. It sets the Host-capacity verdict to the
   attempt's estimated tokens (the smallest interrupted size wins) and closes
-  the attempt;
+  the attempt. If the server itself had already rejected a continuation of
+  that exact open delivery (overview_cursor_chain_mismatch,
+  overview_cursor_invalid, or overview_snapshot_changed), closing that damaged
+  attempt records overview_delivery_interrupted with that fault as its result
+  instead of host_context_capacity_exceeded, does not set or strengthen the
+  verdict, and lets the new compaction reload deliver normally; only that
+  damaged attempt is exempt, and rejections on another owner's, forged, or
+  unrelated delivery never mark it;
 - while a declared context_compaction is pending and the verdict covers a scope
   at least as large as the requested one, a fresh complete request answers
   delivery_mode=capacity_stop with

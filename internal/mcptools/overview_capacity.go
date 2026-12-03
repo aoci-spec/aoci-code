@@ -36,12 +36,14 @@ import (
 // declared context_compaction refresh was pending. It closes when a confirmed,
 // attested delivery or a capacity stop consumes the pending events.
 type compactionDeliveryAttempt struct {
-	Owner           volumeDeliveryOwner
-	ChainID         string
-	ScopeIdentity   string
-	EstimatedTokens int
-	ChunkCount      int
-	ChunksServed    int
+	Owner            volumeDeliveryOwner
+	DeliveryID       string
+	ChainID          string
+	ScopeIdentity    string
+	EstimatedTokens  int
+	ChunkCount       int
+	ChunksServed     int
+	NonCapacityFault string
 }
 
 // hostCapacityVerdict is what this server session learned about the Host: the
@@ -88,6 +90,7 @@ type hostCapacityInterruption struct {
 	ChunksServed    int
 	ChunkCount      int
 	EventID         string
+	Result          string
 }
 
 // overviewDeliveryPlan is what a fresh complete delivery of one scope would
@@ -140,11 +143,23 @@ func planOverviewDelivery(framed framedOverviewBody, sequence []overviewChalleng
 // noteCompactionDeclaration runs at the top of evaluate, before the request's
 // own reasons join the pending set: a context_compaction declared with a
 // fresh event while a compaction reload is still open is the interruption.
+// If the server itself rejected a continuation of that exact open attempt
+// (cursor mismatch/invalid or snapshot change), closing it records that
+// non-capacity fault without setting or strengthening the capacity verdict so
+// the next reload delivers normally (#236).
 // The caller holds session.mu.
 func (session *cognitionRefreshSession) noteCompactionDeclaration(owner volumeDeliveryOwner, hostReasons []string, eventID string) *hostCapacityInterruption {
 	attempt := session.compactionAttempt
 	if attempt == nil || attempt.Owner != owner || !session.newCompactionEvent(owner, hostReasons, eventID) {
 		return nil
+	}
+	if attempt.NonCapacityFault != "" {
+		session.compactionAttempt = nil
+		return &hostCapacityInterruption{
+			ChainID: attempt.ChainID, EstimatedTokens: attempt.EstimatedTokens,
+			ChunksServed: attempt.ChunksServed, ChunkCount: attempt.ChunkCount,
+			EventID: eventID, Result: attempt.NonCapacityFault,
+		}
 	}
 	verdict := session.capacity
 	if verdict == nil || verdict.Owner != owner {
@@ -163,7 +178,45 @@ func (session *cognitionRefreshSession) noteCompactionDeclaration(owner volumeDe
 	session.compactionAttempt = nil
 	return &hostCapacityInterruption{
 		ChainID: attempt.ChainID, EstimatedTokens: attempt.EstimatedTokens,
-		ChunksServed: attempt.ChunksServed, ChunkCount: attempt.ChunkCount, EventID: eventID,
+		ChunksServed: attempt.ChunksServed, ChunkCount: attempt.ChunkCount,
+		EventID: eventID, Result: machinecontract.OverviewFallbackHostContextCapacityExceeded,
+	}
+}
+
+func isNonCapacityContinuationFault(code string) bool {
+	switch code {
+	case "overview_cursor_chain_mismatch", "overview_cursor_invalid", "overview_snapshot_changed":
+		return true
+	default:
+		return false
+	}
+}
+
+// noteContinuationFault marks the owner's active compaction reload attempt as
+// damaged by a server-observed continuation rejection. Only a rejection bound
+// to that exact owner and retained delivery ID can mark the attempt; foreign
+// owners, forged delivery IDs, and other deliveries leave it untouched (#236).
+func (session *cognitionRefreshSession) noteContinuationFault(owner volumeDeliveryOwner, deliveryID, fault string) {
+	if session == nil || deliveryID == "" || !isNonCapacityContinuationFault(fault) {
+		return
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	session.noteContinuationFaultLocked(owner, deliveryID, fault)
+}
+
+// noteContinuationFaultLocked is the lock-held form of noteContinuationFault.
+// The caller holds session.mu.
+func (session *cognitionRefreshSession) noteContinuationFaultLocked(owner volumeDeliveryOwner, deliveryID, fault string) {
+	if session == nil || deliveryID == "" || !isNonCapacityContinuationFault(fault) {
+		return
+	}
+	attempt := session.compactionAttempt
+	if attempt == nil || attempt.Owner != owner || attempt.DeliveryID == "" || attempt.DeliveryID != deliveryID {
+		return
+	}
+	if attempt.NonCapacityFault == "" {
+		attempt.NonCapacityFault = fault
 	}
 }
 
@@ -184,12 +237,12 @@ func (session *cognitionRefreshSession) canFinishCompaction(owner volumeDelivery
 // noteFreshDelivery records the delivery chain a fresh complete request just
 // started. Under a pending compaction refresh it opens (or replaces) the
 // compaction reload attempt. The caller holds session.mu.
-func (session *cognitionRefreshSession) noteFreshDelivery(owner volumeDeliveryOwner, chainID string, plan overviewDeliveryPlan, chunkIndex int) {
+func (session *cognitionRefreshSession) noteFreshDelivery(owner volumeDeliveryOwner, deliveryID, chainID string, plan overviewDeliveryPlan, chunkIndex int) {
 	if !session.compactionPendingFor(owner) {
 		return
 	}
 	session.compactionAttempt = &compactionDeliveryAttempt{
-		Owner:   owner,
+		Owner: owner, DeliveryID: deliveryID,
 		ChainID: chainID, ScopeIdentity: plan.ScopeIdentity,
 		EstimatedTokens: plan.EstimatedTokens, ChunkCount: plan.ChunkCount, ChunksServed: chunkIndex,
 	}
@@ -266,7 +319,7 @@ func (session *cognitionRefreshSession) capacityStopMatches(owner volumeDelivery
 // never lower the verdict. A later chunk advances the attempt; a proof half
 // for its body closes it, since the Host then held every chunk.
 // The caller holds session.mu.
-func (session *cognitionRefreshSession) noteDeliveryChain(owner volumeDeliveryOwner, delivery *overviewRendered, bodySHA256 string, fresh, fullScope bool, reasons []string, estimatedTokens int) {
+func (session *cognitionRefreshSession) noteDeliveryChain(owner volumeDeliveryOwner, deliveryID string, delivery *overviewRendered, bodySHA256 string, fresh, fullScope bool, reasons []string, estimatedTokens int) {
 	chainID := session.deliveryChainID(bodySHA256, fresh)
 	delivery.Facts.ChainID = chainID
 	delivery.Facts.RefreshReasons = append([]string(nil), reasons...)
@@ -296,7 +349,7 @@ func (session *cognitionRefreshSession) noteDeliveryChain(owner volumeDeliveryOw
 	}
 	if fresh {
 		if fullScope {
-			session.noteFreshDelivery(owner, chainID, overviewDeliveryPlan{
+			session.noteFreshDelivery(owner, deliveryID, chainID, overviewDeliveryPlan{
 				ScopeIdentity: delivery.Facts.IndexSHA256, EstimatedTokens: estimatedTokens,
 				ChunkCount: delivery.Facts.ChunkCount,
 			}, delivery.Facts.ChunkIndex)

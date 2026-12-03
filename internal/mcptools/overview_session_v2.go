@@ -347,6 +347,9 @@ func deliveryCompleted(delivery overviewRendered, entry *volumeDelivery) bool {
 func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx, refresh *cognitionRefreshSession, entry *volumeDelivery, start time.Time) *mcp.CallToolResult {
 	if err := entry.guard.validate(root, loaded); err != nil {
 		refresh.deliveries.remove(entry)
+		if input.Cursor != "" {
+			refresh.noteContinuationFault(entry.owner, entry.id, "overview_snapshot_changed")
+		}
 		return overviewSnapshotFailure()
 	}
 	hostReasons, eventID, fail := normalizeRefreshInput(input)
@@ -374,6 +377,9 @@ func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx
 	ctx.Assessment = refresh.evaluateOverview(input, ctx.Receipt, entry.semantic, hostReasons, eventID, entry.owner)
 	delivery, err := renderOverviewDelivery(ctx, input, entry.tokens)
 	if err != nil {
+		if input.Cursor != "" {
+			refresh.noteContinuationFaultLocked(entry.owner, entry.id, err.Error())
+		}
 		return errResult(errBadArgs, err.Error(), "")
 	}
 	if overviewRenderedHook != nil {
@@ -381,6 +387,9 @@ func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx
 	}
 	if err := entry.guard.validate(root, loaded); err != nil {
 		refresh.deliveries.remove(entry)
+		if input.Cursor != "" {
+			refresh.noteContinuationFaultLocked(entry.owner, entry.id, "overview_snapshot_changed")
+		}
 		return overviewSnapshotFailure()
 	}
 	if err := rewriteVolumeCursor(&delivery, entry); err != nil {
@@ -403,7 +412,7 @@ func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx
 	// matters, because a confirmed complete delivery is the proof that clears
 	// the capacity verdict (#168).
 	fullScope := ctx.EffectiveScope == cognition.ScopeAll && ctx.Delta == nil
-	refresh.noteDeliveryChain(entry.owner, &delivery, ctx.Prepared.body.Receipt.BodySHA256, false, fullScope, ctx.Assessment.RefreshReasons, ctx.EstimatedTokens)
+	refresh.noteDeliveryChain(entry.owner, entry.id, &delivery, ctx.Prepared.body.Receipt.BodySHA256, false, fullScope, ctx.Assessment.RefreshReasons, ctx.EstimatedTokens)
 	refresh.recordAttestedDelivery(entry.owner, fullScope, ctx.Receipt, delivery.Attestation, entry.semantic.GovernanceAligned)
 	refresh.settleDeltaBase(ctx, delivery.Attestation)
 	ledger.Append(root, loaded.cfg.LedgerEnabled, delivery.Facts.ledgerEvent(time.Since(start).Milliseconds()))

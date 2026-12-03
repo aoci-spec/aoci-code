@@ -476,6 +476,33 @@ def group_a():
            "a confirmation counts only for a body sent to its end since the last fresh request"
            if not failed else f"failed={failed} replayed={replayed.get('host_delivery_status')}/{replayed.get('server_delivery_complete')}")
 
+    # A8: #236 — a server-rejected continuation cursor (1-char HMAC mismatch)
+    # on an open compaction reload must not poison the next fresh compaction
+    # declaration into capacity_stop; a subsequent fault-free interruption
+    # still trips capacity_stop.
+    s = Session(REAL)
+    first_a8 = chain(s, {"refresh_reasons": COMPACTION, "refresh_event_id": "a8-compact-1"})
+    cur_a8 = first_a8.get("next_cursor") or ""
+    bad_cur_a8 = cur_a8[:-1] + ("0" if cur_a8[-1:] != "0" else "1") if cur_a8 else ""
+    bad_text, bad_err = text_of(s.call("aoci_overview", {"cursor": bad_cur_a8}))
+    second_a8_text, second_a8_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a8-compact-2"}))
+    second_a8, _ = meta_and_body(second_a8_text)
+    third_a8_text, third_a8_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a8-compact-3"}))
+    third_a8 = parse_kv(third_a8_text)
+    s.close()
+    a8_checks = {
+        "first_chunked": first_a8.get("continuation_required") is True and bool(cur_a8),
+        "bad_cursor_rejected": is_rejection(bad_text, bad_err) and "overview_cursor_chain_mismatch" in bad_text,
+        "ev2_delivers_normally": not second_a8_err and second_a8 is not None and second_a8.get("chunk_index") == 1
+                                 and second_a8.get("delivery_mode") == "chunked_full",
+        "fault_free_ev3_still_stops": not third_a8_err and third_a8.get("delivery_mode") == "capacity_stop"
+                                      and third_a8.get("fallback_reason") == "host_context_capacity_exceeded",
+    }
+    a8_failed = [name for name, ok in a8_checks.items() if not ok]
+    record(g, "A8.cursor-rejection-does-not-trigger-capacity-stop", "PASS" if not a8_failed else "FAIL",
+           "bad cursor exempts only the damaged reload; fault-free interruption still stops"
+           if not a8_failed else f"failed={a8_failed} bad={bad_text[:80]} ev2={second_a8_text[:80]} ev3={third_a8_text[:80]}")
+
 # ================================================================ GROUP B (+A5)
 def group_b():
     """Write lifecycle on a 160-file fixture: establish, stale refresh, repair

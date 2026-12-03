@@ -85,11 +85,15 @@ func recordOverviewProofEvents(root string, enabled bool, input overviewIn, deli
 func recordCapacityEvents(root string, enabled bool, indexSHA256 string, interruption *hostCapacityInterruption, stop *hostCapacityFacts, plan overviewDeliveryPlan, reasons []string) {
 	if interruption != nil {
 		completed := false
+		result := interruption.Result
+		if result == "" {
+			result = machinecontract.OverviewFallbackHostContextCapacityExceeded
+		}
 		ledger.Append(root, enabled, ledger.Event{
 			Op: "overview_delivery_interrupted", Source: ledger.SourceAgent, IndexSHA256: indexSHA256,
 			DeliveryChainID: interruption.ChainID, ChunkIndex: interruption.ChunksServed, ChunkCount: interruption.ChunkCount,
 			DeliveryCompleted: &completed, EstimatedTokens: interruption.EstimatedTokens, RefreshEventID: interruption.EventID,
-			RefreshReasons: []string{machinecontract.RefreshReasonContextCompaction}, Result: machinecontract.OverviewFallbackHostContextCapacityExceeded,
+			RefreshReasons: []string{machinecontract.RefreshReasonContextCompaction}, Result: result,
 		})
 	}
 	if stop != nil {

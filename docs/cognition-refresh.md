@@ -219,7 +219,13 @@ fresh complete delivery of the whole scope started while a declared
 `context_compaction` was pending, followed by another fresh
 `context_compaction` declaration before the reload was proven. That
 interruption is the capacity verdict, sized at the interrupted reload's
-estimated tokens.
+estimated tokens. When the server itself already rejected a continuation of
+that exact open delivery (`overview_cursor_chain_mismatch`,
+`overview_cursor_invalid`, or `overview_snapshot_changed`), the next fresh
+`context_compaction` closes that damaged attempt with that fault in the Ledger
+instead of setting or strengthening the capacity verdict, so the new reload
+delivers normally; only that damaged attempt is exempt, and a later fault-free
+interruption still triggers the stop.
 
 From then on, until the Host confirms a complete delivery of a scope that
 large, a fresh request for a scope at least that large, made while a

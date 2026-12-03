@@ -46,18 +46,26 @@ func handleVolumeOverview(
 			return errResult(errBadArgs, "overview_cursor_invalid", "")
 		}
 		parts := strings.Split(input.Cursor, ":")
+		var entry *volumeDelivery
+		if len(parts) >= 2 {
+			entry = refreshSession.deliveries.lookup(parts[1], owner)
+		}
 		if len(parts) != 7 {
+			if entry != nil {
+				refreshSession.noteContinuationFault(owner, entry.id, "overview_cursor_invalid")
+			}
 			return errResult(errBadArgs, "overview_cursor_invalid", "")
 		}
-		entry := refreshSession.deliveries.lookup(parts[1], owner)
 		if entry == nil {
 			return errResult(errBadArgs, "overview_session_unavailable_restart_required", "")
 		}
 		legacy, err := entry.decode(input.Cursor)
 		if err != nil {
+			refreshSession.noteContinuationFault(owner, entry.id, err.Error())
 			return errResult(errBadArgs, err.Error(), "")
 		}
 		if entry.ctx.ScopeIdentity != view.ScopeIdentity || entry.ctx.RequestedScope != view.RequestedScope || entry.ctx.EffectiveScope != view.EffectiveScope || entry.tokens != loaded.cfg.OverviewDelivery.ChunkTokens {
+			refreshSession.noteContinuationFault(owner, entry.id, "overview_snapshot_changed")
 			return overviewSnapshotFailure()
 		}
 		input.Cursor = legacy
@@ -354,7 +362,7 @@ func handleVolumeOverview(
 	refreshSession.commitTransport(owner, view.RequestedScope, deliveryID, input, delivery.Facts)
 	refreshSession.recordCheckpointProof(owner, delivered, semantic.baselineSHA256, input, delivery.Facts)
 	fullScope := view.EffectiveScope == cognition.ScopeAll && deltaFacts == nil
-	refreshSession.noteDeliveryChain(owner, &delivery, framed.Receipt.BodySHA256, fresh, fullScope, assessment.RefreshReasons, estimatedTokens)
+	refreshSession.noteDeliveryChain(owner, deliveryID, &delivery, framed.Receipt.BodySHA256, fresh, fullScope, assessment.RefreshReasons, estimatedTokens)
 	refreshSession.recordAttestedDelivery(owner, fullScope, delivered, delivery.Attestation, markDelivered)
 	refreshSession.settleDeltaBase(renderCtx, delivery.Attestation)
 	ledger.Append(root, loaded.cfg.LedgerEnabled, delivery.Facts.ledgerEvent(time.Since(start).Milliseconds()))

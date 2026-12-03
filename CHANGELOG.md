@@ -2,6 +2,18 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- A compaction reload whose continuation the server itself rejected
+  (`overview_cursor_chain_mismatch`, `overview_cursor_invalid`, or
+  `overview_snapshot_changed`) no longer causes the next fresh
+  `context_compaction` declaration to set or strengthen the Host capacity
+  verdict (#236). Closing that damaged attempt records
+  `overview_delivery_interrupted` with the rejection reason instead of
+  `host_context_capacity_exceeded` and lets the new reload deliver normally;
+  only that damaged attempt is exempt, and rejections on foreign, forged, or
+  unrelated deliveries never mark it.
+
 ## v0.2.0-rc9
 
 The ninth 0.2.0 candidate follows the rc8 real-host rebuild of RuoYi-Vue-Plus
