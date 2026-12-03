@@ -258,7 +258,9 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: |
           CGO_ENABLED=0 go build ./cmd/aoci
-          go test -count=1 ./internal/fs ./internal/bootstrapapply ./internal/migrationapply ./internal/cognitionplan ./internal/scopechange ./internal/managedscope ./internal/cognitionbudget ./internal/onboarding ./internal/mcptools
+          # internal/mcptools alone takes 410-600 s on a Windows runner, so the
+          # default 10-minute go test timeout fails a slow runner (2026-12-04).
+          go test -count=1 -timeout 25m ./internal/fs ./internal/bootstrapapply ./internal/migrationapply ./internal/cognitionplan ./internal/scopechange ./internal/managedscope ./internal/cognitionbudget ./internal/onboarding ./internal/mcptools
 
 
   # 真机 Windows 跑整套故障注入场景: 锁的自愈、kill-during-apply、竞写、
