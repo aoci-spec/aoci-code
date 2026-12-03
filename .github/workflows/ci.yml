@@ -237,6 +237,8 @@ jobs:
         env:
           AOCI_BIN: ${{ github.workspace }}\build\aoci.exe
         run: python scripts/blackbox/mcp_conformance.py
+      - name: Native Windows Entry exchange regression
+        run: go test -count=1 -run '^TestMCPWindowsAtomicBatchReportsBlockedExchange$' ./internal/mcptools
       - name: MCP client deadline regressions
         run: python -m unittest discover -s scripts/blackbox -p test_stdio_deadline.py -v
       - name: Ledger timing help regressions

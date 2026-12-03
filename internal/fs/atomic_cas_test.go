@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -97,13 +99,20 @@ func TestAtomicWriteCASStopsWhenPlatformExchangeUnavailable(t *testing.T) {
 	}
 	digest := sha256.Sum256(original)
 	previousExchange := exchangeAtomicPathsPlatform
+	nativeErr := syscall.Errno(32)
 	exchangeAtomicPathsPlatform = func(string, string) error {
-		return errors.New("injected unsupported exchange")
+		return fmt.Errorf("injected failure at private/target.txt: %w", nativeErr)
 	}
 	t.Cleanup(func() { exchangeAtomicPathsPlatform = previousExchange })
 	err := AtomicWriteCAS(path, []byte("must-not-apply\n"), hex.EncodeToString(digest[:]))
 	if err == nil || !errors.Is(err, ErrAtomicCASUnavailable) {
 		t.Fatalf("平台交换不可用时必须明确停止: %v", err)
+	}
+	if !errors.Is(err, nativeErr) {
+		t.Fatalf("atomic exchange lost the native error: %v", err)
+	}
+	if facts := AtomicCASFailureFacts(err); facts != "operation=exchange os_error=32" {
+		t.Fatalf("expected only the operation and native code, got %q", facts)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != string(original) {
@@ -111,5 +120,18 @@ func TestAtomicWriteCASStopsWhenPlatformExchangeUnavailable(t *testing.T) {
 	}
 	if matches, globErr := filepath.Glob(path + ".aoci-cas.*"); globErr != nil || len(matches) != 0 {
 		t.Fatalf("安全停止后不得残留未应用恢复资产: err=%v matches=%v", globErr, matches)
+	}
+}
+
+func TestAtomicCASFailureFactsKeepUnsupportedFilesystemGuidance(t *testing.T) {
+	nativeErr := syscall.Errno(5)
+	cause := &unsupportedAtomicExchangeFilesystemError{
+		name:  "ReFS",
+		error: fmt.Errorf("exchange of /private/target.txt: %w", nativeErr),
+	}
+	err := &atomicCASOperationError{"exchange", cause}
+	want := "operation=exchange atomic_exchange_unsupported_filesystem[ReFS] required_filesystem=NTFS os_error=5"
+	if facts := AtomicCASFailureFacts(err); facts != want {
+		t.Fatalf("expected guidance and bounded native facts, got %q", facts)
 	}
 }
