@@ -334,6 +334,8 @@ type Facts struct {
 	DatabaseEntryCount      int                    `json:"database_entry_count"`
 	DatabaseBindingCount    int                    `json:"database_binding_count"`
 	CodeDrift               Drift                  `json:"code_drift"`
+	CodeDriftStatus         string                 `json:"code_drift_status,omitempty"`
+	CodeDriftStatusReason   string                 `json:"code_drift_status_reason,omitempty"`
 	ManagedScope            ManagedScopeFacts      `json:"managed_scope"`
 	Budget                  BudgetFacts            `json:"budget"`
 	DatabaseCognition       dbcognition.Assessment `json:"database_cognition"`
@@ -598,7 +600,7 @@ func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **mana
 		AutomationMode: cfg.EffectiveAutomationMode(),
 		Version:        Version, Layout: set.LayoutMode, StructureValid: len(set.Errors) == 0,
 		CompositeIdentity: set.CompositeIdentity, EnabledDomains: []string{},
-		CodeDrift: emptyDrift(), RelationFindings: append([]cognition.Finding{}, set.Warnings...),
+		CodeDrift: emptyDrift(), CodeDriftStatus: machinecontract.CodeDriftStatusNotApplicable, RelationFindings: append([]cognition.Finding{}, set.Warnings...),
 		Findings: []Finding{}, AffectedDomains: []string{}, NetworkAccessed: false,
 		Root: assetFacts(&set.Root, true), Meta: assetFacts(&set.Meta, true),
 		Code: absentAsset("aoci.code.txt"), Database: absentAsset("aoci.database.txt"),
@@ -813,6 +815,8 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 	ownershipOrphans = sortedUnique(ownershipOrphans)
 	facts.CodeDrift.Orphan = ownershipOrphans
 	if managed == nil {
+		facts.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
+		facts.CodeDriftStatusReason = machinecontract.CodeDriftReasonManagedScopeInvalid
 		facts.Findings = append(facts.Findings, Finding{Code: "managed_scope_invalid", Domain: cognition.ScopeCode})
 		return
 	}
@@ -830,6 +834,8 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 		}
 	}
 	if managed.ScopeChangeRequired {
+		facts.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
+		facts.CodeDriftStatusReason = machinecontract.CodeDriftReasonScopeChangeRequired
 		facts.Findings = append(facts.Findings, Finding{Code: "scope_change_required", Domain: cognition.ScopeCode})
 		// A Scope Change guards the bytes of every formal asset, so a Volume
 		// that left its Baseline record is still named here: activation would
@@ -842,6 +848,8 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 	// Baseline record can never read as removed Observe evidence (#158).
 	drift, detected, held, err := codeDrift(root, cfg, asset.Document, managed)
 	if err != nil {
+		facts.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
+		facts.CodeDriftStatusReason = machinecontract.CodeDriftReasonUnavailable
 		facts.Findings = append(facts.Findings, Finding{Code: "code_drift_unavailable", Domain: cognition.ScopeCode})
 		return
 	}
@@ -849,6 +857,8 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 	orphans := sortedUnique(append(append([]string{}, drift.Orphan...), ownershipOrphans...))
 	drift.Orphan = orphans
 	facts.CodeDrift = drift
+	facts.CodeDriftStatus = machinecontract.CodeDriftStatusEvaluated
+	facts.CodeDriftStatusReason = ""
 	if managed.Evaluation == nil {
 		facts.CodeSourceCount = len(projectedSnapshot)
 	}

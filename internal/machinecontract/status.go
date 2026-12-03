@@ -15,6 +15,22 @@ const ActionCallNoArgumentMaintainForCurrentMachineBatch = "call_no_argument_aoc
 // MaintainReasonSnapshotChanged identifies a reload that exhausted its attempts.
 const MaintainReasonSnapshotChanged = "maintain_snapshot_changed"
 
+// CodeDriftStatus reports whether Code drift lists were evaluated against the
+// active Managed Scope and Baseline or skipped because a governance blocker
+// stopped evaluation before drift comparison ran.
+const (
+	CodeDriftStatusEvaluated                = "evaluated"
+	CodeDriftStatusNotEvaluatedDueToBlocker = "not_evaluated_due_to_blocker"
+	CodeDriftStatusNotApplicable            = "not_applicable"
+
+	CodeDriftReasonScopeChangeRequired  = "scope_change_required"
+	CodeDriftReasonManagedScopeInvalid  = "managed_scope_invalid"
+	CodeDriftReasonUnavailable          = "code_drift_unavailable"
+	CodeDriftReasonBaselineMissing      = "baseline_missing"
+	CodeDriftReasonBudgetChangeRequired = "budget_change_required"
+	CodeDriftReasonIndexUnreadable      = "index_unreadable"
+)
+
 // A blocked Volumes Maintain names the blocker the Host must clear in
 // next_action. Until v0.1.0-rc21 every blocked arm answered the orphan token,
 // so a Host acting on it tried to remove orphans that did not exist (#147).

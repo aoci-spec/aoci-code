@@ -23,6 +23,7 @@
   "governance.volumes_aligned": "治理：已对齐 —— %d 条 Entry 覆盖 %d 个 index 角色源文件",
   "governance.volumes_aligned_database": "治理：已对齐 —— %d 条 Code Entry 覆盖 %d 个 index 角色源文件；%d 条 Database Entry 已绑定已接受的 Evidence",
   "governance.volumes_held": "  另有 %d 个 index 角色源文件按规则没有 Entry：%d 个模型无法创作（二进制、空文件或过大），%d 个被策展排除",
+  "governance.volumes_drift_not_evaluated": "代码漂移：因阻断未评估（%s）；空漂移列表不代表无漂移。",
   "governance.volumes_finding": "  %s: %s",
   "governance.volumes_missing": "缺 Entry（%d）—— index 角色文件还没有条目：",
   "governance.volumes_next": "下一步：%s",

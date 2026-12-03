@@ -69,6 +69,9 @@ func writeVolumeGovernanceFindings(out io.Writer, facts *volumegovernance.Facts)
 		}
 	}
 	drift := facts.CodeDrift
+	if facts.CodeDriftStatus == machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker {
+		fmt.Fprintln(out, cliMessage("governance.volumes_drift_not_evaluated", facts.CodeDriftStatusReason))
+	}
 	if len(drift.Missing) > 0 {
 		section(cliMessage("governance.volumes_missing", len(drift.Missing)), drift.Missing)
 	}
@@ -127,6 +130,9 @@ func writeVolumeGovernanceSummary(out io.Writer, facts *volumegovernance.Facts) 
 	}
 	fmt.Fprintln(out, cliMessage("governance.volumes_status", facts.Result,
 		len(drift.Missing), len(drift.Stale), len(drift.Orphan), len(drift.Unbaselined), other))
+	if facts.CodeDriftStatus == machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker {
+		fmt.Fprintln(out, cliMessage("governance.volumes_drift_not_evaluated", facts.CodeDriftStatusReason))
+	}
 }
 
 func volumeHasFinding(facts *volumegovernance.Facts, code string) bool {

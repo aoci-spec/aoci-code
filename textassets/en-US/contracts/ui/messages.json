@@ -23,6 +23,7 @@
   "governance.volumes_aligned": "Governance: aligned — %d Entries cover %d index-role sources",
   "governance.volumes_aligned_database": "Governance: aligned — %d Code Entries cover %d index-role sources; %d Database Entries are bound to accepted Evidence",
   "governance.volumes_held": "  %d more index-role sources carry no Entry by rule: %d the model cannot author (binary, empty, or oversize) and %d excluded by curation",
+  "governance.volumes_drift_not_evaluated": "Code drift: not evaluated due to blocker (%s); empty drift lists do not mean zero drift.",
   "governance.volumes_finding": "  %s: %s",
   "governance.volumes_missing": "Missing Entries (%d) — index-role files with no Entry yet:",
   "governance.volumes_next": "Next: %s",
