@@ -254,17 +254,23 @@ func formatLockTimeoutMessage(lockErr error) string {
 			return writeMessage("entry.batch.lock_timeout_stale_dir")
 		}
 		timeoutText := timeoutErr.Timeout.String()
-		if timeoutErr.HolderDead {
-			switch {
-			case timeoutErr.HolderPID > 0 && timeoutErr.StaleRemainingSeconds > 0:
+		if timeoutErr.HolderDead && timeoutErr.HolderPID > 0 {
+			if timeoutErr.StaleRemainingSeconds > 0 {
 				return writeMessage("entry.batch.lock_timeout_dead_holder_wait", timeoutText, timeoutErr.HolderPID, timeoutErr.StaleRemainingSeconds)
-			case timeoutErr.HolderPID > 0:
-				return writeMessage("entry.batch.lock_timeout_dead_holder", timeoutText, timeoutErr.HolderPID)
-			case timeoutErr.StaleRemainingSeconds > 0:
-				return writeMessage("entry.batch.lock_timeout_dead_wait", timeoutText, timeoutErr.StaleRemainingSeconds)
-			default:
-				return writeMessage("entry.batch.lock_timeout_dead", timeoutText)
 			}
+			return writeMessage("entry.batch.lock_timeout_dead_holder", timeoutText, timeoutErr.HolderPID)
+		}
+		if timeoutErr.HolderUnobservable && timeoutErr.HolderPID > 0 {
+			if timeoutErr.StaleRemainingSeconds > 0 {
+				return writeMessage("entry.batch.lock_timeout_unobservable_holder_wait", timeoutText, timeoutErr.HolderPID, timeoutErr.StaleRemainingSeconds)
+			}
+			return writeMessage("entry.batch.lock_timeout_unobservable_holder", timeoutText, timeoutErr.HolderPID)
+		}
+		if timeoutErr.HolderOverStale && timeoutErr.HolderAgeMinutes > 0 {
+			if timeoutErr.HolderPID > 0 {
+				return writeMessage("entry.batch.lock_timeout_holder_long", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
+			}
+			return writeMessage("entry.batch.lock_timeout_long", timeoutText, timeoutErr.HolderAgeMinutes)
 		}
 		if timeoutErr.HolderPID > 0 && timeoutErr.HolderCreatedAt != "" {
 			return writeMessage("entry.batch.lock_timeout_holder", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderCreatedAt)
@@ -283,14 +289,39 @@ func lockTimeoutFail(lockErr error) *Fail {
 	kind := writeConflictLockTimeout
 	hint := writeMessage("entry.batch.hint.lock_timeout")
 	remaining := 0
+	holderPID := 0
+	ageMinutes := 0
 	var timeoutErr *afs.LockTimeoutError
-	if errors.As(lockErr, &timeoutErr) && timeoutErr.HolderDead {
-		kind = writeConflictLockTimeoutDeadOwner
-		remaining = timeoutErr.StaleRemainingSeconds
-		if remaining > 0 {
-			hint = writeMessage("entry.batch.hint.lock_timeout_dead_wait", remaining)
-		} else {
-			hint = writeMessage("entry.batch.hint.lock_timeout_dead")
+	if errors.As(lockErr, &timeoutErr) {
+		holderPID = timeoutErr.HolderPID
+		switch {
+		case timeoutErr.StaleDirNoCAS:
+			kind = writeConflictLockTimeoutStaleDir
+			hint = writeMessage("entry.batch.hint.lock_timeout_stale_dir")
+		case timeoutErr.HolderDead:
+			kind = writeConflictLockTimeoutDeadOwner
+			remaining = timeoutErr.StaleRemainingSeconds
+			if remaining > 0 {
+				hint = writeMessage("entry.batch.hint.lock_timeout_dead_wait", remaining)
+			} else {
+				hint = writeMessage("entry.batch.hint.lock_timeout_dead")
+			}
+		case timeoutErr.HolderUnobservable:
+			kind = writeConflictLockTimeoutUnobservableOwner
+			remaining = timeoutErr.StaleRemainingSeconds
+			if remaining > 0 {
+				hint = writeMessage("entry.batch.hint.lock_timeout_unobservable_wait", remaining)
+			} else {
+				hint = writeMessage("entry.batch.hint.lock_timeout_unobservable")
+			}
+		case timeoutErr.HolderOverStale && timeoutErr.HolderAgeMinutes > 0:
+			kind = writeConflictLockTimeoutLongLive
+			ageMinutes = timeoutErr.HolderAgeMinutes
+			if holderPID > 0 {
+				hint = writeMessage("entry.batch.hint.lock_timeout_long", holderPID, ageMinutes)
+			} else {
+				hint = writeMessage("entry.batch.hint.lock_timeout_long_generic", ageMinutes)
+			}
 		}
 	}
 	return &Fail{
@@ -299,6 +330,9 @@ func lockTimeoutFail(lockErr error) *Fail {
 		Hint:                      hint,
 		ConflictKind:              kind,
 		LockStaleRemainingSeconds: remaining,
+		LockHolderPID:             holderPID,
+		LockAgeMinutes:            ageMinutes,
+		RawLockErr:                lockErr,
 	}
 }
 

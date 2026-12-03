@@ -72,6 +72,9 @@ func advanceInitBaseline(
 ) string {
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
+		if errors.Is(err, afs.ErrLockTimeout) {
+			return cliMessage("init.lock_warning", formatCLILockTimeoutMessage(err))
+		}
 		return cliMessage("init.lock_warning", err.Error())
 	}
 	defer lock.Release()

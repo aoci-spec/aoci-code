@@ -13,12 +13,14 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/mcptools"
@@ -126,10 +128,14 @@ func newUpdateEntryCmd() *cobra.Command {
 					return &ExitError{Code: ExitInvalid, Msg: ""}
 				}
 				msg := "[" + fail.Code + "] " + fail.Msg
-				if fail.Hint != "" {
-					msg += "\n" + cliMessage("cli.update_entry.hint_prefix") + fail.Hint
+				hint := fail.Hint
+				if fail.RawLockErr != nil && errors.Is(fail.RawLockErr, afs.ErrLockTimeout) {
+					hint = formatCLILockTimeoutHint(fail.RawLockErr)
 				}
-				return &ExitError{Code: exitCodeForFail(fail.Code), Msg: msg}
+				if hint != "" {
+					msg += "\n" + cliMessage("cli.update_entry.hint_prefix") + hint
+				}
+				return &ExitError{Code: exitCodeForFail(fail.Code), Msg: msg, renderedLocale: textassets.ActiveLocale()}
 			}
 			if !flagQuiet {
 				_, _ = fmt.Fprint(cmd.OutOrStdout(), mcptools.RenderAtomicBatchOutcome(out))

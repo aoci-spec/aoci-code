@@ -825,17 +825,23 @@ func formatCLILockTimeoutMessage(err error) string {
 			return cliMessage("cli.lock_timeout.stale_dir")
 		}
 		timeoutText := timeoutErr.Timeout.String()
-		if timeoutErr.HolderDead {
-			switch {
-			case timeoutErr.HolderPID > 0 && timeoutErr.StaleRemainingSeconds > 0:
+		if timeoutErr.HolderDead && timeoutErr.HolderPID > 0 {
+			if timeoutErr.StaleRemainingSeconds > 0 {
 				return cliMessage("cli.lock_timeout.dead_holder_wait", timeoutText, timeoutErr.HolderPID, timeoutErr.StaleRemainingSeconds)
-			case timeoutErr.HolderPID > 0:
-				return cliMessage("cli.lock_timeout.dead_holder", timeoutText, timeoutErr.HolderPID)
-			case timeoutErr.StaleRemainingSeconds > 0:
-				return cliMessage("cli.lock_timeout.dead_wait", timeoutText, timeoutErr.StaleRemainingSeconds)
-			default:
-				return cliMessage("cli.lock_timeout.dead")
 			}
+			return cliMessage("cli.lock_timeout.dead_holder", timeoutText, timeoutErr.HolderPID)
+		}
+		if timeoutErr.HolderUnobservable && timeoutErr.HolderPID > 0 {
+			if timeoutErr.StaleRemainingSeconds > 0 {
+				return cliMessage("cli.lock_timeout.unobservable_holder_wait", timeoutText, timeoutErr.HolderPID, timeoutErr.StaleRemainingSeconds)
+			}
+			return cliMessage("cli.lock_timeout.unobservable_holder", timeoutText, timeoutErr.HolderPID)
+		}
+		if timeoutErr.HolderOverStale && timeoutErr.HolderAgeMinutes > 0 {
+			if timeoutErr.HolderPID > 0 {
+				return cliMessage("cli.lock_timeout.live_holder_long", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
+			}
+			return cliMessage("cli.lock_timeout.live_long", timeoutText, timeoutErr.HolderAgeMinutes)
 		}
 		if timeoutErr.HolderPID > 0 && timeoutErr.HolderCreatedAt != "" {
 			return cliMessage("cli.lock_timeout.live_holder", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderCreatedAt)
@@ -845,6 +851,32 @@ func formatCLILockTimeoutMessage(err error) string {
 		}
 	}
 	return cliMessage("cli.lock_timeout.live")
+}
+
+func formatCLILockTimeoutHint(err error) string {
+	var timeoutErr *afs.LockTimeoutError
+	if errors.As(err, &timeoutErr) {
+		switch {
+		case timeoutErr.StaleDirNoCAS:
+			return cliMessage("cli.lock_timeout.hint.stale_dir")
+		case timeoutErr.HolderDead:
+			if timeoutErr.StaleRemainingSeconds > 0 {
+				return cliMessage("cli.lock_timeout.hint.dead_wait", timeoutErr.StaleRemainingSeconds)
+			}
+			return cliMessage("cli.lock_timeout.hint.dead")
+		case timeoutErr.HolderUnobservable:
+			if timeoutErr.StaleRemainingSeconds > 0 {
+				return cliMessage("cli.lock_timeout.hint.unobservable_wait", timeoutErr.StaleRemainingSeconds)
+			}
+			return cliMessage("cli.lock_timeout.hint.unobservable")
+		case timeoutErr.HolderOverStale && timeoutErr.HolderAgeMinutes > 0:
+			if timeoutErr.HolderPID > 0 {
+				return cliMessage("cli.lock_timeout.hint.live_long", timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
+			}
+			return cliMessage("cli.lock_timeout.hint.live_long_generic", timeoutErr.HolderAgeMinutes)
+		}
+	}
+	return cliMessage("cli.lock_timeout.hint.live")
 }
 
 func localizedCLIDiagnostics(data []byte) []byte {

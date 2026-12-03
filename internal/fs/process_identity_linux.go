@@ -20,10 +20,17 @@ func processIdentity(pid int) (string, bool, bool) {
 		return "", false, false
 	}
 	data, readErr := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if os.IsNotExist(readErr) {
-		return "", false, true
-	}
 	if readErr != nil {
+		// If /proc is unavailable (empty tmpfs, chroot) or kill returned EPERM
+		// (hidepid hides another user's /proc/<pid>/stat with ENOENT), we cannot
+		// prove the holder exited. Even when kill succeeded earlier, confirm
+		// ESRCH before asserting death.
+		if !procReadable() || errors.Is(err, syscall.EPERM) {
+			return "", true, false
+		}
+		if os.IsNotExist(readErr) && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return "", false, true
+		}
 		return "", true, false
 	}
 	closing := strings.LastIndexByte(string(data), ')')
@@ -41,4 +48,17 @@ func processIdentity(pid int) (string, bool, bool) {
 		return fields[19], false, true
 	}
 	return fields[19], true, true
+}
+
+func currentPIDNamespace() string {
+	target, err := os.Readlink("/proc/self/ns/pid")
+	if err != nil {
+		return ""
+	}
+	return target
+}
+
+func procReadable() bool {
+	_, err := os.Stat("/proc/self/stat")
+	return err == nil
 }

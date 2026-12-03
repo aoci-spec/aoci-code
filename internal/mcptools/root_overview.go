@@ -491,13 +491,18 @@ func handleRootOverviewUpdate(root, mcpServiceVersion string, in rootOverviewIn,
 			status = autoStatusRepairRequired
 		}
 		appendAutoFinalizeEvent(root, status, metrics)
+		findings := LocalizeRepairFindings([]cognition.RepairFinding{genericMachineFinding(fail.Code, "["+fail.Code+"] "+fail.Msg)})
+		nextAction := fail.Msg
+		if status == autoStatusStopped && fail.ConflictKind != writeConflictNone {
+			nextAction = applyStoppedConflictGuidance(fail, findings, nextAction)
+		}
 		// A request refused after this call finished an earlier overview
 		// write still changed the formal assets, and says so.
 		return rootOverviewProgressFields(textResult(renderAutoResult(autoResult{
 			Version: 1, Status: status, Attempted: 1, FormalWritesStarted: fail.FormalWritesStarted || recovered.wrote,
 			Receipt: currentWriteCognitionReceipt(root, mcpServiceVersion), Metrics: metrics,
-			Findings:   machineFindings{genericMachineFinding(fail.Code, "["+fail.Code+"] "+fail.Msg)},
-			RetryScope: []string{}, NextAction: fail.Msg,
+			Findings:   machineFindings(findings),
+			RetryScope: []string{}, NextAction: nextAction,
 		})), recovered)
 	}
 	appendAutoFinalizeEvent(root, autoStatusApplied, metrics)

@@ -63,10 +63,13 @@ const (
 type writeConflictKind string
 
 const (
-	writeConflictNone                 writeConflictKind = ""
-	writeConflictPlanStale            writeConflictKind = "concurrent_plan_stale"
-	writeConflictLockTimeout          writeConflictKind = "concurrent_lock_timeout"
-	writeConflictLockTimeoutDeadOwner writeConflictKind = "concurrent_lock_timeout_dead_owner"
+	writeConflictNone                         writeConflictKind = ""
+	writeConflictPlanStale                    writeConflictKind = "concurrent_plan_stale"
+	writeConflictLockTimeout                  writeConflictKind = "concurrent_lock_timeout"
+	writeConflictLockTimeoutDeadOwner         writeConflictKind = "concurrent_lock_timeout_dead_owner"
+	writeConflictLockTimeoutUnobservableOwner writeConflictKind = "concurrent_lock_timeout_unobservable_owner"
+	writeConflictLockTimeoutLongLive          writeConflictKind = "concurrent_lock_timeout_long_live"
+	writeConflictLockTimeoutStaleDir          writeConflictKind = "lock_timeout_stale_dir"
 )
 
 // Fail is a classified error (classification code + actionable explanation + next-step suggestion), the structured source of truth for error information,
@@ -83,6 +86,9 @@ type Fail struct {
 	CodePlan                  *codebatch.Plan
 	ConflictKind              writeConflictKind
 	LockStaleRemainingSeconds int
+	LockHolderPID             int
+	LockAgeMinutes            int
+	RawLockErr                error
 }
 
 // GlobalStopFacts describes an asset-level prerequisite failure that no

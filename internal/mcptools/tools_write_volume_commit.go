@@ -382,7 +382,7 @@ func planCognitionVolumeUpdates(
 		if item.rel != "" {
 			fingerprint, err := baseline.HashFile(filepath.Join(root, filepath.FromSlash(item.rel)))
 			if err != nil || (fingerprint.SHA256 != item.sourceSHA256 && !(dryRun && item.sourceSHA256 == "")) {
-				return nil, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.volume.source_conflict", "code:"+item.rel), Hint: writeMessage("entry.batch.hint.refresh_binding")}
+				return nil, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.volume.source_conflict", "code:"+item.rel), Hint: writeMessage("entry.batch.hint.refresh_binding"), ConflictKind: writeConflictPlanStale}
 			}
 			sourceFingerprints[item.rel] = fingerprint
 			outcome, nextText, itemFail := prepareUpdateEntry(root, item.rel, item.newEntry, codeContext)
@@ -538,7 +538,7 @@ func planCognitionVolumeUpdates(
 			expected = database.PreSHA
 		}
 		if item.sourceSHA256 != expected {
-			return nil, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.volume.source_conflict", candidates[itemIndex].ObjectRef), Hint: writeMessage("entry.batch.hint.refresh_binding")}
+			return nil, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.volume.source_conflict", candidates[itemIndex].ObjectRef), Hint: writeMessage("entry.batch.hint.refresh_binding"), ConflictKind: writeConflictPlanStale}
 		}
 	}
 	targets := make([]cognitionVolumeWriteTarget, 0, len(participants))
@@ -1577,12 +1577,12 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 	for rel, expected := range volumePlan.sourceFingerprints {
 		current, err := baseline.HashFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil || current.SHA256 != expected.SHA256 {
-			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.prewrite_source_conflict", rel), Hint: writeMessage("entry.batch.hint.refresh_binding")}
+			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.prewrite_source_conflict", rel), Hint: writeMessage("entry.batch.hint.refresh_binding"), ConflictKind: writeConflictPlanStale}
 		}
 	}
 	for _, target := range volumePlan.targets {
 		if settleErr := afs.SettlePendingAtomicWriteCAS(filepath.Join(root, filepath.FromSlash(target.Path))); settleErr != nil {
-			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.prewrite_source_conflict", target.Path), Hint: writeMessage("entry.batch.hint.refresh_binding")}
+			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.prewrite_source_conflict", target.Path), Hint: writeMessage("entry.batch.hint.refresh_binding"), ConflictKind: writeConflictPlanStale}
 		}
 		current, err := baseline.HashFile(filepath.Join(root, filepath.FromSlash(target.Path)))
 		allowProvenPostimage := volumePlan.recovery != nil && current.SHA256 == target.PostSHA

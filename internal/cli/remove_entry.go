@@ -10,10 +10,13 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/aoci-spec/aoci-code/internal/config"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/mcptools"
+	"github.com/aoci-spec/aoci-code/textassets"
 	"github.com/spf13/cobra"
 )
 
@@ -37,10 +40,14 @@ func init() {
 			out, fail := mcptools.ApplyRemoveEntry(root, path, "human", false, preview)
 			if fail != nil {
 				msg := "[" + fail.Code + "] " + fail.Msg
-				if fail.Hint != "" {
-					msg += "\n" + cliMessage("error.hint_prefix") + fail.Hint
+				hint := fail.Hint
+				if fail.RawLockErr != nil && errors.Is(fail.RawLockErr, afs.ErrLockTimeout) {
+					hint = formatCLILockTimeoutHint(fail.RawLockErr)
 				}
-				return &ExitError{Code: exitCodeForFail(fail.Code), Msg: msg}
+				if hint != "" {
+					msg += "\n" + cliMessage("error.hint_prefix") + hint
+				}
+				return &ExitError{Code: exitCodeForFail(fail.Code), Msg: msg, renderedLocale: textassets.ActiveLocale()}
 			}
 			if !flagQuiet {
 				fmt.Print(mcptools.RenderRemoveOutcome(out))

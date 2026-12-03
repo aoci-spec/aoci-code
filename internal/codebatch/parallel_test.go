@@ -1,6 +1,7 @@
 package codebatch
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -421,8 +422,8 @@ func TestValidateParallelSubmissionJudgesTheReplayedVolume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ValidateParallelSubmission(root, root, siblingA.BatchID, ids, submissionsOf(siblingA), false); errorCode(err) != "code_candidate_plan_stale" {
-		t.Fatalf("a sibling without its plan on record is stale: %v", err)
+	if _, _, err := ValidateParallelSubmission(root, root, siblingA.BatchID, ids, submissionsOf(siblingA), false); !errors.Is(err, ErrPlanStale) {
+		t.Fatalf("a sibling without its plan on record must return ErrPlanStale: %v", err)
 	}
 	if err := SaveParallelPlan(root, plan, preimage); err != nil {
 		t.Fatal(err)
@@ -436,13 +437,13 @@ func TestValidateParallelSubmissionJudgesTheReplayedVolume(t *testing.T) {
 	}
 	moved := ids
 	moved.RootSHA256 = strings.Repeat("f", 64)
-	if _, _, err := ValidateParallelSubmission(root, root, siblingA.BatchID, moved, submissionsOf(siblingA), false); errorCode(err) != "code_candidate_plan_stale" {
-		t.Fatalf("a changed Root invalidates the sibling: %v", err)
+	if _, _, err := ValidateParallelSubmission(root, root, siblingA.BatchID, moved, submissionsOf(siblingA), false); !errors.Is(err, ErrPlanStale) {
+		t.Fatalf("a changed Root invalidates the sibling with ErrPlanStale: %v", err)
 	}
 	unexplained := ids
 	unexplained.CodeVolumeSHA256 = BytesSHA256([]byte("edited by hand"))
-	if _, _, err := ValidateParallelSubmission(root, root, siblingA.BatchID, unexplained, submissionsOf(siblingA), false); errorCode(err) != "code_candidate_volume_preimage_stale" {
-		t.Fatalf("a Volume no applied sibling explains is stale: %v", err)
+	if _, _, err := ValidateParallelSubmission(root, root, siblingA.BatchID, unexplained, submissionsOf(siblingA), false); !errors.Is(err, ErrVolumePreimageStale) {
+		t.Fatalf("a Volume no applied sibling explains must return ErrVolumePreimageStale: %v", err)
 	}
 	if _, _, err := ValidateParallelSubmission(root, root, siblingA.BatchID, unexplained, submissionsOf(siblingA), true); err != nil {
 		t.Fatalf("the recovery path's own proof skips the replay: %v", err)

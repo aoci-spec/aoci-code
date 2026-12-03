@@ -162,6 +162,9 @@ func init() {
 				// it too, so the common Save below is skipped for this key.
 				committed, outcome, switchErr := applyLocaleSwitch(root, value)
 				if switchErr != nil {
+					if errors.Is(switchErr, afs.ErrLockTimeout) {
+						return &ExitError{Code: ExitConfig, MachineCode: "config", Msg: formatCLILockTimeoutMessage(switchErr), renderedLocale: textassets.ActiveLocale()}
+					}
 					if strings.HasPrefix(switchErr.Error(), "locale_switch_") {
 						return &ExitError{Code: ExitConfig, Msg: cliMessage("locale.switch_failed", switchErr)}
 					}

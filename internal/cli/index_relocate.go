@@ -111,6 +111,9 @@ func newIndexRelocateCmd() *cobra.Command {
 				if errors.As(err, &exitErr) {
 					return exitErr
 				}
+				if errors.Is(err, afs.ErrLockTimeout) {
+					return &ExitError{Code: ExitConfig, MachineCode: "config", Msg: formatCLILockTimeoutMessage(err), renderedLocale: textassets.ActiveLocale()}
+				}
 				if strings.HasPrefix(err.Error(), "index_relocate_") {
 					return &ExitError{Code: ExitConfig, Msg: cliMessage("index.relocate.failed", err)}
 				}

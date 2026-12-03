@@ -672,3 +672,116 @@ func TestLockTimeoutErrorDistinguishesLiveDeadAndUnknownOwners(t *testing.T) {
 		}
 	})
 }
+
+func TestStaleRemainingSecondsUsesCeilingAndStaleDirSetsFlag(t *testing.T) {
+	// A04: 2.8s remaining must round UP via math.Ceil to 3s, never Floor to 2s.
+	created := time.Now().UTC().Add(-(57*time.Second + 200*time.Millisecond))
+	got := staleRemainingSeconds(created, time.Minute)
+	if got != 3 {
+		t.Fatalf("staleRemainingSeconds must use ceiling (want 3 for ~2.8s remaining), got %d", got)
+	}
+
+	// A06: stale directory lock must set StaleDirNoCAS=true.
+	p := filepath.Join(t.TempDir(), ".aoci", "lock")
+	if err := os.MkdirAll(p, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	_, err := acquireLockWith(p, 80*time.Millisecond, time.Minute)
+	var timeoutErr *LockTimeoutError
+	if !errors.As(err, &timeoutErr) || !timeoutErr.StaleDirNoCAS {
+		t.Fatalf("stale directory lock must return LockTimeoutError with StaleDirNoCAS=true, got %#v (%v)", timeoutErr, err)
+	}
+}
+
+func TestLockTimeoutUnobservablePIDNamespaceAndProcAndLongLiveHolder(t *testing.T) {
+	t.Run("S3_other_pid_namespace_not_asserted_dead", func(t *testing.T) {
+		prevNS := lockPIDNamespace
+		prevProc := lockProcReadable
+		lockPIDNamespace = func() string { return "pid:[4026539999]" }
+		lockProcReadable = func() bool { return true }
+		t.Cleanup(func() {
+			lockPIDNamespace = prevNS
+			lockProcReadable = prevProc
+		})
+
+		p := filepath.Join(t.TempDir(), ".aoci", "lock")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		createdAt := time.Now().UTC().Format(time.RFC3339)
+		body := fmt.Sprintf(`{"pid":1,"token":"ns-tok","created_at":%q,"process_identity":"12345","pid_namespace":"pid:[4026531111]"}`, createdAt)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := acquireLockWith(p, 80*time.Millisecond, time.Minute)
+		var timeoutErr *LockTimeoutError
+		if !errors.As(err, &timeoutErr) {
+			t.Fatalf("expected *LockTimeoutError, got %T (%v)", err, err)
+		}
+		if timeoutErr.HolderDead {
+			t.Fatalf("other PID namespace holder must NOT set HolderDead=true: %+v", timeoutErr)
+		}
+		if !timeoutErr.HolderUnobservable || timeoutErr.StaleRemainingSeconds <= 0 {
+			t.Fatalf("other PID namespace holder must set HolderUnobservable=true and remaining>0: %+v", timeoutErr)
+		}
+		if strings.Contains(timeoutErr.Error(), "exited") || strings.Contains(timeoutErr.Error(), "no longer exists") {
+			t.Fatalf("other PID namespace error must not assert death: %q", timeoutErr.Error())
+		}
+	})
+
+	t.Run("S3_unreadable_proc_not_asserted_dead", func(t *testing.T) {
+		prevProc := lockProcReadable
+		lockProcReadable = func() bool { return false }
+		t.Cleanup(func() { lockProcReadable = prevProc })
+
+		p := filepath.Join(t.TempDir(), ".aoci", "lock")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		createdAt := time.Now().UTC().Format(time.RFC3339)
+		body := fmt.Sprintf(`{"pid":%d,"token":"proc-tok","created_at":%q,"process_identity":"12345"}`, os.Getpid(), createdAt)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := acquireLockWith(p, 80*time.Millisecond, time.Minute)
+		var timeoutErr *LockTimeoutError
+		if !errors.As(err, &timeoutErr) {
+			t.Fatalf("expected *LockTimeoutError, got %T (%v)", err, err)
+		}
+		if timeoutErr.HolderDead || !timeoutErr.HolderUnobservable || timeoutErr.StaleRemainingSeconds <= 0 {
+			t.Fatalf("unreadable /proc must set HolderUnobservable=true, HolderDead=false, remaining>0: %+v", timeoutErr)
+		}
+	})
+
+	t.Run("S4_live_holder_over_stale_reports_minutes_without_reclaim", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), ".aoci", "lock")
+		l1, err := acquireLockWith(p, time.Second, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l1.Release()
+
+		old := time.Now().Add(-10 * time.Minute)
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+		_, err2 := acquireLockWith(p, 80*time.Millisecond, time.Minute)
+		var timeoutErr *LockTimeoutError
+		if !errors.As(err2, &timeoutErr) {
+			t.Fatalf("expected *LockTimeoutError, got %T (%v)", err2, err2)
+		}
+		if timeoutErr.HolderDead || timeoutErr.HolderUnobservable {
+			t.Fatalf("live holder over stale must stay live: %+v", timeoutErr)
+		}
+		if !timeoutErr.HolderOverStale || timeoutErr.HolderAgeMinutes < 10 {
+			t.Fatalf("live holder 10m old must set HolderOverStale=true and HolderAgeMinutes>=10: %+v", timeoutErr)
+		}
+		if !strings.Contains(timeoutErr.Error(), "still running") || !strings.Contains(timeoutErr.Error(), "10 minutes") {
+			t.Fatalf("long live holder error missing expected wording: %q", timeoutErr.Error())
+		}
+	})
+}

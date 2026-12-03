@@ -137,6 +137,149 @@ func TestCLILockTimeoutEnvelopeDistinguishesLiveAndDeadOwners(t *testing.T) {
 			if !strings.Contains(deadNoWaitMsg, "pid=54322") || strings.Contains(deadNoWaitMsg, "in about ") || strings.Contains(deadNoWaitMsg, "约 ") {
 				t.Fatalf("dead CLI message without remaining time had unexpected text: %q", deadNoWaitMsg)
 			}
+			// A30: ExitError wrapping ErrLockTimeout without MachineCode classifies as index_lock_timeout.
+			if gotCode := classifyCLIErrorCode(deadNoWaitErr, ExitInternal); gotCode != machinecontract.ErrorCodeIndexLockTimeout {
+				t.Fatalf("ExitError wrapping ErrLockTimeout without MachineCode must classify as %q, got %q", machinecontract.ErrorCodeIndexLockTimeout, gotCode)
+			}
+
+			// A34: Stale directory lock uses stale_dir wording pointing to .aoci/lock.
+			staleDirMsg := formatCLILockTimeoutMessage(&afs.LockTimeoutError{StaleDirNoCAS: true, LockPath: "/repo/.aoci/lock"})
+			if !strings.Contains(staleDirMsg, ".aoci/lock") {
+				t.Fatalf("stale-dir CLI message must point to .aoci/lock, got %q", staleDirMsg)
+			}
+			if strings.Contains(staleDirMsg, "Another session is writing") || strings.Contains(staleDirMsg, "另一会话正在写入") {
+				t.Fatalf("stale-dir CLI message must not claim normal concurrency: %q", staleDirMsg)
+			}
+
+			// S3: Unobservable holder must not assert death.
+			unobsErr := &afs.LockTimeoutError{
+				Timeout:               10 * time.Second,
+				LockPath:              "/repo/.aoci/lock",
+				HolderPID:             77,
+				HolderUnobservable:    true,
+				StaleRemainingSeconds: 48,
+			}
+			unobsMsg := formatCLILockTimeoutMessage(unobsErr)
+			if !strings.Contains(unobsMsg, "pid=77") || !strings.Contains(unobsMsg, "48") {
+				t.Fatalf("unobservable CLI message missing pid/seconds: %q", unobsMsg)
+			}
+			if strings.Contains(unobsMsg, "no longer exists") || strings.Contains(unobsMsg, "已退出") {
+				t.Fatalf("unobservable CLI message must not assert death: %q", unobsMsg)
+			}
+
+			// S4: Live holder over stale threshold escalates with minutes and terminate guidance.
+			longErr := &afs.LockTimeoutError{
+				Timeout:          10 * time.Second,
+				LockPath:         "/repo/.aoci/lock",
+				HolderPID:        88,
+				HolderOverStale:  true,
+				HolderAgeMinutes: 10,
+			}
+			longMsg := formatCLILockTimeoutMessage(longErr)
+			if !strings.Contains(longMsg, "pid=88") || !strings.Contains(longMsg, "10") {
+				t.Fatalf("long-live CLI message missing pid/minutes: %q", longMsg)
+			}
+			if locale == textassets.DefaultLocale && !strings.Contains(longMsg, "terminate") {
+				t.Fatalf("en-US long-live CLI message must mention terminate: %q", longMsg)
+			}
+			if locale == textassets.LegacyLocale && !strings.Contains(longMsg, "结束该进程") {
+				t.Fatalf("zh-CN long-live CLI message must mention 结束该进程: %q", longMsg)
+			}
+
+			// CLI hint for update-entry/remove-entry must never tell CLI users to call aoci_maintain.
+			for _, candidate := range []error{liveErr.Err, unobsErr, longErr, &afs.LockTimeoutError{StaleDirNoCAS: true}} {
+				hint := formatCLILockTimeoutHint(candidate)
+				if strings.Contains(hint, "aoci_maintain") {
+					t.Fatalf("CLI lock timeout hint must not tell CLI user to call aoci_maintain: %q", hint)
+				}
+			}
 		})
+	}
+}
+
+func TestCLILockTimeoutLocalizationOnConfigInitUpdateRemove(t *testing.T) {
+	// Plant a stale directory lock so AcquireIndexLock returns ErrLockTimeout immediately (<10ms).
+	plantStaleDir := func(t *testing.T, root string) {
+		t.Helper()
+		lockPath := filepath.Join(root, ".aoci", "lock")
+		_ = os.RemoveAll(lockPath)
+		if err := os.MkdirAll(lockPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-2 * time.Minute)
+		if err := os.Chtimes(lockPath, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	previous := textassets.ActiveLocale()
+	textassets.SetActiveLocale(textassets.LegacyLocale)
+	t.Cleanup(func() { textassets.SetActiveLocale(previous) })
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("package demo\n\nfunc Demo() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var setupOut, setupErr bytes.Buffer
+	if rc := executeCLI([]string{"--repo", root, "--quiet", "init"}, &setupOut, &setupErr); rc != ExitOK {
+		t.Fatalf("init failed rc=%d: %s %s", rc, setupOut.String(), setupErr.String())
+	}
+	if rc := executeCLI([]string{"--repo", root, "--quiet", "scan"}, &setupOut, &setupErr); rc != ExitOK {
+		t.Fatalf("scan failed rc=%d: %s %s", rc, setupOut.String(), setupErr.String())
+	}
+	plantStaleDir(t, root)
+
+	// config set locale: exit 3, error_code=config, localized zh-CN without raw English index_lock_timeout.
+	var stdout, stderr bytes.Buffer
+	rc := executeCLI([]string{"--repo", root, "--json", "config", "set", "locale", "en-US"}, &stdout, &stderr)
+	if rc != ExitConfig {
+		t.Fatalf("config set locale under lock must exit %d, got %d (out=%q err=%q)", ExitConfig, rc, stdout.String(), stderr.String())
+	}
+	var env cliJSONErrorEnvelope
+	if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
+		t.Fatalf("invalid json: %v (%s)", err, stdout.String())
+	}
+	if env.ErrorCode != "config" || strings.Contains(env.Message, "index_lock_timeout") || !strings.Contains(env.Message, ".aoci/lock") {
+		t.Fatalf("config set locale zh-CN lock timeout unexpected envelope: %+v", env)
+	}
+
+	// index relocate: exit 3, error_code=config, localized zh-CN without raw English index_lock_timeout.
+	stdout.Reset()
+	stderr.Reset()
+	rc = executeCLI([]string{"--repo", root, "--json", "index", "relocate"}, &stdout, &stderr)
+	if rc != ExitConfig {
+		t.Fatalf("index relocate under lock must exit %d, got %d (out=%q err=%q)", ExitConfig, rc, stdout.String(), stderr.String())
+	}
+	var relEnv cliJSONErrorEnvelope
+	if err := json.Unmarshal(stdout.Bytes(), &relEnv); err != nil {
+		t.Fatalf("invalid index relocate json: %v (%s)", err, stdout.String())
+	}
+	if relEnv.ErrorCode != "config" || strings.Contains(relEnv.Message, "index_lock_timeout") || !strings.Contains(relEnv.Message, ".aoci/lock") {
+		t.Fatalf("index relocate zh-CN lock timeout unexpected envelope: %+v", relEnv)
+	}
+
+	// update-entry: exit 3, error_code=config, [write_conflict], hint must NOT say aoci_maintain.
+	stdout.Reset()
+	stderr.Reset()
+	sha, err := baseline.HashFile(filepath.Join(root, "a.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc = executeCLI([]string{"--repo", root, "--json", "update-entry", "--path", "a.go", "--entry", "a.go[CG5T]: F:CLI lock test | R:- | A:- | S:-", "--source-sha256", sha.SHA256}, &stdout, &stderr)
+	if rc != ExitConfig {
+		t.Fatalf("update-entry under lock must exit %d, got %d (out=%q err=%q)", ExitConfig, rc, stdout.String(), stderr.String())
+	}
+	var updEnv cliJSONErrorEnvelope
+	if err := json.Unmarshal(stdout.Bytes(), &updEnv); err != nil {
+		t.Fatalf("invalid update-entry json: %v (%s)", err, stdout.String())
+	}
+	if updEnv.ErrorCode != "config" || !strings.Contains(updEnv.Message, "[write_conflict]") || strings.Contains(updEnv.Message, "aoci_maintain") || !strings.Contains(updEnv.Message, ".aoci/lock") {
+		t.Fatalf("update-entry lock timeout unexpected envelope: %+v", updEnv)
+	}
+
+	// init warning: localized zh-CN without raw English index_lock_timeout.
+	warn := advanceInitBaseline(root, nil)
+	if strings.Contains(warn, "index_lock_timeout") || !strings.Contains(warn, ".aoci/lock") {
+		t.Fatalf("init lock warning in zh-CN must be localized without raw English: %q", warn)
 	}
 }
