@@ -91,6 +91,10 @@ type Fail struct {
 	LockHolderPID             int
 	LockAgeMinutes            int
 	RawLockErr                error
+	ParallelSiblingStale      bool
+	LockedAssessed            bool
+	LockedRestoreBlocked      bool
+	LockedRestoreCommands     []string
 }
 
 // GlobalStopFacts describes an asset-level prerequisite failure that no
