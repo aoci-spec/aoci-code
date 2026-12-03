@@ -346,7 +346,7 @@ func NewServer(root, version string) (*mcp.Server, error) {
 	refreshSession := newCognitionRefreshSession()
 	registerReadTools(srv, root, version, descriptions, inputSchemas, refreshSession)
 	registerWriteTools(srv, root, version, descriptions, inputSchemas, refreshSession)
-	registerRemoveTool(srv, root, descriptions, inputSchemas)
+	registerRemoveTool(srv, root, version, descriptions, inputSchemas)
 	registerHeaderTool(srv, root, version, descriptions, refreshSession)
 	registerMaintainTool(srv, root, version, descriptions, inputSchemas, refreshSession)
 	return srv, nil

@@ -151,6 +151,7 @@ type removeEntryArgs struct {
 func registerRemoveTool(
 	srv *mcp.Server,
 	root string,
+	mcpServiceVersion string,
 	descriptions mcpToolDescriptions,
 	inputSchemas mcpInputSchemas,
 ) {
@@ -160,6 +161,9 @@ func registerRemoveTool(
 		InputSchema: inputSchemas["aoci_remove_entry"],
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in removeEntryArgs) (*mcp.CallToolResult, any, error) {
 		res := guard(func() *mcp.CallToolResult {
+			if check, blocked := checkMCPGenerationGuard(root, mcpServiceVersion); blocked {
+				return failResult(generationGuardFail(check))
+			}
 			out, fail := ApplyRemoveEntry(root, in.Path, "agent", true, false)
 			if fail != nil {
 				return failResult(fail)

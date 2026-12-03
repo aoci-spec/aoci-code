@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/aoci-spec/aoci-code/internal/authoringcontract"
+	"github.com/aoci-spec/aoci-code/internal/buildinfo"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
@@ -147,6 +148,10 @@ func newIndexAgentGuideCmd() *cobra.Command {
 					Code: ExitConfig,
 					Err:  err,
 				}
+			}
+
+			if genCheck, genErr := config.CheckGenerationGuardReadOnly(repoRoot, buildinfo.Version); genErr == nil && genCheck.Blocked() {
+				return writeGenerationBlockedGuide(cmd, repoRoot, agentName, genCheck)
 			}
 
 			cfg, err := config.Load(
@@ -595,4 +600,42 @@ func buildLegacyReadOnlyGuide(root, agent string) *volumeAgentGuide {
 			Check:   "aoci " + machinecontract.RemediationCommandAggregateCheck,
 		},
 	}
+}
+
+func writeGenerationBlockedGuide(cmd *cobra.Command, root, agent string, check config.GenerationCheck) error {
+	msg := formatCLIGenerationGuardMessage(check)
+	guide := &volumeAgentGuide{
+		Version:         agentGuideVersion,
+		Agent:           agent,
+		Mode:            agentGuideModeBlocked,
+		Stage:           machinecontract.StatusRepositoryGenerationUnsupported,
+		Complete:        false,
+		NextAction:      machinecontract.MaintainActionUpgradeAOCIBinary,
+		AffectedDomains: []string{},
+		Findings: []volumegovernance.Finding{{
+			Code:  machinecontract.StatusRepositoryGenerationUnsupported,
+			Cause: msg,
+		}},
+		Instructions: []string{msg},
+		Commands: agentGuideCommands{
+			Guide:  "aoci index agent guide --agent " + agent + " --json",
+			Verify: "aoci " + machinecontract.RemediationCommandVerify,
+			Check:  "aoci " + machinecontract.RemediationCommandAggregateCheck,
+		},
+	}
+	if err := finalizeVolumeAgentGuideRuntimeContract(guide, root); err != nil {
+		return &ExitError{Code: ExitInternal, Err: err}
+	}
+	if flagJSON {
+		encoder := json.NewEncoder(cmd.OutOrStdout())
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(guide)
+	}
+	_, err := fmt.Fprint(cmd.OutOrStdout(), cliMessage("guide.volumes_summary",
+		guide.Stage, guide.Complete, guide.NextAction, strings.Join(guide.AffectedDomains, ",")))
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), msg)
+	return err
 }

@@ -256,4 +256,25 @@ performs every step below for a small repository.
    it names the Guide.
    From there the repository is maintained like any Volumes v1 repository.
 
+## Forward compatibility: unknown team-config keys and `min_aoci_version`
+
+When saving `.aoci/config.json`, AOCI preserves unrecognized top-level keys
+verbatim (in sorted UTF-8 key order after known fields) so a slightly older
+binary does not strip a newer release's team configuration keys on an unrelated
+write. Unrecognized top-level keys do not enter any policy, scope, budget, or
+overview identity, and configurations without them keep the exact bytes written
+by prior releases.
+
+Future releases may also set an optional top-level `min_aoci_version` string
+(for example `"0.3.0"`) in `.aoci/config.json` when a repository adopts a
+format or rule that older binaries must not mutate. This release never writes
+`min_aoci_version`, but enforces it when present: if the running binary is older
+than `min_aoci_version` (or the value cannot be parsed as a release version),
+every mutating and transaction-recovery CLI command and every write-capable MCP
+tool stops before modifying any file and reports
+`repository_generation_unsupported` along with the required version, the running
+version (`aoci --version`), and upgrade links (`docs/install.md` and this
+guide). Read-only commands and read-only MCP tools continue to work, and
+`aoci doctor` reports the configured `min_aoci_version` comparison.
+
 Do not regenerate `aoci.txt`, delete `.aoci`, or force a Baseline update merely because the executable changed. If a future version requires persistent-data migration, its release notes must state the schema boundary, automatic and manual steps, rollback constraints, and tests. In the absence of such notes, treat an unexplained migration request as a stop condition.

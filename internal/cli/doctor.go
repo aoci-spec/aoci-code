@@ -287,6 +287,7 @@ func newDoctorCmd() *cobra.Command {
 			} else {
 				rep.line(stateInfo, cliMessage("doctor.label.platform"), runtime.GOOS)
 			}
+			checkGenerationGuard(rep, root)
 
 			// —— Summary and exit code ——
 			fmt.Fprintln(rep.out, "")

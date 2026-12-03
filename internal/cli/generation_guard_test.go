@@ -1,0 +1,283 @@
+package cli
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/aoci-spec/aoci-code/internal/buildinfo"
+	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/textassets"
+	"github.com/spf13/cobra"
+)
+
+func TestEveryRegisteredCLICommandIsClassifiedForGenerationGuard(t *testing.T) {
+	root := newRootCmd()
+	seen := map[string]bool{}
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		if cmd.Run != nil || cmd.RunE != nil {
+			path := cmd.CommandPath()
+			seen[path] = true
+			inRead := cliReadOnlyCommands[path]
+			inMut := cliMutatingCommands[path]
+			if inRead && inMut {
+				t.Errorf("command %q is listed in both cliReadOnlyCommands and cliMutatingCommands", path)
+			}
+			if !inRead && !inMut {
+				t.Errorf("command %q is not classified for generation guard", path)
+			}
+		}
+		for _, child := range cmd.Commands() {
+			walk(child)
+		}
+	}
+	walk(root)
+
+	for path := range cliReadOnlyCommands {
+		if !seen[path] && path != "aoci" && path != "aoci help" {
+			t.Errorf("stale entry in cliReadOnlyCommands: %q", path)
+		}
+	}
+	for path := range cliMutatingCommands {
+		if !seen[path] {
+			t.Errorf("stale entry in cliMutatingCommands: %q", path)
+		}
+	}
+}
+
+func snapshotRepoTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	snap := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return relErr
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		sum := sha256.Sum256(data)
+		snap[filepath.ToSlash(rel)] = hex.EncodeToString(sum[:])
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshotRepoTree failed: %v", err)
+	}
+	return snap
+}
+
+func assertRepoTreeUnchanged(t *testing.T, root string, before map[string]string, label string) {
+	t.Helper()
+	after := snapshotRepoTree(t, root)
+	if len(before) != len(after) {
+		t.Fatalf("%s modified file set: before=%d after=%d", label, len(before), len(after))
+	}
+	for rel, hash := range before {
+		if after[rel] != hash {
+			t.Fatalf("%s mutated %s (zero writes required)", label, rel)
+		}
+	}
+}
+
+func TestCLIGenerationGuardBlocksAllMutatingAndRecoveryCommandsWithZeroWrites(t *testing.T) {
+	previousLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { textassets.SetActiveLocale(previousLocale) })
+	prevVersion := buildinfo.Version
+	t.Cleanup(func() { buildinfo.Version = prevVersion })
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pkg", "a.go"), []byte("package pkg\nfunc A() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errs bytes.Buffer
+	if code := executeCLI([]string{"--repo", root, "init"}, &out, &errs); code != ExitOK {
+		t.Fatalf("init failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "scan"}, &out, &errs); code != ExitOK {
+		t.Fatalf("scan failed (%d): %s %s", code, out.String(), errs.String())
+	}
+
+	// Stamp min_aoci_version: "0.3.0" in .aoci/config.json and pin binary to v0.2.0.
+	cfgPath := config.FilePath(root)
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamped := bytes.Replace(rawCfg, []byte("\n}\n"), []byte(",\n  \"min_aoci_version\": \"0.3.0\"\n}\n"), 1)
+	if err := os.WriteFile(cfgPath, stamped, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	buildinfo.Version = "v0.2.0"
+	before := snapshotRepoTree(t, root)
+
+	mutatingInvocations := [][]string{
+		{"init"},
+		{"init", "--agent", "claude"},
+		{"scan"},
+		{"config", "set", "hook_strict", "true"},
+		{"update-entry", "--path", "pkg/a.go", "--entry", "x"},
+		{"remove-entry", "--path", "pkg/a.go"},
+		{"index", "relocate"},
+		{"scope", "approval-mode", "review"},
+		{"scope", "observe-policy", "informational"},
+		{"scope", "budget", "set", "--mode", "observe"},
+		{"scope", "rule", "add", "r1", "--action", "observe", "--pattern-kind", "directory", "--pattern", "docs", "--reason", "r"},
+		{"scope", "rule", "update", "r1", "--reason", "r"},
+		{"scope", "rule", "remove", "r1"},
+		{"scope", "rule", "reset", "production"},
+		{"scope", "safety", "opt-in", ".env"},
+		{"scope", "safety", "remove", ".env"},
+		{"scope", "safety", "approve"},
+		{"scope", "approve"},
+		{"scope", "authorize"},
+		{"scope", "apply"},
+		{"scope", "activate"},
+		{"scope", "acknowledge"},
+		{"scope", "resume"},
+		{"scope", "rollback"},
+		{"database", "source", "add"},
+		{"database", "snapshot", "--source", "db1"},
+		{"database", "verify", "--source", "db1"},
+		{"database", "baseline", "accept", "--source", "db1", "--snapshot-sha", "abc"},
+		{"database", "cognition", "bootstrap"},
+		{"database", "cognition", "bootstrap", "resume"},
+		{"database", "cognition", "bootstrap", "rollback"},
+		{"cognition", "onboard", "start"},
+		{"cognition", "onboard", "next"},
+		{"cognition", "onboard", "resume"},
+		{"cognition", "onboard", "prepare"},
+		{"cognition", "onboard", "apply"},
+		{"cognition", "onboard", "abort"},
+		{"cognition", "bootstrap", "prepare"},
+		{"cognition", "bootstrap", "approve"},
+		{"cognition", "bootstrap", "apply"},
+		{"cognition", "bootstrap", "resume"},
+		{"cognition", "bootstrap", "rollback"},
+		{"cognition", "migration", "prepare"},
+		{"cognition", "migration", "approve"},
+		{"cognition", "migration", "apply"},
+		{"cognition", "migration", "resume"},
+		{"cognition", "migration", "rollback"},
+		{"cognition", "migration", "reversal", "prepare"},
+		{"cognition", "migration", "reversal", "approve"},
+		{"cognition", "migration", "reversal", "apply"},
+		{"cognition", "migration", "reversal", "resume"},
+	}
+
+	for _, inv := range mutatingInvocations {
+		args := append([]string{"--repo", root, "--json"}, inv...)
+		out.Reset()
+		errs.Reset()
+		code := executeCLI(args, &out, &errs)
+		if code != ExitConfig {
+			t.Fatalf("%v: expected ExitConfig (%d), got %d\nstdout=%s\nstderr=%s", inv, ExitConfig, code, out.String(), errs.String())
+		}
+		var env cliJSONErrorEnvelope
+		if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+			t.Fatalf("%v: invalid JSON envelope: %v\nstdout=%s", inv, err, out.String())
+		}
+		if env.ErrorCode != machinecontract.StatusRepositoryGenerationUnsupported {
+			t.Fatalf("%v: expected error_code=%s, got %+v", inv, machinecontract.StatusRepositoryGenerationUnsupported, env)
+		}
+		for _, want := range []string{"0.3.0", "v0.2.0", "aoci --version", "docs/install.md"} {
+			if !strings.Contains(env.Message, want) {
+				t.Fatalf("%v: refusal message missing %q: %q", inv, want, env.Message)
+			}
+		}
+		assertRepoTreeUnchanged(t, root, before, strings.Join(inv, " "))
+	}
+
+	// Read-only commands MUST continue to work and write nothing.
+	for _, ro := range [][]string{
+		{"status", "--json"},
+		{"config", "list", "--json"},
+		{"scope", "status", "--json"},
+		{"capabilities", "--json"},
+	} {
+		args := append([]string{"--repo", root}, ro...)
+		out.Reset()
+		errs.Reset()
+		if code := executeCLI(args, &out, &errs); code != ExitOK {
+			t.Fatalf("read-only %v failed (%d): %s %s", ro, code, out.String(), errs.String())
+		}
+		assertRepoTreeUnchanged(t, root, before, "ro:"+strings.Join(ro, " "))
+	}
+
+	// Guide reports blocked upgrade stage with zero writes.
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "index", "agent", "guide", "--agent", "codex", "--json"}, &out, &errs); code != ExitOK {
+		t.Fatalf("index agent guide failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	var guide map[string]any
+	if err := json.Unmarshal(out.Bytes(), &guide); err != nil {
+		t.Fatalf("invalid guide JSON: %v\n%s", err, out.String())
+	}
+	if guide["stage"] != machinecontract.StatusRepositoryGenerationUnsupported || guide["next_action"] != machinecontract.MaintainActionUpgradeAOCIBinary {
+		t.Fatalf("unexpected blocked guide: %+v", guide)
+	}
+	assertRepoTreeUnchanged(t, root, before, "index agent guide")
+
+	// Doctor reports all generation guard states accurately.
+	for _, tc := range []struct {
+		ver      string
+		wantCode int
+		wantSub  string
+	}{
+		{"v0.2.0", 1, "[✗] Repository generation (min_aoci_version): requires 0.3.0, but running binary is v0.2.0"},
+		{"v0.3.0", ExitOK, "[✓] Repository generation (min_aoci_version): requires 0.3.0, running binary is v0.3.0"},
+		{"dev", ExitOK, "[·] Repository generation (min_aoci_version): requires 0.3.0, but running binary reports unparseable developer version \"dev\""},
+	} {
+		buildinfo.Version = tc.ver
+		out.Reset()
+		errs.Reset()
+		code := executeCLI([]string{"--repo", root, "doctor"}, &out, &errs)
+		if code != tc.wantCode {
+			t.Fatalf("doctor (ver=%s) got exit %d, want %d:\n%s", tc.ver, code, tc.wantCode, out.String())
+		}
+		if !strings.Contains(out.String(), tc.wantSub) {
+			t.Fatalf("doctor (ver=%s) missing %q:\n%s", tc.ver, tc.wantSub, out.String())
+		}
+		assertRepoTreeUnchanged(t, root, before, "doctor:"+tc.ver)
+	}
+
+	// Pending transaction receipt on higher-gen repo: recovery command must STILL
+	// be blocked by generation guard rather than resumed by an older binary.
+	buildinfo.Version = "v0.2.0"
+	txnDir := filepath.Join(root, ".aoci", "transactions")
+	if err := os.MkdirAll(txnDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(txnDir, "pending-future.json"), []byte(`{"operation":"scope_change"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	beforePending := snapshotRepoTree(t, root)
+	out.Reset()
+	errs.Reset()
+	code := executeCLI([]string{"--repo", root, "--json", "scope", "resume"}, &out, &errs)
+	if code != ExitConfig || !strings.Contains(out.String(), machinecontract.StatusRepositoryGenerationUnsupported) {
+		t.Fatalf("pending-txn scope resume must stop on generation guard, got code=%d out=%s err=%s", code, out.String(), errs.String())
+	}
+	assertRepoTreeUnchanged(t, root, beforePending, "pending-txn scope resume")
+}

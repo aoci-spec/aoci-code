@@ -393,6 +393,9 @@ func commitAtomicBatchLocked(
 	plan *atomicBatchPlan,
 	retainRecovery bool,
 ) (string, bool, *Fail) {
+	if check, blocked := checkMCPGenerationGuard(root, ""); blocked {
+		return "", false, generationGuardFail(check)
+	}
 	if transactionFail := pendingHeaderTransactionFail(root); transactionFail != nil {
 		captureLockedRestoreStatus(root, transactionFail)
 		return "", false, transactionFail

@@ -80,3 +80,26 @@ default, merge, and error authority. Callers that write team configuration must
 start from the team layer rather than writing a local merged view back to disk.
 Unknown or invalid policy values fail according to the command using them; they
 do not silently weaken a safety boundary.
+
+Team configuration (`.aoci/config.json`) rejects duplicate and case-colliding
+keys, non-object top-level values, trailing JSON tokens, and oversized payloads.
+Unrecognized top-level keys read from `.aoci/config.json` are preserved verbatim
+in their raw JSON value bytes and written deterministically after known fields
+in sorted UTF-8 key order across `Save`, `MarshalBase`, and CAS transactions.
+Configurations with no unknown top-level keys serialize byte-for-byte
+identically to prior releases. Preserved unknown top-level keys never enter any
+cognition, scope, budget, or overview identity. Nested domain structs
+(`managed_scope`, `cognition_budget`, `database_sources`, and similar objects)
+normalize only their defined fields.
+
+`min_aoci_version` is an optional, team-owned top-level string naming the
+minimum AOCI release version required to mutate the repository (for example
+`0.3.0` or `0.3.0-rc1`, optional leading `v`). The 0.2.0 line never writes
+`min_aoci_version` on its own; when absent, behavior is unchanged. When present,
+it cannot be overridden by `config.local.json`, is preserved across saves, and
+enters no policy, scope, budget, or overview identity. Release ordering places
+final releases after every `-rcN` of the same `major.minor.patch`
+(`0.2.0 > 0.2.0-rc9 > 0.1.x`). Source builds carrying a `git describe` suffix
+compare by their base tag; an unparseable developer build (`dev`) is allowed to
+write and reported by `aoci doctor`. A malformed or non-string `min_aoci_version`
+value is treated as an unsatisfiable requirement and fails closed.

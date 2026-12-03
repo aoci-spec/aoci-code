@@ -80,6 +80,23 @@ code `legacy_read_only_migrate_required`. `aoci_overview`, `aoci_get_entries`,
 `aoci_search`, `aoci_header`, and `aoci_rules` keep their Legacy read
 behavior. No tool is added, removed, or renamed by this rule.
 
+Repository generation guard
+---------------------------
+
+When `.aoci/config.json` declares `min_aoci_version` above the running server's
+release version (or carries an invalid `min_aoci_version` value), the shared
+generation checkpoint stops every write-capable MCP tool before any write or
+recovery with zero bytes modified: `aoci_maintain` (including `human_approval`,
+`observe_review`, batch authoring, bootstrap, and optimization) returns
+`status=stopped` with one finding whose cause starts with
+`repository_generation_unsupported` and `next_action=upgrade_aoci_binary`, and
+`aoci_update_entry`, `aoci_remove_entry`, and `aoci_report` return the error
+code `repository_generation_unsupported` naming the required minimum version,
+the running binary version, and upgrade guidance (`aoci --version`,
+`docs/install.md`, `docs/upgrading.md`). `aoci_rules`, `aoci_overview`,
+`aoci_get_entries`, `aoci_search`, and `aoci_header` continue to read normally.
+No tool is added, removed, or renamed by this rule.
+
 Human approval
 --------------
 

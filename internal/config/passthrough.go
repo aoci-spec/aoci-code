@@ -91,10 +91,23 @@ func decodeTeamConfigBytes(configPath string, data []byte, cfg *Config) (bool, e
 	}
 
 	hasLocale := false
+	cfg.MinAOCIVersion = ""
+	cfg.minAOCIVersionPresent = false
+	cfg.minAOCIVersionInvalid = false
 	var unknown map[string]json.RawMessage
 	for key, raw := range rawFields {
 		if strings.EqualFold(key, "locale") {
 			hasLocale = true
+		}
+		if strings.EqualFold(key, "min_aoci_version") {
+			cfg.minAOCIVersionPresent = true
+			var parsed string
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				cfg.minAOCIVersionInvalid = true
+				cfg.MinAOCIVersion = string(bytes.TrimSpace(raw))
+			} else {
+				cfg.MinAOCIVersion = parsed
+			}
 		}
 		if isKnownTopLevelConfigKey(key) {
 			continue

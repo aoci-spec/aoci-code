@@ -251,6 +251,14 @@ type Config struct {
 
 	AI AIConfig `json:"ai"`
 
+	// MinAOCIVersion is an optional team-owned minimum AOCI release version
+	// required to mutate this repository. 0.2.0 never writes this field when
+	// absent; when present it is preserved via unknownTopLevel and excluded from
+	// encoding/json.Marshal(cfg) so it never enters any cognition or policy identity.
+	MinAOCIVersion        string `json:"-"`
+	minAOCIVersionPresent bool
+	minAOCIVersionInvalid bool
+
 	// unknownTopLevel preserves unrecognized top-level keys from .aoci/config.json
 	// across LoadBase/Save/MarshalBase/CAS round trips. It is unexported so
 	// encoding/json.Marshal(cfg) never leaks unknown keys into any identity.
@@ -414,6 +422,9 @@ func loadEffective(repoRoot string, materializeLegacyLocale bool) (*Config, erro
 	teamExcludeExts := cloneTeamList(cfg.ExcludeExts)
 	teamCurationExclude := cloneTeamList(cfg.CurationExclude)
 	teamInstalledAgents := cloneTeamList(cfg.InstalledAgents)
+	teamMinAOCIVersion := cfg.MinAOCIVersion
+	teamMinAOCIVersionPresent := cfg.minAOCIVersionPresent
+	teamMinAOCIVersionInvalid := cfg.minAOCIVersionInvalid
 
 	if err := applyJSONFileIfExists(
 		LocalFilePath(repoRoot),
@@ -449,6 +460,9 @@ func loadEffective(repoRoot string, materializeLegacyLocale bool) (*Config, erro
 	cfg.ExcludeExts = teamExcludeExts
 	cfg.CurationExclude = teamCurationExclude
 	cfg.InstalledAgents = teamInstalledAgents
+	cfg.MinAOCIVersion = teamMinAOCIVersion
+	cfg.minAOCIVersionPresent = teamMinAOCIVersionPresent
+	cfg.minAOCIVersionInvalid = teamMinAOCIVersionInvalid
 
 	applyFallbacks(cfg)
 
@@ -1083,7 +1097,7 @@ func SaveLocal(
 	delete(existing, "recurse_submodules")
 	delete(existing, "human_approval_channel")
 	for _, key := range []string{"code_cognition_parallel_batches", "safe_inventory_high_risk_opt_in",
-		"exclude_dirs", "exclude_files", "exclude_exts", "curation_exclude", "installed_agents"} {
+		"exclude_dirs", "exclude_files", "exclude_exts", "curation_exclude", "installed_agents", "min_aoci_version"} {
 		delete(existing, key)
 	}
 
@@ -1132,6 +1146,9 @@ func saveToPath(
 	repoRoot string,
 	cfg *Config,
 ) error {
+	if err := checkGenerationGuardBeforeConfigWrite(targetPath, cfg); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(
 		dirPath(repoRoot),
 		0o755,
@@ -1164,6 +1181,9 @@ func saveToPath(
 }
 
 func saveToPathCAS(targetPath string, cfg *Config, expectedSHA256 string) error {
+	if err := checkGenerationGuardBeforeConfigWrite(targetPath, cfg); err != nil {
+		return err
+	}
 	data, err := marshalBase(cfg)
 	if err != nil {
 		return err

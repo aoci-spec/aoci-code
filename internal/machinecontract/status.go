@@ -329,6 +329,12 @@ func OverviewCapacityTokens() []string {
 const (
 	StatusLegacyReadOnlyMigrateRequired   = "legacy_read_only_migrate_required"
 	MaintainActionMigrateLegacyRepository = "migrate_legacy_repository"
+
+	// Repository generation guard (#242): when .aoci/config.json declares
+	// min_aoci_version above the running binary (or an invalid requirement),
+	// every mutating CLI command and MCP write tool stops before any write.
+	StatusRepositoryGenerationUnsupported = "repository_generation_unsupported"
+	MaintainActionUpgradeAOCIBinary       = "upgrade_aoci_binary"
 )
 
 // Observe review through MCP (#151). A Maintain blocked by observed_pending

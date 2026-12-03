@@ -371,6 +371,26 @@ The Legacy layout itself is read-only since 0.2.0 (see State and writes): the
 retired authoring commands are absent from the command tree, and every
 remaining write entry point answers legacy_read_only_migrate_required there.
 
+Repository generation guard
+---------------------------
+
+When `.aoci/config.json` declares `min_aoci_version` above the running binary's
+release version (or carries an invalid `min_aoci_version` value), a shared
+pre-run checkpoint stops every mutating and transaction-recovery CLI command
+(`init`, `scan`, `config set`, `update-entry`, `remove-entry`, `index relocate`,
+`scope` write and recovery commands, `database` write/snapshot/verify/bootstrap
+commands, and `cognition` onboard/bootstrap/migration write and recovery
+commands) before any lock acquisition or filesystem write with exit class 3 and
+`error_code=repository_generation_unsupported`. The diagnostic names the
+required minimum version, the running binary version, and the upgrade path
+(`aoci --version`, `docs/install.md`, and `docs/upgrading.md`). Read-only
+commands (`status`, `verify`, `check`, `doctor`, `config list`, `config get`,
+`scope status`, `capabilities`, `ui`, `mcp`, read-only `index`/`database`/
+`cognition` queries, and hooks) continue to work; `index agent guide` reports a
+blocked guide with `stage=repository_generation_unsupported` and
+`next_action=upgrade_aoci_binary`, and `doctor` reports the field and comparison
+result.
+
 Compatibility
 -------------
 

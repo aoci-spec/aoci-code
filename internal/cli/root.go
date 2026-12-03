@@ -148,7 +148,7 @@ func newRootCmd() *cobra.Command {
 			commit,
 			buildDate,
 		),
-		PersistentPreRunE: enforceCognitionRecoveryGate,
+		PersistentPreRunE: enforcePreRunGates,
 	}
 
 	root.PersistentFlags().StringVar(
@@ -193,6 +193,13 @@ func newRootCmd() *cobra.Command {
 	installCLIHelpAssetGuard(root)
 
 	return root
+}
+
+func enforcePreRunGates(command *cobra.Command, args []string) error {
+	if err := enforceGenerationGuard(command, args); err != nil {
+		return err
+	}
+	return enforceCognitionRecoveryGate(command, args)
 }
 
 func enforceCognitionRecoveryGate(command *cobra.Command, args []string) error {

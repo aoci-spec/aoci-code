@@ -4,6 +4,19 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- Forward-compatible team configuration passthrough: `.aoci/config.json` now
+  preserves unrecognized top-level keys verbatim (in deterministic sorted key
+  order after known fields) across `Save`, `MarshalBase`, and CAS transactions,
+  while keeping existing configurations byte-identical and rejecting duplicate,
+  case-colliding, non-object, or oversized payloads.
+- Repository generation guard (`min_aoci_version`): optional team-owned
+  `min_aoci_version` in `.aoci/config.json` (never written by 0.2.0, excluded
+  from all identities) stops every mutating and transaction-recovery CLI command
+  and write-capable MCP tool with `repository_generation_unsupported` and zero
+  writes when the running binary is older than the required release (or when the
+  value is invalid). Read-only CLI commands and read-only MCP tools continue to
+  work, `index agent guide` reports a blocked upgrade guide, and `aoci doctor`
+  reports the version comparison.
 - When a guarded filesystem operation inside `AtomicWriteCAS` fails (resolving
   the target, taking the CAS lock, settling recovery, reading the target,
   writing the intent, staging the swap, or the exchange itself), prewrite

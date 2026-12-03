@@ -427,6 +427,9 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 		return &Fail{Code: errWriteConflict, Msg: writeMessage("remove.lock_failed", localeSafeWriteDetail(err.Error()))}
 	}
 	defer lock.Release()
+	if check, blocked := checkMCPGenerationGuard(root, ""); blocked {
+		return generationGuardFail(check)
+	}
 	if transactionFail := pendingHeaderTransactionFail(root); transactionFail != nil {
 		return transactionFail
 	}

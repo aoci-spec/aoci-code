@@ -1,0 +1,216 @@
+package mcptools
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/textassets"
+)
+
+func connectMCPClientWithVersion(t *testing.T, root, version string) *mcp.ClientSession {
+	t.Helper()
+	srv, err := NewServer(root, version)
+	if err != nil {
+		t.Fatalf("NewServer(%q) failed: %v", version, err)
+	}
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	ctx, cancel := context.WithCancel(context.Background())
+	serverErr := make(chan error, 1)
+	go func() {
+		serverErr <- srv.Run(ctx, serverTransport)
+	}()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0"}, nil)
+	session, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("client.Connect failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = session.Close()
+		cancel()
+		<-serverErr
+	})
+	return session
+}
+
+func snapshotMCPTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	snap := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		sum := sha256.Sum256(data)
+		snap[filepath.ToSlash(rel)] = hex.EncodeToString(sum[:])
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
+func TestMCPGenerationGuardStopsAllWriteToolsAndAllowsAllReadTools(t *testing.T) {
+	for _, locale := range []string{textassets.DefaultLocale, textassets.LegacyLocale} {
+		t.Run(locale, func(t *testing.T) {
+			previous := textassets.ActiveLocale()
+			textassets.SetActiveLocale(locale)
+			t.Cleanup(func() { textassets.SetActiveLocale(previous) })
+
+			root := buildLargeCodeCandidateRepo(t, 1)
+			cfgPath := config.FilePath(root)
+			raw, err := os.ReadFile(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfgMap map[string]any
+			if err := json.Unmarshal(raw, &cfgMap); err != nil {
+				t.Fatal(err)
+			}
+			cfgMap["locale"] = locale
+			cfgMap["min_aoci_version"] = "0.3.0"
+			stamped, err := json.MarshalIndent(cfgMap, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cfgPath, append(stamped, '\n'), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			session := connectMCPClientWithVersion(t, root, "v0.2.0")
+			ctx := context.Background()
+
+			// All 5 read-only tools MUST continue working.
+			for _, tc := range []struct {
+				name string
+				args map[string]any
+			}{
+				{"aoci_rules", map[string]any{}},
+				{"aoci_header", map[string]any{}},
+				{"aoci_overview", map[string]any{"check_only": true}},
+				{"aoci_get_entries", map[string]any{"paths": []string{"pkg/f001.go"}}},
+				{"aoci_search", map[string]any{"keyword": "f001"}},
+			} {
+				res, callErr := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+				if callErr != nil || res.IsError {
+					t.Fatalf("read-only tool %s must succeed on higher-gen repo: err=%v res=%v", tc.name, callErr, resText(t, res))
+				}
+			}
+
+			// Snapshot right before calling write tools so read-only telemetry
+			// (such as .aoci/ledger.jsonl from read tools) does not mask write-tool
+			// immutability: every blocked write tool must produce zero byte changes.
+			beforeWrites := snapshotMCPTree(t, root)
+
+			// All aoci_maintain branches MUST stop cleanly with zero writes.
+			for _, tc := range []struct {
+				name string
+				args map[string]any
+			}{
+				{"default_maintain", map[string]any{}},
+				{"observe_review", map[string]any{
+					"intent": machinecontract.MaintainIntentObserveReview,
+					"observe_review": map[string]any{
+						"review_digest": strings.Repeat("a", 64),
+						"reviewed_by":   "human:alice",
+					},
+				}},
+				{"human_approval", map[string]any{
+					"intent": machinecontract.MaintainIntentHumanApproval,
+					"approval_request": map[string]any{
+						"kind":         machinecontract.HumanApprovalKindScopeChange,
+						"preview_file": "preview.json",
+					},
+				}},
+			} {
+				res, callErr := session.CallTool(ctx, &mcp.CallToolParams{Name: "aoci_maintain", Arguments: tc.args})
+				if callErr != nil || res.IsError {
+					t.Fatalf("aoci_maintain (%s) unexpected transport error: err=%v text=%s", tc.name, callErr, resText(t, res))
+				}
+				var auto autoResult
+				if err := json.Unmarshal([]byte(resText(t, res)), &auto); err != nil {
+					t.Fatalf("aoci_maintain (%s) invalid JSON: %v\n%s", tc.name, err, resText(t, res))
+				}
+				if auto.Status != autoStatusStopped || auto.NextAction != machinecontract.MaintainActionUpgradeAOCIBinary {
+					t.Fatalf("aoci_maintain (%s) unexpected result: %+v", tc.name, auto)
+				}
+				if len(auto.Findings) == 0 || !strings.HasPrefix(auto.Findings[0].Message, machinecontract.StatusRepositoryGenerationUnsupported+": ") {
+					t.Fatalf("aoci_maintain (%s) missing generation finding prefix: %+v", tc.name, auto.Findings)
+				}
+				for _, want := range []string{"0.3.0", "v0.2.0", "aoci --version", "docs/install.md"} {
+					if !strings.Contains(auto.Findings[0].Message, want) {
+						t.Fatalf("aoci_maintain (%s) message missing %q: %q", tc.name, want, auto.Findings[0].Message)
+					}
+				}
+			}
+
+			// All remaining write tools MUST refuse with repository_generation_unsupported.
+			for _, tc := range []struct {
+				name string
+				args map[string]any
+			}{
+				{"aoci_update_entry", map[string]any{"path": "pkg/f001.go", "new_entry": "x"}},
+				{"aoci_update_entry", map[string]any{
+					"entries": []map[string]any{{"path": "pkg/f001.go", "new_entry": "x"}},
+				}},
+				{"aoci_update_entry", map[string]any{
+					"root_overview": map[string]any{
+						"root_sha256":       strings.Repeat("c", 64),
+						"project":           "demo",
+						"global_invariants": "inv",
+					},
+				}},
+				{"aoci_remove_entry", map[string]any{"path": "pkg/f001.go"}},
+				{"aoci_report", map[string]any{"path": "pkg/f001.go", "note": "check"}},
+			} {
+				res, callErr := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+				if callErr != nil || !res.IsError {
+					t.Fatalf("%s must return error on higher-gen repo: err=%v text=%s", tc.name, callErr, resText(t, res))
+				}
+				body := resText(t, res)
+				for _, want := range []string{machinecontract.StatusRepositoryGenerationUnsupported, "0.3.0", "v0.2.0", "aoci --version", "docs/install.md"} {
+					if !strings.Contains(body, want) {
+						t.Fatalf("%s refusal missing %q: %s", tc.name, want, body)
+					}
+				}
+			}
+
+			// Zero bytes modified anywhere in the repository by any blocked write tool.
+			after := snapshotMCPTree(t, root)
+			if len(beforeWrites) != len(after) {
+				t.Fatalf("higher-gen MCP write calls changed file count: before=%d after=%d", len(beforeWrites), len(after))
+			}
+			for rel, sum := range beforeWrites {
+				if after[rel] != sum {
+					t.Fatalf("higher-gen MCP write calls mutated %s", rel)
+				}
+			}
+
+			// Upgrading server version to v0.3.0 unblocks aoci_maintain cleanly.
+			upgraded := connectMCPClientWithVersion(t, root, "v0.3.0")
+			resUp, errUp := upgraded.CallTool(ctx, &mcp.CallToolParams{Name: "aoci_maintain", Arguments: map[string]any{}})
+			if errUp != nil || resUp.IsError {
+				t.Fatalf("v0.3.0 aoci_maintain failed: err=%v text=%s", errUp, resText(t, resUp))
+			}
+			if strings.Contains(resText(t, resUp), machinecontract.StatusRepositoryGenerationUnsupported) {
+				t.Fatalf("v0.3.0 must satisfy min_aoci_version=0.3.0: %s", resText(t, resUp))
+			}
+		})
+	}
+}

@@ -463,6 +463,9 @@ func registerWriteTools(
 		) (*mcp.CallToolResult, any, error) {
 			var rolled rootOverviewProgress
 			result := guard(func() *mcp.CallToolResult {
+				if check, blocked := checkMCPGenerationGuard(root, mcpServiceVersion); blocked {
+					return failResult(generationGuardFail(check))
+				}
 				// The overview path finishes a cut write itself and reports it; any
 				// other submission rolls it forward here first.
 				if in.RootOverview == nil {
@@ -524,6 +527,9 @@ func registerWriteTools(
 			in reportIn,
 		) (*mcp.CallToolResult, any, error) {
 			return guard(func() *mcp.CallToolResult {
+				if check, blocked := checkMCPGenerationGuard(root, mcpServiceVersion); blocked {
+					return failResult(generationGuardFail(check))
+				}
 				return handleReport(
 					root,
 					in,

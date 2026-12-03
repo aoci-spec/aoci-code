@@ -59,6 +59,9 @@ func registerMaintainTool(
 		) {
 			result := guard(
 				func() *mcp.CallToolResult {
+					if check, blocked := checkMCPGenerationGuard(root, mcpServiceVersion); blocked {
+						return handleGenerationGuardMaintain(root, mcpServiceVersion, check)
+					}
 					if input.Intent == machinecontract.MaintainIntentHumanApproval {
 						return handleHumanApproval(ctx, request, root, input)
 					}
