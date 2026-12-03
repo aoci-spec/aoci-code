@@ -176,17 +176,22 @@ func planCognitionVolumeUpdatesMode(
 			var receipt codebatch.Receipt
 			var err error
 			isParallelSibling := false
-			if issued, loadErr := codebatch.LoadReceipt(root, codeBatchID); loadErr == nil && issued.LogicalPlan != "" {
-				isParallelSibling = databaseBatchID == ""
-				// A sibling of a parallel plan (L4): outside the lock, accepted when
-				// the plan still holds and the current Code Volume is a state reached
-				// by the plan; under the lock, ReplayProves requires the latest state.
-				if underLock {
-					receipt, _, err = codebatch.ValidateParallelSubmissionLatest(root, root, codeBatchID,
-						parallelIdentitiesOf(facts, loaded.set), submissions, allowPostimage)
+			if databaseBatchID == "" {
+				if issued, loadErr := codebatch.LoadReceipt(root, codeBatchID); loadErr == nil && issued.LogicalPlan != "" {
+					isParallelSibling = true
+					// A sibling of a parallel plan (L4): outside the lock, accepted when
+					// the plan still holds and the current Code Volume is a state reached
+					// by the plan; under the lock, ReplayProves requires the latest state.
+					if underLock {
+						receipt, _, err = codebatch.ValidateParallelSubmissionLatest(root, root, codeBatchID,
+							parallelIdentitiesOf(facts, loaded.set), submissions, allowPostimage)
+					} else {
+						receipt, _, err = codebatch.ValidateParallelSubmission(root, root, codeBatchID,
+							parallelIdentitiesOf(facts, loaded.set), submissions, allowPostimage)
+					}
 				} else {
-					receipt, _, err = codebatch.ValidateParallelSubmission(root, root, codeBatchID,
-						parallelIdentitiesOf(facts, loaded.set), submissions, allowPostimage)
+					receipt, err = codebatch.ValidateSubmission(root, codeBatchID, facts.CompositeIdentity,
+						facts.ManagedScope.PolicyIdentity, facts.Code.Path, facts.Code.SHA256, submissions, allowPostimage)
 				}
 			} else {
 				receipt, err = codebatch.ValidateSubmission(root, codeBatchID, facts.CompositeIdentity,
