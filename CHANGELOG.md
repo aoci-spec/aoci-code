@@ -4,13 +4,16 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
-- Prewrite `aoci_update_entry` batch writes and `aoci_remove_entry` index
-  writes now report bounded machine facts (`operation`, enumerated `reason`,
-  `os_error`, and validated unsupported filesystem name) when `AtomicWriteCAS`
-  fails, instead of raw native error text or local paths. In `zh-CN` this
-  intentionally drops the previously visible native Chinese error text and
-  paths so diagnostics remain bounded, truthful, and path-free across locales
-  (Refs #224; thanks to `@enqiang` for PR #233).
+- When a guarded filesystem operation inside `AtomicWriteCAS` fails (resolving
+  the target, taking the CAS lock, settling recovery, reading the target,
+  writing the intent, staging the swap, or the exchange itself), prewrite
+  `aoci_update_entry` batch writes and `aoci_remove_entry` index writes now
+  report bounded machine facts (`operation`, enumerated `reason`, `os_error`,
+  and a validated unsupported filesystem name) instead of raw native error
+  text or local paths. In `zh-CN` this intentionally drops the previously
+  visible native Chinese error text and paths. A preimage CAS conflict (another
+  writer changed the index first) is not one of these operations and keeps its
+  existing message (Refs #224; thanks to `@enqiang` for PR #233).
 
 ## v0.2.0-rc10
 
