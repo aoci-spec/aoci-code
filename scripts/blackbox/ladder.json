@@ -14,8 +14,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": "make fast inside make verify at the rc10 cut tree (8b48da0 plus release pointers): passed"
+    "date": "2026-12-04",
+    "evidence": "make fast inside make verify at the rc10 cut tree e09819a (parallel-sibling fix reverted): passed"
    }
   },
   {
@@ -32,8 +32,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log (rc10 cut tree, build/aoci-rc10: make full constituents green, scenarios 118/0, lifecycle 98 PASS 2 CHAR, axis-self 80/0; conformance 58/0 with 4 skipped on the ungoverned cut tree, 62/0 on the governed 8b48da0)"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut2/make-verify.log (e09819a, build/aoci-rc10e: make full constituents green, conformance 62/0, scenarios 118/0, lifecycle 98 PASS 2 CHAR, axis-self 80/0)"
    }
   },
   {
@@ -51,8 +51,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": "62 passed, 0 failed on governed 8b48da0 (build/aoci-rc10d); 58/0 + 4 skipped inside .aoci/dev-tools/gates-020rc10/cut/make-verify.log"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut2/make-verify.log: RESULT 62 passed, 0 failed"
    }
   },
   {
@@ -71,8 +71,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log: SCENARIOS 118 PASS, 0 CHARACTERIZED, 0 FAIL"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut2/make-verify.log: SCENARIOS 118 PASS, 0 CHARACTERIZED, 0 FAIL"
    }
   },
   {
@@ -87,8 +87,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log: LIFECYCLE PASS 98, CHAR 2"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut2/make-verify.log: LIFECYCLE PASS 98, CHAR 2"
    }
   },
   {
@@ -105,8 +105,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log: database suite inside the 98 PASS (Docker MySQL)"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut2/make-verify.log: database suite inside the 98 PASS (Docker MySQL)"
    }
   },
   {
@@ -157,8 +157,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log: RESULT 80 passed, 0 failed"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut2/make-verify.log: RESULT 80 passed, 0 failed"
    }
   },
   {
@@ -174,8 +174,8 @@
    "runs_in": [],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/realrepo/summary.json (build/aoci-rc10: six legs pass, compare against gates-020rc9 0 regressions; overview phase and the two MySQL legs set their first baseline)"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut2/realrepo/summary.json (build/aoci-rc10e: six legs pass, 0 regressions against gates-020rc9; overview phase and the two MySQL legs set their first baseline)"
    }
   },
   {
@@ -189,8 +189,8 @@
    "runs_in": [],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/realrepo/perf.log (build/aoci-rc10: RuoYi, excalidraw, umami, hoppscotch, deepseek-harness timed)"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/realrepo/perf.log (48d884d tree; the reverted parallel-sibling path is not on the timed calls)"
    }
   },
   {
@@ -206,8 +206,8 @@
    "runs_in": [],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/perf-scale.log and ~/.cache/aoci-perf-scale/perf-scale-rc10-f6000.json (build/aoci-rc10, files 6000, repos 1/10/50, git counts recorded; first record)"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/perf-scale.log and ~/.cache/aoci-perf-scale/perf-scale-rc10-f6000.json (48d884d tree; first record)"
    }
   },
   {
@@ -239,8 +239,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/fuzz.log: every fuzz target ran 30s without a crash"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut2/fuzz.log: every fuzz target ran 30s without a crash"
    }
   },
   {
@@ -255,8 +255,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log: 13 packages at or above their floors"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut2/make-verify.log: 13 packages at or above their floors"
    }
   },
   {
@@ -270,8 +270,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/longrun.log: overall_passed true"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut2/longrun.log: overall_passed true"
    }
   },
   {
@@ -287,8 +287,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/legacy.log: RESULT 24 passed, 0 failed"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut2/legacy.log: RESULT 24 passed, 0 failed"
    }
   },
   {
@@ -304,8 +304,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/bench.log: two database-cognition annotations; batch_plan re-measured same minute rc9 2.8 ms vs rc10 2.1 ms, identical allocations, code unchanged since rc9: machine baseline drift, not a regression"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/bench.log (48d884d tree): two database-cognition annotations judged machine drift (same-minute rc9 2.8 ms vs rc10 2.1 ms, identical allocations)"
    }
   },
   {
@@ -321,8 +321,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log: clean-room smoke inside make full passed"
+    "date": "2026-12-04",
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut2/make-verify.log: clean-room smoke inside make full passed"
    }
   },
   {
@@ -354,8 +354,8 @@
    ],
    "last_verified": {
     "version": "v0.2.0-rc10",
-    "date": "2026-12-03",
-    "evidence": "check-public-text.sh on the cut tree: clean, 356 files"
+    "date": "2026-12-04",
+    "evidence": "check-public-text.sh on e09819a: clean"
    }
   },
   {
