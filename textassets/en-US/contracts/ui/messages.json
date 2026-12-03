@@ -652,6 +652,7 @@
   "entry.write.action.replace": "replace",
   "entry.write.applied_heading": "Entry operation completed (%s): %s",
   "entry.write.budget_failed": "%s: candidate rejected before write; projection=%s",
+  "entry.write.cas_failure_facts": "atomic write machine facts: %s",
   "entry.write.context_empty": "The Entry-write planning context is empty",
   "entry.write.dictionary_failed": "The Entry failed the tag-dictionary gate: %s",
   "entry.write.diff.insert_note": "New Entry; there is no previous line to compare",

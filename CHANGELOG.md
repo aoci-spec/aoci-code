@@ -2,6 +2,16 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- Prewrite `aoci_update_entry` batch writes and `aoci_remove_entry` index
+  writes now report bounded machine facts (`operation`, enumerated `reason`,
+  `os_error`, and validated unsupported filesystem name) when `AtomicWriteCAS`
+  fails, instead of raw native error text or local paths. In `zh-CN` this
+  intentionally drops the previously visible native Chinese error text and
+  paths so diagnostics remain bounded, truthful, and path-free across locales
+  (Refs #224; thanks to `@enqiang` for PR #233).
+
 ## v0.2.0-rc10
 
 The tenth 0.2.0 candidate answers nine upstream reports from a production

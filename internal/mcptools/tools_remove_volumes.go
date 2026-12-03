@@ -522,7 +522,7 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 			if detail == "" {
 				detail = localeSafeWriteDetail(err.Error())
 			} else {
-				detail = writeMessage("entry.write.localized_detail_with_facts", detail)
+				detail = writeMessage("entry.write.cas_failure_facts", detail)
 			}
 			return &Fail{Code: errWriteConflict, Msg: writeMessage("remove.index_write_failed", detail)}
 		}

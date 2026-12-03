@@ -147,6 +147,11 @@ var removeAtomicCASStagingFile = os.Remove
 
 var beforeAtomicCASExchange = func(string) {}
 
+// atomicCASLockTimeout lets package tests exercise real CAS lock timeouts
+// without waiting for DefaultLockTimeout; DefaultLockTimeout and lock reclaim
+// rules are unchanged.
+var atomicCASLockTimeout = DefaultLockTimeout
+
 // afterAtomicCASIntent runs between the intent write and the swap write; tests
 // stop there to prove the state a process leaves at that instant recovers.
 var afterAtomicCASIntent = func(string) {}
@@ -170,11 +175,21 @@ type atomicCASOperationError struct {
 
 func (err *atomicCASOperationError) Unwrap() error { return err.error }
 
+func isAllowedAtomicCASOperation(operation string) bool {
+	switch operation {
+	case "resolve_target", "acquire_lock", "settle_recovery", "stat_target", "write_intent", "stage_swap", "exchange":
+		return true
+	default:
+		return false
+	}
+}
+
 // WrapAtomicCASOperationError attaches a bounded CAS operation name to err so
 // AtomicCASFailureFacts can extract operation, enumerated reason, and errno
-// without copying native error text or filesystem paths.
+// without copying native error text or filesystem paths. Unknown operation
+// names are ignored so untrusted strings never enter bounded facts.
 func WrapAtomicCASOperationError(operation string, err error) error {
-	if err == nil || operation == "" {
+	if err == nil || !isAllowedAtomicCASOperation(operation) {
 		return err
 	}
 	return &atomicCASOperationError{operation: operation, error: err}
@@ -191,7 +206,7 @@ func (err *unsupportedAtomicExchangeFilesystemError) Unwrap() error { return err
 // facts without copying native error text or filesystem paths.
 func AtomicCASFailureFacts(err error) string {
 	var failure *atomicCASOperationError
-	if !errors.As(err, &failure) {
+	if !errors.As(err, &failure) || !isAllowedAtomicCASOperation(failure.operation) {
 		return ""
 	}
 	facts := "operation=" + failure.operation
@@ -419,7 +434,7 @@ func AtomicWriteCAS(targetPath string, data []byte, expectedSHA256 string) error
 		return &atomicCASOperationError{"resolve_target", fmt.Errorf("解析CAS目标路径失败: %w", err)}
 	}
 	lockPath := atomicCASLockPath(absTarget)
-	lock, err := acquireLockWith(lockPath, DefaultLockTimeout, 0)
+	lock, err := acquireLockWith(lockPath, atomicCASLockTimeout, 0)
 	if err != nil {
 		return &atomicCASOperationError{"acquire_lock", fmt.Errorf("获取CAS互斥锁失败: %w", err)}
 	}

@@ -1502,7 +1502,7 @@ func commitCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan
 				if detail == "" {
 					detail = localeSafeWriteDetail(writeErr.Error())
 				} else {
-					detail = writeMessage("entry.write.localized_detail_with_facts", detail)
+					detail = writeMessage("entry.write.cas_failure_facts", detail)
 				}
 				return "", false, &Fail{Code: code, Msg: writeMessage("entry.batch.index_write_failed", detail), Hint: writeMessage("entry.write.hint.disk_permissions")}
 			}

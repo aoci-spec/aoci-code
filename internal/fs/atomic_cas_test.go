@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestAtomicWriteCASPreservesChangedPreimage(t *testing.T) {
@@ -221,4 +223,229 @@ func TestAtomicCASFailureFactsReasonsAndFilesystemValidation(t *testing.T) {
 			t.Fatalf("32-char valid filesystem name: got %q, want %q", got, wantIncluded)
 		}
 	})
+
+	t.Run("operation_whitelist_enforced", func(t *testing.T) {
+		for _, op := range []string{
+			"resolve_target",
+			"acquire_lock",
+			"settle_recovery",
+			"stat_target",
+			"write_intent",
+			"stage_swap",
+			"exchange",
+		} {
+			err := WrapAtomicCASOperationError(op, errors.New("boom"))
+			if got, want := AtomicCASFailureFacts(err), "operation="+op; got != want {
+				t.Fatalf("allowed operation %q: got %q, want %q", op, got, want)
+			}
+		}
+		for _, badOp := range []string{"", "unknown_op", "exchange extra", "exchange\nline", "EXCHANGE"} {
+			wrapped := WrapAtomicCASOperationError(badOp, fmt.Errorf("failed: %w", os.ErrPermission))
+			if got := AtomicCASFailureFacts(wrapped); got != "" {
+				t.Fatalf("unknown wrapped operation %q must produce empty facts, got %q", badOp, got)
+			}
+			direct := &atomicCASOperationError{operation: badOp, error: os.ErrPermission}
+			if got := AtomicCASFailureFacts(direct); got != "" {
+				t.Fatalf("unknown direct operation %q must produce empty facts, got %q", badOp, got)
+			}
+		}
+	})
+
+	t.Run("zero_errno_omitted", func(t *testing.T) {
+		err := WrapAtomicCASOperationError("exchange", syscall.Errno(0))
+		if got, want := AtomicCASFailureFacts(err), "operation=exchange"; got != want {
+			t.Fatalf("zero errno must be omitted: got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("reason_precedence_over_permission", func(t *testing.T) {
+		lockAndPerm := WrapAtomicCASOperationError("acquire_lock", fmt.Errorf("%w: %w", ErrLockTimeout, os.ErrPermission))
+		if got, want := AtomicCASFailureFacts(lockAndPerm), "operation=acquire_lock reason=lock_timeout"; got != want {
+			t.Fatalf("lock_timeout must take precedence over permission_denied: got %q, want %q", got, want)
+		}
+		recAndPerm := WrapAtomicCASOperationError("settle_recovery", fmt.Errorf("%w: %w", ErrAtomicCASRecovery, os.ErrPermission))
+		if got, want := AtomicCASFailureFacts(recAndPerm), "operation=settle_recovery reason=recovery_required"; got != want {
+			t.Fatalf("recovery_required must take precedence over permission_denied: got %q, want %q", got, want)
+		}
+	})
+}
+
+func TestAtomicWriteCASRealLockTimeoutReportsBoundedFacts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "asset.txt")
+	original := []byte("original\n")
+	if err := os.WriteFile(path, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	absTarget, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heldLock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, 0)
+	if err != nil {
+		t.Fatalf("acquire real CAS lock: %v", err)
+	}
+	defer heldLock.Release()
+
+	prevTimeout := atomicCASLockTimeout
+	atomicCASLockTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { atomicCASLockTimeout = prevTimeout })
+
+	digest := sha256.Sum256(original)
+	casErr := AtomicWriteCAS(path, []byte("next\n"), hex.EncodeToString(digest[:]))
+	if !errors.Is(casErr, ErrLockTimeout) {
+		t.Fatalf("expected ErrLockTimeout while CAS lock is held, got %v", casErr)
+	}
+	if got, want := AtomicCASFailureFacts(casErr), "operation=acquire_lock reason=lock_timeout"; got != want {
+		t.Fatalf("real lock timeout facts: got %q, want %q", got, want)
+	}
+	current, readErr := os.ReadFile(path)
+	if readErr != nil || string(current) != string(original) {
+		t.Fatalf("timed-out CAS write changed target: err=%v data=%q", readErr, current)
+	}
+	if matches, globErr := filepath.Glob(path + ".aoci-cas.*"); globErr != nil || len(matches) != 0 {
+		t.Fatalf("timed-out CAS write left exchange artifacts: err=%v matches=%v", globErr, matches)
+	}
+}
+
+func TestAtomicWriteCASRealReadOnlyDirReportsWriteIntentPermissionDenied(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.Chmod(0o555) on Windows sets FILE_ATTRIBUTE_READONLY and does not block file creation inside an NTFS directory")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses POSIX read-only directory permissions")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "asset.txt")
+	original := []byte("original\n")
+	if err := os.WriteFile(path, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(original)
+	expected := hex.EncodeToString(digest[:])
+
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	casErr := AtomicWriteCAS(path, []byte("next\n"), expected)
+	_ = os.Chmod(dir, 0o755)
+	if !errors.Is(casErr, os.ErrPermission) {
+		t.Fatalf("expected os.ErrPermission in read-only directory, got %v", casErr)
+	}
+	var errno syscall.Errno
+	if !errors.As(casErr, &errno) || errno == 0 {
+		t.Fatalf("expected non-zero syscall.Errno from read-only directory write_intent, got %v", casErr)
+	}
+	want := fmt.Sprintf("operation=write_intent reason=permission_denied os_error=%d", errno)
+	if got := AtomicCASFailureFacts(casErr); got != want {
+		t.Fatalf("real read-only dir facts: got %q, want %q", got, want)
+	}
+	current, readErr := os.ReadFile(path)
+	if readErr != nil || string(current) != string(original) {
+		t.Fatalf("failed write_intent changed target: err=%v data=%q", readErr, current)
+	}
+	if matches, globErr := filepath.Glob(path + ".aoci-cas.*"); globErr != nil || len(matches) != 0 {
+		t.Fatalf("failed write_intent left exchange artifacts: err=%v matches=%v", globErr, matches)
+	}
+	if err := AtomicWriteCAS(path, []byte("next\n"), expected); err != nil {
+		t.Fatalf("CAS write after restoring directory permissions failed: %v", err)
+	}
+}
+
+func TestAtomicWriteCASRealStageSwapFailureReportsBoundedFacts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "asset.txt")
+	original := []byte("original\n")
+	if err := os.WriteFile(path, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(original)
+	swapPath := path + ".aoci-cas.swap"
+
+	var heldFile *os.File
+	prevHook := afterAtomicCASIntent
+	afterAtomicCASIntent = func(absTarget string) {
+		dirPath := absTarget + ".aoci-cas.swap"
+		if err := os.Mkdir(dirPath, 0o755); err != nil {
+			t.Fatalf("plant blocking swap directory: %v", err)
+		}
+		// Keep a handle open inside the directory so Windows MoveFileEx fallback
+		// also cannot rename the blocking directory aside.
+		f, err := os.Create(filepath.Join(dirPath, "hold"))
+		if err != nil {
+			t.Fatalf("create open handle inside blocking swap directory: %v", err)
+		}
+		heldFile = f
+	}
+	t.Cleanup(func() {
+		afterAtomicCASIntent = prevHook
+		if heldFile != nil {
+			_ = heldFile.Close()
+		}
+		_ = os.RemoveAll(swapPath)
+	})
+
+	casErr := AtomicWriteCAS(path, []byte("next\n"), hex.EncodeToString(digest[:]))
+	if heldFile != nil {
+		_ = heldFile.Close()
+		heldFile = nil
+	}
+	if casErr == nil {
+		t.Fatal("expected stage_swap failure when swap path is a blocking directory")
+	}
+	var errno syscall.Errno
+	if !errors.As(casErr, &errno) || errno == 0 {
+		t.Fatalf("expected non-zero syscall.Errno from real stage_swap failure, got %v", casErr)
+	}
+	facts := AtomicCASFailureFacts(casErr)
+	if runtime.GOOS == "windows" {
+		wantErrno := fmt.Sprintf("os_error=%d", errno)
+		if !strings.HasPrefix(facts, "operation=stage_swap ") || !strings.Contains(facts, wantErrno) {
+			t.Fatalf("windows stage_swap facts = %q, want prefix %q and %q", facts, "operation=stage_swap ", wantErrno)
+		}
+	} else {
+		want := fmt.Sprintf("operation=stage_swap os_error=%d", errno)
+		if facts != want {
+			t.Fatalf("posix stage_swap facts = %q, want %q", facts, want)
+		}
+	}
+	if _, statErr := os.Lstat(path + ".aoci-cas.intent"); !os.IsNotExist(statErr) {
+		t.Fatalf("failed stage_swap must remove intent file, statErr=%v", statErr)
+	}
+	current, readErr := os.ReadFile(path)
+	if readErr != nil || string(current) != string(original) {
+		t.Fatalf("failed stage_swap changed target: err=%v data=%q", readErr, current)
+	}
+}
+
+func TestAtomicWriteCASRealPostExchangeSettleFailureReportsBoundedFacts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "asset.txt")
+	original := []byte("original\n")
+	if err := os.WriteFile(path, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(original)
+
+	prevExchange := exchangeAtomicPathsPlatform
+	exchangeAtomicPathsPlatform = func(first, second string) error {
+		// Remove the intent while leaving swap on disk so post-exchange
+		// recoverAtomicCAS fails closed with ErrAtomicCASRecovery on every OS.
+		if err := os.Remove(first + ".aoci-cas.intent"); err != nil {
+			t.Fatalf("remove intent during simulated exchange interruption: %v", err)
+		}
+		return errors.New("simulated exchange interruption")
+	}
+	t.Cleanup(func() { exchangeAtomicPathsPlatform = prevExchange })
+
+	casErr := AtomicWriteCAS(path, []byte("next\n"), hex.EncodeToString(digest[:]))
+	if !errors.Is(casErr, ErrAtomicCASRecovery) {
+		t.Fatalf("expected ErrAtomicCASRecovery from post-exchange settle failure, got %v", casErr)
+	}
+	if got, want := AtomicCASFailureFacts(casErr), "operation=settle_recovery reason=recovery_required"; got != want {
+		t.Fatalf("post-exchange settle_recovery facts: got %q, want %q", got, want)
+	}
+	current, readErr := os.ReadFile(path)
+	if readErr != nil || string(current) != string(original) {
+		t.Fatalf("post-exchange settle failure changed target: err=%v data=%q", readErr, current)
+	}
 }

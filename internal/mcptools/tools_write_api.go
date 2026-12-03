@@ -52,6 +52,7 @@ type updateRemovalIn struct {
 var requiredEntryWriteMessages = map[string][]any{
 	"entry.write.localized_detail_unavailable":                          nil,
 	"entry.write.localized_detail_with_facts":                           {"facts"},
+	"entry.write.cas_failure_facts":                                     {"facts"},
 	"entry.write.context_empty":                                         nil,
 	"entry.write.hint.reload":                                           nil,
 	"entry.write.validation_failed":                                     {"detail"},
@@ -243,6 +244,7 @@ var requiredRemoveMessages = map[string][]any{
 	"remove.stale_receipt_discarded":           {"code:a.go"},
 	"entry.write.localized_detail_unavailable": nil,
 	"entry.write.localized_detail_with_facts":  {"facts"},
+	"entry.write.cas_failure_facts":            {"facts"},
 	"remove.path_invalid":                      {"detail"},
 	"remove.hint.relative_path":                nil,
 	"remove.recovery_read_failed":              {"detail"},

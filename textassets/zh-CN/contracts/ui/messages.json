@@ -652,6 +652,7 @@
   "entry.write.action.replace": "替换",
   "entry.write.applied_heading": "条目操作已完成(%s): %s",
   "entry.write.budget_failed": "%s: 候选在写入前被拒绝; projection=%s",
+  "entry.write.cas_failure_facts": "原子写入机器事实：%s",
   "entry.write.context_empty": "回写规划上下文为空",
   "entry.write.dictionary_failed": "条目未通过标签字典硬闸: %s",
   "entry.write.diff.insert_note": "新增条目，无旧行对照",
