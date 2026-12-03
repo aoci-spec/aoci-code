@@ -1170,32 +1170,35 @@ func TestExemptionResetBoundsX06X10AndC02AttemptClose(t *testing.T) {
 	t.Run("X10_confirmed_complete_delivery_resets_when_no_verdict", func(t *testing.T) {
 		fx := newTransportProofFixture(t)
 		root, session := fx.root, fx.session
+		owner := volumeDeliveryOwner{direct: "host"}
 
-		// Spend exemption on ev1 -> ev2 delivers; close ev2 with a FAILED proof so
-		// compactionAttempt == nil, session.capacity == nil, and exemption is STILL spent!
-		ev1, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev1")))
-		sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: flipCursorHex(ev1["next_cursor"].(string))})
-		ev2, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev2")))
-		drainChunkedOverview(t, root, session, "host", ev2)
-		wrongAnswers := make([]overviewChallengeAnswer, len(fx.model.ModelAttestation.ChallengeAnswers))
-		for i, a := range fx.model.ModelAttestation.ChallengeAnswers {
-			a.CoreF = "wrong"
-			wrongAnswers[i] = a
-		}
-		wrongReport := *fx.model.ModelAttestation
-		wrongReport.ChallengeAnswers = wrongAnswers
-		incompleteConfirm := *fx.host.HostConfirmation
-		incompleteConfirm.EndMarkerObserved = false
-		fx.prove("host", overviewIn{Scope: "all", ModelAttestation: &wrongReport, HostConfirmation: &incompleteConfirm})
-		if session.compactionAttempt != nil || session.capacity != nil {
-			t.Fatalf("precondition failed: attempt=%+v cap=%+v", session.compactionAttempt, session.capacity)
-		}
+		// Exemption is spent, no capacity verdict exists, and no compaction is
+		// pending (so the explicit complete delivery below opens no attempt).
+		session.mu.Lock()
+		session.faultExemptionsUsed = map[volumeDeliveryOwner]bool{owner: true}
+		session.capacity = nil
+		session.compactionAttempt = nil
+		session.mu.Unlock()
 
-		// Now confirm an EXPLICIT complete full-scope delivery (no verdict, no open attempt):
-		// clearCapacityVerdict MUST reset the spent exemption even though session.capacity == nil!
+		// Confirm an explicit complete full-scope delivery (no verdict, no open attempt):
+		// clearCapacityVerdict MUST reset the spent exemption even when session.capacity == nil!
 		explicit, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", overviewIn{Scope: "all"}))
 		drainChunkedOverview(t, root, session, "host", explicit)
+		session.mu.Lock()
+		attemptNil := session.compactionAttempt == nil
+		capNil := session.capacity == nil
+		session.mu.Unlock()
+		if !attemptNil || !capNil {
+			t.Fatalf("precondition failed before proof: attemptNil=%v capNil=%v", attemptNil, capNil)
+		}
 		fx.prove("host", fx.host)
+
+		session.mu.Lock()
+		stillSpent := session.faultExemptionsUsed[owner]
+		session.mu.Unlock()
+		if stillSpent {
+			t.Fatalf("X10: confirmed complete delivery with no verdict must reset faultExemptionsUsed")
+		}
 
 		// Next damaged compaction round ev3 -> ev4 must be exempted again!
 		ev3, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev3")))
