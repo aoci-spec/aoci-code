@@ -3,6 +3,8 @@ package volumegovernance
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -112,5 +114,34 @@ func TestCodeDriftStatusDistinguishesEvaluatedNotApplicableAndBlocked(t *testing
 		unavailFacts.CodeDriftStatusReason != machinecontract.CodeDriftReasonUnavailable {
 		t.Fatalf("C03: code_drift_unavailable expected not_evaluated_due_to_blocker/code_drift_unavailable, got status=%q reason=%q",
 			unavailFacts.CodeDriftStatus, unavailFacts.CodeDriftStatusReason)
+	}
+	assessCodeDrift = prevDrift
+
+	// 6. No active Baseline -> omit code_drift_status and reason (Refs #244).
+	rootNoBL, cfgNoBL := alignedFixture(t, true, false)
+	if err := cfgNoBL.SetNewProjectGovernance(machinecontract.ScopeProfileProduction); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(rootNoBL, ".aoci", "baseline.json")); err != nil {
+		t.Fatal(err)
+	}
+	setNoBL, err := cognition.Load(rootNoBL, cfgNoBL.IndexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noBLFacts, err := Assess(rootNoBL, cfgNoBL, setNoBL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noBLFacts.CodeDriftStatus != "" || noBLFacts.CodeDriftStatusReason != "" {
+		t.Fatalf("no active Baseline expected empty code_drift_status and reason, got status=%q reason=%q",
+			noBLFacts.CodeDriftStatus, noBLFacts.CodeDriftStatusReason)
+	}
+	noBLWire, err := json.Marshal(BoundForMaintainTransport(noBLFacts, 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(noBLWire), `"code_drift_status"`) || strings.Contains(string(noBLWire), `"code_drift_status_reason"`) {
+		t.Fatalf("no active Baseline must omit code_drift_status fields from JSON: %s", noBLWire)
 	}
 }

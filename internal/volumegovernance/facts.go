@@ -838,8 +838,15 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 		}
 	}
 	if managed.ScopeChangeRequired {
-		facts.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
-		facts.CodeDriftStatusReason = machinecontract.CodeDriftReasonScopeChangeRequired
+		// Before the first Baseline there is no active identity to compare;
+		// omit code_drift_status and reason so pre-Baseline JSON stays unchanged.
+		if managed.Baseline != nil {
+			facts.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
+			facts.CodeDriftStatusReason = machinecontract.CodeDriftReasonScopeChangeRequired
+		} else {
+			facts.CodeDriftStatus = ""
+			facts.CodeDriftStatusReason = ""
+		}
 		facts.Findings = append(facts.Findings, Finding{Code: "scope_change_required", Domain: cognition.ScopeCode})
 		// A Scope Change guards the bytes of every formal asset, so a Volume
 		// that left its Baseline record is still named here: activation would

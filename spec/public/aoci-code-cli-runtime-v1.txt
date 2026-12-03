@@ -282,7 +282,8 @@ write, and records no transaction. `scope status` and `scope show` carry
 also carries `code_drift_status` and `code_drift_status_reason` using the
 shared governance values (`evaluated`, `not_evaluated_due_to_blocker`,
 `not_applicable`; and `scope_change_required`, `managed_scope_invalid`,
-`code_drift_unavailable`), while retaining its finer-grained `stage` field.
+`code_drift_unavailable`), omitting both fields when no active Baseline exists,
+while retaining its finer-grained `stage` field.
 Without `--transaction`, `scope status` also reports an advisory
 `git_untracked_paths` JSON array (omitted when empty), sorted by repository-relative
 path, and a localized warning in human output. It lists existing, non-ignored,

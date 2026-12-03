@@ -46,7 +46,8 @@ Guide, Maintain, and Overview share, without writing Verify History or a
 Ledger event: alignment, result, next required action, findings, drift
 counts, typed `CodeDriftStatus` and `CodeDriftStatusReason` (`evaluated`,
 `not_evaluated_due_to_blocker`, `not_applicable`; and `scope_change_required`,
-`managed_scope_invalid`, `code_drift_unavailable`), recovery and conflict
+`managed_scope_invalid`, `code_drift_unavailable`; both empty and omitted when
+no active Baseline exists), recovery and conflict
 flags, and the complete fact set as the JSON `verify --json` reports under
 governance. Volumes v1 only.
 

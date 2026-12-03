@@ -295,7 +295,7 @@ func TestUnevaluatedCodeDriftConsistentAcrossVerifyScopeGuideEngineAndHuman(t *t
 		t.Fatalf("S5/C09: budget mismatch scope status must report scope_change_required, got %v", scopeDoc)
 	}
 
-	// 7b. Missing baseline -> scope_change_required (matching verify/guide/engine).
+	// 7b. Missing baseline -> no active Baseline to compare, so code_drift_status and reason are omitted (Refs #244).
 	if err := os.Remove(filepath.Join(root, ".aoci", "baseline.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -308,9 +308,11 @@ func TestUnevaluatedCodeDriftConsistentAcrossVerifyScopeGuideEngineAndHuman(t *t
 	if err := json.Unmarshal(out.Bytes(), &scopeDoc); err != nil {
 		t.Fatal(err)
 	}
-	if scopeDoc["code_drift_status"] != machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker ||
-		scopeDoc["code_drift_status_reason"] != machinecontract.CodeDriftReasonScopeChangeRequired {
-		t.Fatalf("S5/C10: missing baseline scope status must report scope_change_required, got %v", scopeDoc)
+	if _, hasStatus := scopeDoc["code_drift_status"]; hasStatus {
+		t.Fatalf("missing baseline scope status must omit code_drift_status, got %v", scopeDoc["code_drift_status"])
+	}
+	if _, hasReason := scopeDoc["code_drift_status_reason"]; hasReason {
+		t.Fatalf("missing baseline scope status must omit code_drift_status_reason, got %v", scopeDoc["code_drift_status_reason"])
 	}
 
 	// 7c. Unreadable index with aligned baseline -> code_drift_unavailable.
@@ -332,5 +334,175 @@ func TestUnevaluatedCodeDriftConsistentAcrossVerifyScopeGuideEngineAndHuman(t *t
 	if scopeDoc["code_drift_status"] != machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker ||
 		scopeDoc["code_drift_status_reason"] != machinecontract.CodeDriftReasonUnavailable {
 		t.Fatalf("S5: unreadable index scope status must report code_drift_unavailable, got %v", scopeDoc)
+	}
+}
+
+func TestNoActiveBaselineOmitsCodeDriftStatusAcrossAllSurfaces(t *testing.T) {
+	previousLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { textassets.SetActiveLocale(previousLocale) })
+
+	for _, tc := range []struct {
+		name      string
+		afterScan bool
+	}{
+		{name: "init_before_scan", afterScan: false},
+		{name: "baseline_deleted_after_scan", afterScan: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var out, errs bytes.Buffer
+			if code := executeCLI([]string{"--repo", root, "init"}, &out, &errs); code != ExitOK {
+				t.Fatalf("init failed (%d): %s %s", code, out.String(), errs.String())
+			}
+			if tc.afterScan {
+				out.Reset()
+				errs.Reset()
+				if code := executeCLI([]string{"--repo", root, "scan"}, &out, &errs); code != ExitOK {
+					t.Fatalf("scan failed (%d): %s %s", code, out.String(), errs.String())
+				}
+				if err := os.Remove(filepath.Join(root, ".aoci", "baseline.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			assertOmitted := func(surface string, m map[string]any) {
+				t.Helper()
+				if v, ok := m["code_drift_status"]; ok {
+					t.Fatalf("%s (%s): expected code_drift_status omitted without active Baseline, got %v", surface, tc.name, v)
+				}
+				if v, ok := m["code_drift_status_reason"]; ok {
+					t.Fatalf("%s (%s): expected code_drift_status_reason omitted without active Baseline, got %v", surface, tc.name, v)
+				}
+			}
+
+			// 1. verify --json
+			out.Reset()
+			errs.Reset()
+			if code := executeCLI([]string{"--repo", root, "verify", "--json"}, &out, &errs); code != ExitDrift {
+				t.Fatalf("verify --json expected exit %d, got %d: %s %s", ExitDrift, code, out.String(), errs.String())
+			}
+			var verifyDoc struct {
+				Governance json.RawMessage `json:"governance"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &verifyDoc); err != nil {
+				t.Fatal(err)
+			}
+			var verifyGov map[string]any
+			if err := json.Unmarshal(verifyDoc.Governance, &verifyGov); err != nil {
+				t.Fatal(err)
+			}
+			assertOmitted("verify --json", verifyGov)
+
+			// 2. check --json
+			out.Reset()
+			errs.Reset()
+			if code := executeCLI([]string{"--repo", root, "check", "--json"}, &out, &errs); code != ExitDrift {
+				t.Fatalf("check --json expected exit %d, got %d: %s %s", ExitDrift, code, out.String(), errs.String())
+			}
+			var checkDoc struct {
+				Governance map[string]any `json:"governance"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &checkDoc); err != nil {
+				t.Fatal(err)
+			}
+			assertOmitted("check --json", checkDoc.Governance)
+
+			// 3. scope status --json
+			out.Reset()
+			errs.Reset()
+			if code := executeCLI([]string{"--repo", root, "scope", "status", "--json"}, &out, &errs); code != ExitOK {
+				t.Fatalf("scope status --json failed (%d): %s %s", code, out.String(), errs.String())
+			}
+			var scopeDoc map[string]any
+			if err := json.Unmarshal(out.Bytes(), &scopeDoc); err != nil {
+				t.Fatal(err)
+			}
+			assertOmitted("scope status --json", scopeDoc)
+			if scopeDoc["stage"] != "scope_change_required" {
+				t.Fatalf("scope status expected stage=scope_change_required, got %v", scopeDoc["stage"])
+			}
+			if _, hasDrift := scopeDoc["drift"]; hasDrift {
+				t.Fatalf("scope status expected drift omitted, got %v", scopeDoc["drift"])
+			}
+
+			// 4. status --json (omits governance when Baseline is absent)
+			out.Reset()
+			errs.Reset()
+			if code := executeCLI([]string{"--repo", root, "status", "--json"}, &out, &errs); code != ExitOK {
+				t.Fatalf("status --json failed (%d): %s %s", code, out.String(), errs.String())
+			}
+			var statusDoc map[string]any
+			if err := json.Unmarshal(out.Bytes(), &statusDoc); err != nil {
+				t.Fatal(err)
+			}
+			if _, hasGov := statusDoc["governance"]; hasGov {
+				t.Fatalf("status --json expected governance omitted when Baseline is absent, got %v", statusDoc["governance"])
+			}
+
+			// 5. guide --json and human guide
+			out.Reset()
+			errs.Reset()
+			if code := executeCLI([]string{"--repo", root, "index", "agent", "guide", "--agent", "claude", "--json"}, &out, &errs); code != ExitOK {
+				t.Fatalf("guide --json failed (%d): %s %s", code, out.String(), errs.String())
+			}
+			var guideDoc struct {
+				Governance map[string]any `json:"governance"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &guideDoc); err != nil {
+				t.Fatal(err)
+			}
+			assertOmitted("guide --json", guideDoc.Governance)
+
+			out.Reset()
+			errs.Reset()
+			if code := executeCLI([]string{"--repo", root, "index", "agent", "guide", "--agent", "claude"}, &out, &errs); code != ExitOK {
+				t.Fatalf("guide human failed (%d): %s %s", code, out.String(), errs.String())
+			}
+			if strings.Contains(out.String(), "not evaluated") || strings.Contains(out.String(), "未评估") {
+				t.Fatalf("guide human must not print unevaluated drift caveat without active Baseline:\n%s", out.String())
+			}
+
+			// 6. engine.Governance().Facts byte-for-byte identical to verify --json governance
+			repo, err := engine.Open(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			engGov, err := repo.Governance()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if engGov.CodeDriftStatus != "" || engGov.CodeDriftStatusReason != "" {
+				t.Fatalf("engine Governance expected empty drift status/reason without active Baseline, got status=%q reason=%q",
+					engGov.CodeDriftStatus, engGov.CodeDriftStatusReason)
+			}
+			var compactVerify bytes.Buffer
+			if err := json.Compact(&compactVerify, verifyDoc.Governance); err != nil {
+				t.Fatal(err)
+			}
+			if string(engGov.Facts) != compactVerify.String() {
+				t.Fatalf("engine Governance.Facts differs from verify --json governance:\nengine=%s\nverify=%s", engGov.Facts, compactVerify.String())
+			}
+
+			// 7. MCP aoci_maintain governance
+			session, err := repo.Connect(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			maintainRes, err := session.Call(context.Background(), "aoci_maintain", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var maintainDoc struct {
+				Governance map[string]any `json:"governance"`
+			}
+			if err := json.Unmarshal([]byte(maintainRes.Text), &maintainDoc); err != nil {
+				t.Fatalf("maintain decode: %v\n%s", err, maintainRes.Text)
+			}
+			assertOmitted("aoci_maintain", maintainDoc.Governance)
+		})
 	}
 }

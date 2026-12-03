@@ -1082,7 +1082,8 @@ func buildScopePolicyStatus(root string, includeDrift bool) (*scopePolicyStatus,
 		}
 	}
 	if !includeDrift || !status.PolicyIdentityAligned || !status.BudgetIdentityAligned || !exists || readErr != nil {
-		if includeDrift {
+		// Before the first Baseline there is no active identity to compare.
+		if includeDrift && exists && status.ActivePolicyIdentity != "" {
 			status.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
 			switch {
 			case !status.PolicyIdentityAligned || !status.BudgetIdentityAligned:

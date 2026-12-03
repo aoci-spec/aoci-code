@@ -88,7 +88,8 @@ All notable public changes to AOCI-CODE will be documented in this file.
   now carry `code_drift_status` (`evaluated`, `not_evaluated_due_to_blocker`,
   or `not_applicable`) and `code_drift_status_reason` (`scope_change_required`,
   `managed_scope_invalid`, or `code_drift_unavailable`, unified across all
-  surfaces while `scope status` keeps its finer-grained `stage`), and human
+  surfaces while `scope status` keeps its finer-grained `stage`), omitting both
+  fields when no active Baseline exists, and human
   verify, status, and Guide outputs print an explicit caveat when code drift
   was not evaluated. Pending Observe review (`observed_pending`) does not
   block Code drift evaluation and continues to report

@@ -233,7 +233,8 @@ The shared governance facts carry `code_drift_status` (`evaluated`,
 `not_evaluated_due_to_blocker`, or `not_applicable`) and, when status is
 `not_evaluated_due_to_blocker`, `code_drift_status_reason`
 (`scope_change_required`, `managed_scope_invalid`, or
-`code_drift_unavailable`). Verify, Check, Status, Scope Status, Guide,
+`code_drift_unavailable`). When no active Baseline exists yet, both fields are
+omitted. Verify, Check, Status, Scope Status, Guide,
 Maintain, and the embedded engine project those same tokens so unevaluated
 Code drift is never presented as zero drift; human outputs include an
 explicit caveat whenever Code drift was not evaluated. Pending Observe review

@@ -312,8 +312,9 @@ embedded engine) reports `code_drift_status` (`evaluated`,
 `not_evaluated_due_to_blocker`, or `not_applicable`) and
 `code_drift_status_reason` (`scope_change_required`, `managed_scope_invalid`,
 or `code_drift_unavailable`) so unevaluated Code drift is never confused with
-zero drift; pending Observe review (`observed_pending`) does not block Code
-drift evaluation and reports `evaluated`.
+zero drift; both fields are omitted when no active Baseline exists, and pending
+Observe review (`observed_pending`) does not block Code drift evaluation and
+reports `evaluated`.
 
 When concurrent sessions collide on `aoci_update_entry` or `aoci_maintain`,
 stopped `write_conflict` answers separate retryable concurrency from
