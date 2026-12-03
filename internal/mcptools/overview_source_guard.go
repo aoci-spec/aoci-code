@@ -263,30 +263,41 @@ func newOverviewSourceGuard(root string, loaded *cognitionRepoCtx, metadata map[
 }
 
 func (guard *overviewSourceGuard) validate(root string, loaded *cognitionRepoCtx) error {
-	if loaded.set.CompositeIdentity != guard.composite || overviewConfigIdentity(loaded.cfg) != guard.configIdentity {
-		return fmt.Errorf("overview_snapshot_changed")
+	_, err := guard.validateKind(root, loaded)
+	return err
+}
+
+// validateKind checks every input bound by the guard and returns both a
+// path-free machine change category (for Ledger diagnostics, #235) and an
+// error. Caller-facing responses still answer overview_snapshot_changed.
+func (guard *overviewSourceGuard) validateKind(root string, loaded *cognitionRepoCtx) (string, error) {
+	if loaded.set.CompositeIdentity != guard.composite {
+		return "composite_identity_changed", fmt.Errorf("overview_snapshot_changed")
+	}
+	if overviewConfigIdentity(loaded.cfg) != guard.configIdentity {
+		return "config_changed", fmt.Errorf("overview_snapshot_changed")
 	}
 	metadata, err := deliveryMetadata(root, loaded)
 	if err != nil {
-		return err
+		return "metadata_changed", err
 	}
 	before, _ := json.Marshal(guard.metadata)
 	after, _ := json.Marshal(metadata)
 	if string(before) != string(after) {
-		return fmt.Errorf("overview_snapshot_changed")
+		return "metadata_changed", fmt.Errorf("overview_snapshot_changed")
 	}
 	if fail := confirmCognitionSnapshot(root, loaded.set); fail != nil {
-		return fmt.Errorf("overview_snapshot_changed")
+		return "cognition_snapshot_changed", fmt.Errorf("overview_snapshot_changed")
 	}
 	if fail := pendingCognitionDeliveryFail(root, loaded.set); fail != nil {
-		return fmt.Errorf("overview_snapshot_changed")
+		return "recovery_pending", fmt.Errorf("overview_snapshot_changed")
 	}
 	if guard.database != "" {
 		if digest, ok := overviewDatabaseEvidenceDigest(root); !ok || digest != guard.database {
-			return fmt.Errorf("overview_snapshot_changed")
+			return "database_evidence_changed", fmt.Errorf("overview_snapshot_changed")
 		}
 	} else if asset := loaded.set.Volumes[cognition.ScopeDatabase]; asset != nil && asset.Descriptor.State != machinecontract.CognitionVolumeDisabled {
-		return fmt.Errorf("overview_snapshot_changed")
+		return "database_evidence_changed", fmt.Errorf("overview_snapshot_changed")
 	}
 	options := loaded.cfg.WalkOptions()
 	options.IncludeIgnoredCandidates = !guard.legacy
@@ -295,17 +306,17 @@ func (guard *overviewSourceGuard) validate(root string, loaded *cognitionRepoCtx
 		// submodule it excluded whole is not listed again on every Chunk.
 		policy, normalizeErr := managedscope.Normalize(loaded.cfg.EffectiveManagedScope())
 		if normalizeErr != nil {
-			return normalizeErr
+			return "inventory_changed", normalizeErr
 		}
 		options.PruneSubmodule = managedscope.SubmodulePruner(policy)
 	}
 	inventory, err := afs.BuildSafeInventory(root, options)
 	if err != nil {
-		return err
+		return "inventory_changed", err
 	}
 	candidates := overviewInventoryPaths(inventory)
 	if overviewInventoryDigest(candidates, inventory.Summary.RulesIdentity, inventory.Summary.AutoBlockerCount, overviewSafeTopology(inventory)) != guard.inventory {
-		return fmt.Errorf("overview_snapshot_changed")
+		return "inventory_changed", fmt.Errorf("overview_snapshot_changed")
 	}
 	// Read-only: the cache is consulted, never saved, so a continuation
 	// writes nothing but its Ledger event. The governance assessment that
@@ -315,14 +326,27 @@ func (guard *overviewSourceGuard) validate(root string, loaded *cognitionRepoCtx
 		full := filepath.Join(root, filepath.FromSlash(path))
 		info, err := os.Lstat(full)
 		if err != nil || !info.Mode().IsRegular() || info.Size() != expected.Size {
-			return fmt.Errorf("overview_snapshot_changed")
+			return "source_changed", fmt.Errorf("overview_snapshot_changed")
 		}
 		actual, err := cache.HashFile(full, path, expected)
 		if err != nil || actual.SHA256 != expected.SHA256 {
-			return fmt.Errorf("overview_snapshot_changed")
+			return "source_changed", fmt.Errorf("overview_snapshot_changed")
 		}
 	}
-	return nil
+	return "", nil
+}
+
+func volumeEntrySnapshotMismatchKind(entry *volumeDelivery, view cognition.ScopeView, chunkTokens int) string {
+	switch {
+	case entry.ctx.ScopeIdentity != view.ScopeIdentity:
+		return "scope_identity_changed"
+	case entry.ctx.RequestedScope != view.RequestedScope || entry.ctx.EffectiveScope != view.EffectiveScope:
+		return "scope_changed"
+	case entry.tokens != chunkTokens:
+		return "chunk_tokens_changed"
+	default:
+		return ""
+	}
 }
 
 func overviewSnapshotFailure() *mcp.CallToolResult {

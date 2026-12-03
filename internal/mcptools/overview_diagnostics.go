@@ -102,7 +102,30 @@ func recordCapacityEvents(root string, enabled bool, indexSHA256 string, interru
 			DeliveryMode: machinecontract.OverviewDeliveryModeCapacityStop, FallbackReason: machinecontract.OverviewFallbackHostContextCapacityExceeded,
 			EstimatedTokens: plan.EstimatedTokens, ChunkCount: plan.ChunkCount, EntryCount: plan.EntryCount,
 			DeliveryChainID: stop.InterruptedDeliveryChainID, RefreshReasons: reasons, AOCIToolCalls: 1,
-			Result: machinecontract.OverviewDeliveryModeCapacityStop,
+			Result: fmt.Sprintf("capacity_stop failed_estimated_tokens=%d interrupted_chunks=%d/%d interruptions=%d",
+				stop.FailedEstimatedTokens, stop.InterruptedChunksServed, stop.InterruptedChunkCount, stop.Interruptions),
 		})
 	}
+}
+
+// recordOverviewContinuationRejected writes one Ledger row when a continuation
+// request belonging to a known delivery is rejected (#235). It records only
+// machine tokens, chain/chunk identity, and index digest — never cursor bytes,
+// file paths, or source/index bodies.
+func recordOverviewContinuationRejected(root string, enabled bool, indexSHA256, chainID string, chunkIndex, chunkCount int, failCode, fallbackReason string) {
+	if !isNonCapacityContinuationFault(failCode) {
+		return
+	}
+	ledger.Append(root, enabled, ledger.Event{
+		Op:              "overview_continuation_rejected",
+		Source:          ledger.SourceAgent,
+		Result:          ledger.ResultRejected,
+		FailCode:        failCode,
+		FallbackReason:  fallbackReason,
+		DeliveryChainID: chainID,
+		ChunkIndex:      chunkIndex,
+		ChunkCount:      chunkCount,
+		IndexSHA256:     indexSHA256,
+		AOCIToolCalls:   1,
+	})
 }

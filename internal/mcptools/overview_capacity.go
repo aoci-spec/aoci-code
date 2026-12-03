@@ -192,6 +192,40 @@ func isNonCapacityContinuationFault(code string) bool {
 	}
 }
 
+// noteContinuationRejection marks the owner's active compaction reload attempt
+// as damaged (when it matches entry.id) and returns the server-known chain ID
+// and chunk progress for Ledger diagnostics without mutating chain state (#235, #236).
+func (session *cognitionRefreshSession) noteContinuationRejection(owner volumeDeliveryOwner, entry *volumeDelivery, fault string) (chainID string, chunkIndex, chunkCount int) {
+	if session == nil || entry == nil {
+		return "", 0, 0
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.noteContinuationRejectionLocked(owner, entry, fault)
+}
+
+// noteContinuationRejectionLocked is the lock-held form of noteContinuationRejection.
+// The caller holds session.mu.
+func (session *cognitionRefreshSession) noteContinuationRejectionLocked(owner volumeDeliveryOwner, entry *volumeDelivery, fault string) (chainID string, chunkIndex, chunkCount int) {
+	if session == nil || entry == nil {
+		return "", 0, 0
+	}
+	session.noteContinuationFaultLocked(owner, entry.id, fault)
+	if entry.ctx.Prepared != nil {
+		bodySHA := entry.ctx.Prepared.body.Receipt.BodySHA256
+		if session.chains != nil {
+			chainID = session.chains[bodySHA]
+		}
+		chunkCount = len(entry.ctx.Prepared.spans)
+	}
+	if current := session.currentDeliveries[deliveryScope{owner: owner, scope: entry.ctx.RequestedScope}]; current != nil && current.delivery == entry.id {
+		chunkIndex = current.sent
+	} else if attempt := session.compactionAttempt; attempt != nil && attempt.Owner == owner && attempt.DeliveryID == entry.id {
+		chunkIndex = attempt.ChunksServed
+	}
+	return chainID, chunkIndex, chunkCount
+}
+
 // noteContinuationFault marks the owner's active compaction reload attempt as
 // damaged by a server-observed continuation rejection. Only a rejection bound
 // to that exact owner and retained delivery ID can mark the attempt; foreign

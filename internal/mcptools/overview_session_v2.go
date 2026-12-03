@@ -345,10 +345,11 @@ func deliveryCompleted(delivery overviewRendered, entry *volumeDelivery) bool {
 // delivery between the two. A request that waited for the lock while its
 // delivery was replaced finds it gone and asks for a restart.
 func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx, refresh *cognitionRefreshSession, entry *volumeDelivery, start time.Time) *mcp.CallToolResult {
-	if err := entry.guard.validate(root, loaded); err != nil {
+	if kind, err := entry.guard.validateKind(root, loaded); err != nil {
 		refresh.deliveries.remove(entry)
 		if input.Cursor != "" {
-			refresh.noteContinuationFault(entry.owner, entry.id, "overview_snapshot_changed")
+			chainID, chunkIdx, chunkCnt := refresh.noteContinuationRejection(entry.owner, entry, "overview_snapshot_changed")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, chainID, chunkIdx, chunkCnt, "overview_snapshot_changed", kind)
 		}
 		return overviewSnapshotFailure()
 	}
@@ -378,17 +379,19 @@ func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx
 	delivery, err := renderOverviewDelivery(ctx, input, entry.tokens)
 	if err != nil {
 		if input.Cursor != "" {
-			refresh.noteContinuationFaultLocked(entry.owner, entry.id, err.Error())
+			chainID, chunkIdx, chunkCnt := refresh.noteContinuationRejectionLocked(entry.owner, entry, err.Error())
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, chainID, chunkIdx, chunkCnt, err.Error(), "")
 		}
 		return errResult(errBadArgs, err.Error(), "")
 	}
 	if overviewRenderedHook != nil {
 		overviewRenderedHook()
 	}
-	if err := entry.guard.validate(root, loaded); err != nil {
+	if kind, err := entry.guard.validateKind(root, loaded); err != nil {
 		refresh.deliveries.remove(entry)
 		if input.Cursor != "" {
-			refresh.noteContinuationFaultLocked(entry.owner, entry.id, "overview_snapshot_changed")
+			chainID, chunkIdx, chunkCnt := refresh.noteContinuationRejectionLocked(entry.owner, entry, "overview_snapshot_changed")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, chainID, chunkIdx, chunkCnt, "overview_snapshot_changed", kind)
 		}
 		return overviewSnapshotFailure()
 	}

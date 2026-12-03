@@ -13,6 +13,13 @@ All notable public changes to AOCI-CODE will be documented in this file.
   `host_context_capacity_exceeded` and lets the new reload deliver normally;
   only that damaged attempt is exempt, and rejections on foreign, forged, or
   unrelated deliveries never mark it.
+- Overview Ledger diagnostics now record `overview_continuation_rejected`
+  (`fail_code`, `delivery_chain_id`, `chunk_index`, `index_sha256`, and a
+  path-free `fallback_reason` change category for `overview_snapshot_changed`,
+  never cursor bytes, file paths, or bodies) when a known delivery's
+  continuation is rejected, and `overview_capacity_stop` now includes the
+  triggering `failed_estimated_tokens` threshold in its existing `result`
+  summary without bumping Ledger schema v9 (#235).
 
 ## v0.2.0-rc9
 

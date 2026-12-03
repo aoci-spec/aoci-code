@@ -52,7 +52,8 @@ func handleVolumeOverview(
 		}
 		if len(parts) != 7 {
 			if entry != nil {
-				refreshSession.noteContinuationFault(owner, entry.id, "overview_cursor_invalid")
+				chainID, chunkIdx, chunkCnt := refreshSession.noteContinuationRejection(owner, entry, "overview_cursor_invalid")
+				recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, chainID, chunkIdx, chunkCnt, "overview_cursor_invalid", "")
 			}
 			return errResult(errBadArgs, "overview_cursor_invalid", "")
 		}
@@ -61,11 +62,13 @@ func handleVolumeOverview(
 		}
 		legacy, err := entry.decode(input.Cursor)
 		if err != nil {
-			refreshSession.noteContinuationFault(owner, entry.id, err.Error())
+			chainID, chunkIdx, chunkCnt := refreshSession.noteContinuationRejection(owner, entry, err.Error())
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, chainID, chunkIdx, chunkCnt, err.Error(), "")
 			return errResult(errBadArgs, err.Error(), "")
 		}
-		if entry.ctx.ScopeIdentity != view.ScopeIdentity || entry.ctx.RequestedScope != view.RequestedScope || entry.ctx.EffectiveScope != view.EffectiveScope || entry.tokens != loaded.cfg.OverviewDelivery.ChunkTokens {
-			refreshSession.noteContinuationFault(owner, entry.id, "overview_snapshot_changed")
+		if mismatchKind := volumeEntrySnapshotMismatchKind(entry, view, loaded.cfg.OverviewDelivery.ChunkTokens); mismatchKind != "" {
+			chainID, chunkIdx, chunkCnt := refreshSession.noteContinuationRejection(owner, entry, "overview_snapshot_changed")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, chainID, chunkIdx, chunkCnt, "overview_snapshot_changed", mismatchKind)
 			return overviewSnapshotFailure()
 		}
 		input.Cursor = legacy
