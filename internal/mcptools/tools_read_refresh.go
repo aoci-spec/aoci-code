@@ -58,13 +58,14 @@ type cognitionRefreshSession struct {
 	// compactionAttempt, capacity, chains, and chainOrder belong to the
 	// Host-capacity loop breaker and the delivery chain IDs the Ledger
 	// carries (overview_capacity.go).
-	compactionAttempt *compactionDeliveryAttempt
-	compactionOwner   volumeDeliveryOwner
-	compactionEvents  map[compactionEventKey]bool
-	capacity          *hostCapacityVerdict
-	lastCapacityStop  *consumedCapacityStop
-	chains            map[string]string
-	chainOrder        []string
+	compactionAttempt   *compactionDeliveryAttempt
+	compactionOwner     volumeDeliveryOwner
+	compactionEvents    map[compactionEventKey]bool
+	faultExemptionsUsed map[volumeDeliveryOwner]bool
+	capacity            *hostCapacityVerdict
+	lastCapacityStop    *consumedCapacityStop
+	chains              map[string]string
+	chainOrder          []string
 	// authoringContracts remembers, by contract digest, the refresh
 	// generation in which this process last sent the complete authoring
 	// contract on a Maintain response (maintain_contract.go).

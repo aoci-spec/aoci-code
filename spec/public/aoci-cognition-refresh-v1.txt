@@ -333,12 +333,21 @@ outlives Host compactions, so the server records what the Host cannot:
   attempt's estimated tokens (the smallest interrupted size wins) and closes
   the attempt. If the server itself had already rejected a continuation of
   that exact open delivery (overview_cursor_chain_mismatch,
-  overview_cursor_invalid, or overview_snapshot_changed), closing that damaged
-  attempt records overview_delivery_interrupted with that fault as its result
-  instead of host_context_capacity_exceeded, does not set or strengthen the
-  verdict, and lets the new compaction reload deliver normally; only that
-  damaged attempt is exempt, and rejections on another owner's, forged, or
-  unrelated delivery never mark it;
+  overview_cursor_invalid, or overview_snapshot_changed), that owner may exempt
+  at most one damaged reload between proven completions: the first such
+  interruption records overview_delivery_interrupted with that fault as its
+  result instead of host_context_capacity_exceeded, does not set or strengthen
+  the verdict, marks the owner's exemption used in session memory, and lets the
+  new compaction reload deliver normally. Until that owner's exemption is reset
+  — either when a proof closes its open compaction attempt or when a confirmed
+  complete delivery clears its capacity verdict (clearCapacityVerdict) — any
+  later interrupted reload for that owner sets or strengthens the capacity
+  verdict regardless of continuation faults (recording
+  result=host_context_capacity_exceeded with the fault in fallback_reason when
+  damaged), so a Host that cannot hold the index still reaches capacity_stop
+  after at most one extra reload. Rejections on another owner's, forged, or
+  unrelated delivery never mark an attempt, and one owner's spent exemption
+  never affects another owner;
 - while a declared context_compaction is pending and the verdict covers a scope
   at least as large as the requested one, a fresh complete request answers
   delivery_mode=capacity_stop with

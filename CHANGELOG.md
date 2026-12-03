@@ -6,13 +6,20 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 - A compaction reload whose continuation the server itself rejected
   (`overview_cursor_chain_mismatch`, `overview_cursor_invalid`, or
-  `overview_snapshot_changed`) no longer causes the next fresh
-  `context_compaction` declaration to set or strengthen the Host capacity
-  verdict (#236). Closing that damaged attempt records
-  `overview_delivery_interrupted` with the rejection reason instead of
-  `host_context_capacity_exceeded` and lets the new reload deliver normally;
-  only that damaged attempt is exempt, and rejections on foreign, forged, or
-  unrelated deliveries never mark it.
+  `overview_snapshot_changed`) is now exempt from setting or strengthening the
+  Host capacity verdict at most once per owner between proven completions
+  (#236). The first damaged interruption records `overview_delivery_interrupted`
+  with the rejection reason instead of `host_context_capacity_exceeded`, marks
+  that owner's in-memory exemption spent, and lets the new reload deliver
+  normally; until reset by either a proof closing the owner's open compaction
+  attempt or a confirmed complete delivery clearing the capacity verdict, any
+  later interrupted reload for that owner sets or strengthens the capacity
+  verdict regardless of continuation faults (recording
+  `result=host_context_capacity_exceeded` with the rejection reason in
+  `fallback_reason`) so genuinely capacity-limited Hosts still reach
+  `capacity_stop` after at most one extra reload. Rejections on foreign,
+  forged, or unrelated deliveries never mark an attempt, and one owner's spent
+  exemption does not affect another owner.
 - Overview Ledger diagnostics now record `overview_continuation_rejected`
   (`fail_code`, `delivery_chain_id`, `chunk_index`, `index_sha256`, and a
   path-free `fallback_reason` change category for `overview_snapshot_changed`,

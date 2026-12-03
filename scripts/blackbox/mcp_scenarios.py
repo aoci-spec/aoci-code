@@ -503,6 +503,36 @@ def group_a():
            "bad cursor exempts only the damaged reload; fault-free interruption still stops"
            if not a8_failed else f"failed={a8_failed} bad={bad_text[:80]} ev2={second_a8_text[:80]} ev3={third_a8_text[:80]}")
 
+    # A9: #236 termination bound — an owner gets at most one damaged-reload
+    # exemption between proven completions. Repeating the bad-cursor-then-compact
+    # sequence on ev1 and ev2 must still stop at capacity_stop on ev3.
+    s = Session(REAL)
+    first_a9 = chain(s, {"refresh_reasons": COMPACTION, "refresh_event_id": "a9-compact-1"})
+    cur1_a9 = first_a9.get("next_cursor") or ""
+    bad1_a9 = cur1_a9[:-1] + ("0" if cur1_a9[-1:] != "0" else "1") if cur1_a9 else ""
+    bad1_text, bad1_err = text_of(s.call("aoci_overview", {"cursor": bad1_a9}))
+    second_a9_text, second_a9_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a9-compact-2"}))
+    second_a9, _ = meta_and_body(second_a9_text)
+    cur2_a9 = (second_a9 or {}).get("next_cursor") or ""
+    bad2_a9 = cur2_a9[:-1] + ("0" if cur2_a9[-1:] != "0" else "1") if cur2_a9 else ""
+    bad2_text, bad2_err = text_of(s.call("aoci_overview", {"cursor": bad2_a9}))
+    third_a9_text, third_a9_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a9-compact-3"}))
+    third_a9 = parse_kv(third_a9_text)
+    s.close()
+    a9_checks = {
+        "first_chunked": first_a9.get("continuation_required") is True and bool(cur1_a9),
+        "ev1_bad_cursor_rejected": is_rejection(bad1_text, bad1_err) and "overview_cursor_chain_mismatch" in bad1_text,
+        "ev2_exempt_delivers": not second_a9_err and second_a9 is not None and second_a9.get("chunk_index") == 1
+                               and second_a9.get("delivery_mode") == "chunked_full" and bool(cur2_a9),
+        "ev2_bad_cursor_rejected": is_rejection(bad2_text, bad2_err) and "overview_cursor_chain_mismatch" in bad2_text,
+        "second_damaged_ev3_stops": not third_a9_err and third_a9.get("delivery_mode") == "capacity_stop"
+                                    and third_a9.get("fallback_reason") == "host_context_capacity_exceeded",
+    }
+    a9_failed = [name for name, ok in a9_checks.items() if not ok]
+    record(g, "A9.second-damaged-reload-still-triggers-capacity-stop", "PASS" if not a9_failed else "FAIL",
+           "exemption is bounded to one damaged reload per proven completion; second damaged reload stops"
+           if not a9_failed else f"failed={a9_failed} ev2={second_a9_text[:80]} ev3={third_a9_text[:80]}")
+
 # ================================================================ GROUP B (+A5)
 def group_b():
     """Write lifecycle on a 160-file fixture: establish, stale refresh, repair

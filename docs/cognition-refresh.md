@@ -221,11 +221,19 @@ fresh complete delivery of the whole scope started while a declared
 interruption is the capacity verdict, sized at the interrupted reload's
 estimated tokens. When the server itself already rejected a continuation of
 that exact open delivery (`overview_cursor_chain_mismatch`,
-`overview_cursor_invalid`, or `overview_snapshot_changed`), the next fresh
-`context_compaction` closes that damaged attempt with that fault in the Ledger
-instead of setting or strengthening the capacity verdict, so the new reload
-delivers normally; only that damaged attempt is exempt, and a later fault-free
-interruption still triggers the stop.
+`overview_cursor_invalid`, or `overview_snapshot_changed`), that owner may
+exempt at most one damaged reload between proven completions: the first such
+interruption closes the damaged attempt with that fault as its Ledger `result`
+instead of setting or strengthening the capacity verdict, records the owner's
+exemption as spent in session memory, and lets the new reload deliver normally.
+Until that owner's exemption is reset — either by a proof closing its open
+compaction attempt or by a confirmed complete delivery clearing its capacity
+verdict — any subsequent interrupted reload for that owner sets or strengthens
+the capacity verdict even when damaged (recording
+`result=host_context_capacity_exceeded` and the fault in `fallback_reason`),
+guaranteeing termination at `capacity_stop` after at most one extra reload.
+Exemption state is tracked per owner in session memory only, never persisted,
+and never affects another owner.
 
 From then on, until the Host confirms a complete delivery of a scope that
 large, a fresh request for a scope at least that large, made while a

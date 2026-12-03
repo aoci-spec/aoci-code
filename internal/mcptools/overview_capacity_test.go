@@ -601,3 +601,249 @@ func TestForeignForgedOrUnrelatedCursorDoesNotExemptCompactionAttempt(t *testing
 		})
 	}
 }
+
+func flipCursorHex(s string) string {
+	if s[len(s)-1] == '0' {
+		return s[:len(s)-1] + "1"
+	}
+	return s[:len(s)-1] + "0"
+}
+
+func drainChunkedOverview(t *testing.T, root string, session *cognitionRefreshSession, owner string, first map[string]any) {
+	t.Helper()
+	cursor, _ := first["next_cursor"].(string)
+	for cursor != "" {
+		next, _ := chunkMetadata(t, sessionOverview(t, root, session, owner, overviewIn{Scope: "all", Cursor: cursor}))
+		cursor, _ = next["next_cursor"].(string)
+	}
+}
+
+// #236 termination bound (a): a genuinely capacity-limited Host that suffers
+// compaction mid-chain and sends a broken cursor from its summary on every
+// round gets at most one damaged-reload exemption before a proven completion.
+// ev1 damaged -> ev2 delivers (exempted); ev2 damaged -> ev3 MUST capacity_stop,
+// with overview_delivery_interrupted recording result=host_context_capacity_exceeded
+// and fallback_reason=<fault>.
+func TestFaultExemptionBoundedSecondDamagedReloadStops(t *testing.T) {
+	root := chunkSessionRepo(t)
+	session := newCognitionRefreshSession()
+
+	ev1, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev1")))
+	cur1, _ := ev1["next_cursor"].(string)
+	if res := sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: flipCursorHex(cur1)}); !res.IsError || !strings.Contains(resText(t, res), "overview_cursor_chain_mismatch") {
+		t.Fatalf("ev1 bad cursor expected overview_cursor_chain_mismatch: err=%v text=%s", res.IsError, resText(t, res))
+	}
+
+	// First damaged interruption is exempted: ev2 delivers chunk 1 normally.
+	ev2, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev2")))
+	cur2, _ := ev2["next_cursor"].(string)
+	if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || cur2 == "" {
+		t.Fatalf("ev2 after first damaged attempt must deliver normally: %+v", ev2)
+	}
+	if session.capacity != nil {
+		t.Fatalf("first exempt damaged attempt must not create capacity verdict: %+v", session.capacity)
+	}
+
+	// Second damaged attempt (same owner, before any proven completion):
+	// ev2 suffers a cursor fault and is interrupted by ev3 -> MUST capacity_stop.
+	if res := sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: flipCursorHex(cur2)}); !res.IsError || !strings.Contains(resText(t, res), "overview_cursor_chain_mismatch") {
+		t.Fatalf("ev2 bad cursor expected overview_cursor_chain_mismatch: err=%v text=%s", res.IsError, resText(t, res))
+	}
+	stop := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev3"))))
+	if stop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+		stop["fallback_reason"] != machinecontract.OverviewFallbackHostContextCapacityExceeded {
+		t.Fatalf("second damaged reload must trigger capacity_stop: %v", stop)
+	}
+
+	// Verify Ledger recorded honest capacity verdict + fault in fallback_reason.
+	sawEv2Exempt, sawEv3CapacityWithFault := false, false
+	for _, ev := range readLedgerOps(t, root) {
+		if ev["op"] != "overview_delivery_interrupted" {
+			continue
+		}
+		if ev["refresh_event_id"] == "ev2" && ev["result"] == "overview_cursor_chain_mismatch" {
+			if fb, _ := ev["fallback_reason"].(string); fb != "" {
+				t.Fatalf("exempt interruption must not carry fallback_reason, got %q", fb)
+			}
+			sawEv2Exempt = true
+		}
+		if ev["refresh_event_id"] == "ev3" {
+			if ev["result"] != machinecontract.OverviewFallbackHostContextCapacityExceeded ||
+				ev["fallback_reason"] != "overview_cursor_chain_mismatch" {
+				t.Fatalf("second damaged interruption ledger mismatch: %+v", ev)
+			}
+			sawEv3CapacityWithFault = true
+		}
+	}
+	if !sawEv2Exempt || !sawEv3CapacityWithFault {
+		t.Fatalf("expected both ev2 exempt (%v) and ev3 capacity+fault (%v) ledger events", sawEv2Exempt, sawEv3CapacityWithFault)
+	}
+}
+
+// #236 termination bound (b): once the owner's compaction reload completes and
+// is closed by proof, the damaged-reload exemption resets so a future round's
+// damaged compaction attempt may be exempted once again. Covers both full
+// confirmation+attestation and the independent model-attestation-only close
+// (which exercises the attempt-close reset without calling clearCapacityVerdict).
+func TestFaultExemptionResetsWhenCompactionReloadIsProvenClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		modelOnly bool
+	}{
+		{name: "confirmed_and_attested", modelOnly: false},
+		{name: "model_attestation_only_closes_attempt", modelOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newTransportProofFixture(t)
+			root, session := fx.root, fx.session
+
+			ev1, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev1")))
+			cur1, _ := ev1["next_cursor"].(string)
+			sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: flipCursorHex(cur1)})
+
+			// ev2 is exempted; drain all chunks and prove it closed.
+			ev2, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev2")))
+			if ev2["delivery_mode"] != overviewDeliveryChunked {
+				t.Fatalf("ev2 must deliver normally: %+v", ev2)
+			}
+			drainChunkedOverview(t, root, session, "host", ev2)
+			if tc.modelOnly {
+				fx.prove("host", fx.model)
+			} else {
+				fx.prove("host", fx.both)
+			}
+			if session.compactionAttempt != nil {
+				t.Fatalf("proof must close compactionAttempt: %+v", session.compactionAttempt)
+			}
+
+			// New compaction round ev3 suffers a continuation fault: exemption
+			// was reset, so ev4 must deliver normally rather than capacity_stop.
+			ev3, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev3")))
+			cur3, _ := ev3["next_cursor"].(string)
+			if cur3 == "" {
+				t.Fatalf("ev3 must deliver chunked: %+v", ev3)
+			}
+			sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: flipCursorHex(cur3)})
+
+			ev4, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev4")))
+			if int(ev4["chunk_index"].(float64)) != 1 || ev4["delivery_mode"] != overviewDeliveryChunked {
+				t.Fatalf("after proven close, ev4 must be exempted again: %+v", ev4)
+			}
+			if session.capacity != nil {
+				t.Fatalf("re-exempted ev3 must not create capacity verdict: %+v", session.capacity)
+			}
+		})
+	}
+}
+
+// #236 termination bound (c): ev1 damaged (exempted), ev2 fault-free and
+// interrupted by ev3 -> capacity_stop (original behavior unchanged, with empty
+// fallback_reason on the fault-free interruption event).
+func TestFaultExemptionDoesNotCoverSubsequentFaultFreeInterruption(t *testing.T) {
+	root := chunkSessionRepo(t)
+	session := newCognitionRefreshSession()
+
+	ev1, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev1")))
+	cur1, _ := ev1["next_cursor"].(string)
+	sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: flipCursorHex(cur1)})
+
+	ev2, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev2")))
+	if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked {
+		t.Fatalf("ev2 must deliver normally: %+v", ev2)
+	}
+	stop := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev3"))))
+	if stop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+		stop["fallback_reason"] != machinecontract.OverviewFallbackHostContextCapacityExceeded {
+		t.Fatalf("fault-free ev2 interrupted by ev3 must capacity_stop: %v", stop)
+	}
+	for _, ev := range readLedgerOps(t, root) {
+		if ev["op"] == "overview_delivery_interrupted" && ev["refresh_event_id"] == "ev3" {
+			if ev["result"] != machinecontract.OverviewFallbackHostContextCapacityExceeded {
+				t.Fatalf("unexpected ev3 result: %+v", ev)
+			}
+			if fb, _ := ev["fallback_reason"].(string); fb != "" {
+				t.Fatalf("fault-free ev3 must not record fallback_reason, got %q", fb)
+			}
+		}
+	}
+}
+
+// #236 termination bound (d): exemption usage is tracked per Host owner in
+// session memory. Owner A spending its exemption must not prevent Owner B from
+// receiving its own first exemption, and Owner B's activity must not reset
+// Owner A's spent exemption.
+func TestFaultExemptionIsPerOwner(t *testing.T) {
+	root := chunkSessionRepo(t)
+	session := newCognitionRefreshSession()
+
+	// Owner A spends its exemption on ev1-a -> ev2-a.
+	ev1A, _ := chunkMetadata(t, sessionOverview(t, root, session, "owner-a", compactionReload("all", "ev1-a")))
+	cur1A, _ := ev1A["next_cursor"].(string)
+	sessionOverview(t, root, session, "owner-a", overviewIn{Scope: "all", Cursor: flipCursorHex(cur1A)})
+	ev2A, _ := chunkMetadata(t, sessionOverview(t, root, session, "owner-a", compactionReload("all", "ev2-a")))
+	if int(ev2A["chunk_index"].(float64)) != 1 || ev2A["delivery_mode"] != overviewDeliveryChunked {
+		t.Fatalf("owner-a ev2-a must deliver normally: %+v", ev2A)
+	}
+
+	// Owner B has never spent its exemption: ev1-b damaged -> ev2-b MUST deliver.
+	ev1B, _ := chunkMetadata(t, sessionOverview(t, root, session, "owner-b", compactionReload("all", "ev1-b")))
+	cur1B, _ := ev1B["next_cursor"].(string)
+	sessionOverview(t, root, session, "owner-b", overviewIn{Scope: "all", Cursor: flipCursorHex(cur1B)})
+	ev2B, _ := chunkMetadata(t, sessionOverview(t, root, session, "owner-b", compactionReload("all", "ev2-b")))
+	if int(ev2B["chunk_index"].(float64)) != 1 || ev2B["delivery_mode"] != overviewDeliveryChunked {
+		t.Fatalf("owner-b must keep its own exemption unaffected by owner-a: %+v", ev2B)
+	}
+
+	// Owner A's exemption is still spent: a new damaged reload on owner-a stops.
+	ev3A, _ := chunkMetadata(t, sessionOverview(t, root, session, "owner-a", compactionReload("all", "ev3-a")))
+	cur3A, _ := ev3A["next_cursor"].(string)
+	sessionOverview(t, root, session, "owner-a", overviewIn{Scope: "all", Cursor: flipCursorHex(cur3A)})
+	stopA := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, "owner-a", compactionReload("all", "ev4-a"))))
+	if stopA["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+		t.Fatalf("owner-a spent exemption must still trip capacity_stop: %v", stopA)
+	}
+}
+
+// #236 termination bound (e): confirming a complete delivery large enough to
+// clear the capacity verdict (clearCapacityVerdict, with no open compaction
+// attempt) also resets that owner's spent damaged-reload exemption.
+func TestFaultExemptionResetsAfterClearCapacityVerdict(t *testing.T) {
+	fx := newTransportProofFixture(t)
+	root, session := fx.root, fx.session
+
+	// Spend exemption on ev1, then hit capacity_stop on ev3 (compactionAttempt=nil).
+	ev1, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev1")))
+	sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: flipCursorHex(ev1["next_cursor"].(string))})
+	ev2, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev2")))
+	sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: flipCursorHex(ev2["next_cursor"].(string))})
+	stop := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev3"))))
+	if stop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+		t.Fatalf("expected capacity_stop on ev3: %v", stop)
+	}
+	if session.capacity == nil || session.compactionAttempt != nil {
+		t.Fatalf("expected active capacity verdict and nil compactionAttempt: cap=%+v attempt=%+v", session.capacity, session.compactionAttempt)
+	}
+
+	// Explicit complete delivery (no pending compaction -> compactionAttempt stays nil)
+	// confirmed by the Host invokes clearCapacityVerdict, resetting both verdict and exemption.
+	explicit, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", overviewIn{Scope: "all"}))
+	drainChunkedOverview(t, root, session, "host", explicit)
+	if session.compactionAttempt != nil {
+		t.Fatalf("explicit delivery must not open compactionAttempt: %+v", session.compactionAttempt)
+	}
+	fx.prove("host", fx.host)
+	if session.capacity != nil {
+		t.Fatalf("confirmed explicit delivery must clear capacity verdict: %+v", session.capacity)
+	}
+
+	// New compaction round ev4 damaged -> ev5 MUST be exempted again.
+	ev4, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev4")))
+	sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: flipCursorHex(ev4["next_cursor"].(string))})
+	ev5, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev5")))
+	if int(ev5["chunk_index"].(float64)) != 1 || ev5["delivery_mode"] != overviewDeliveryChunked {
+		t.Fatalf("after clearCapacityVerdict, ev5 must be exempted again: %+v", ev5)
+	}
+	if session.capacity != nil {
+		t.Fatalf("post-reset exempt ev4 must not recreate capacity verdict: %+v", session.capacity)
+	}
+}

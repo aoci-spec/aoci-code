@@ -91,6 +91,7 @@ type hostCapacityInterruption struct {
 	ChunkCount      int
 	EventID         string
 	Result          string
+	FallbackReason  string
 }
 
 // overviewDeliveryPlan is what a fresh complete delivery of one scope would
@@ -144,16 +145,27 @@ func planOverviewDelivery(framed framedOverviewBody, sequence []overviewChalleng
 // own reasons join the pending set: a context_compaction declared with a
 // fresh event while a compaction reload is still open is the interruption.
 // If the server itself rejected a continuation of that exact open attempt
-// (cursor mismatch/invalid or snapshot change), closing it records that
-// non-capacity fault without setting or strengthening the capacity verdict so
-// the next reload delivers normally (#236).
+// (cursor mismatch/invalid or snapshot change) and this owner has not yet spent
+// its one damaged-reload exemption since its last proven completion, closing it
+// records that non-capacity fault without setting or strengthening the capacity
+// verdict and marks the owner's exemption spent (#236). Before that exemption
+// is reset (by proving an open compaction attempt closed or by
+// clearCapacityVerdict), any later interrupted reload sets or strengthens the
+// capacity verdict even if damaged, recording host_context_capacity_exceeded as
+// Result and the continuation fault in FallbackReason so a genuinely
+// capacity-limited Host still terminates at capacity_stop after at most one
+// extra reload.
 // The caller holds session.mu.
 func (session *cognitionRefreshSession) noteCompactionDeclaration(owner volumeDeliveryOwner, hostReasons []string, eventID string) *hostCapacityInterruption {
 	attempt := session.compactionAttempt
 	if attempt == nil || attempt.Owner != owner || !session.newCompactionEvent(owner, hostReasons, eventID) {
 		return nil
 	}
-	if attempt.NonCapacityFault != "" {
+	if attempt.NonCapacityFault != "" && !session.faultExemptionsUsed[owner] {
+		if session.faultExemptionsUsed == nil {
+			session.faultExemptionsUsed = map[volumeDeliveryOwner]bool{}
+		}
+		session.faultExemptionsUsed[owner] = true
 		session.compactionAttempt = nil
 		return &hostCapacityInterruption{
 			ChainID: attempt.ChainID, EstimatedTokens: attempt.EstimatedTokens,
@@ -180,6 +192,7 @@ func (session *cognitionRefreshSession) noteCompactionDeclaration(owner volumeDe
 		ChainID: attempt.ChainID, EstimatedTokens: attempt.EstimatedTokens,
 		ChunksServed: attempt.ChunksServed, ChunkCount: attempt.ChunkCount,
 		EventID: eventID, Result: machinecontract.OverviewFallbackHostContextCapacityExceeded,
+		FallbackReason: attempt.NonCapacityFault,
 	}
 }
 
@@ -321,12 +334,17 @@ func (session *cognitionRefreshSession) capacityFacts(owner volumeDeliveryOwner,
 // clearCapacityVerdict forgets the verdict once the Host has confirmed holding
 // a complete delivery at least as large as the scope whose reload was
 // interrupted: the Host has then held every chunk of such a scope, so the
-// verdict no longer describes it. A smaller confirmed scope proves nothing
-// about the whole and leaves it. The caller holds session.mu.
+// verdict no longer describes it, and the owner's damaged-reload exemption is
+// reset. A smaller confirmed scope proves nothing about the whole and leaves
+// both the verdict and any spent exemption in place. The caller holds session.mu.
 func (session *cognitionRefreshSession) clearCapacityVerdict(owner volumeDeliveryOwner, estimatedTokens int) {
-	if session.capacity != nil && session.capacity.Owner == owner && estimatedTokens >= session.capacity.FailedEstimatedTokens {
+	if session.capacity != nil && session.capacity.Owner == owner {
+		if estimatedTokens < session.capacity.FailedEstimatedTokens {
+			return
+		}
 		session.capacity = nil
 	}
+	delete(session.faultExemptionsUsed, owner)
 }
 
 // consumeCapacityStop answers the pending compaction refresh with the stop:
@@ -375,6 +393,7 @@ func (session *cognitionRefreshSession) noteDeliveryChain(owner volumeDeliveryOw
 		}
 		if attempt := session.compactionAttempt; fullScope && attempt != nil && attempt.Owner == owner && attempt.ScopeIdentity == delivery.Facts.IndexSHA256 {
 			session.compactionAttempt = nil
+			delete(session.faultExemptionsUsed, owner)
 		}
 		return
 	}

@@ -94,6 +94,7 @@ func recordCapacityEvents(root string, enabled bool, indexSHA256 string, interru
 			DeliveryChainID: interruption.ChainID, ChunkIndex: interruption.ChunksServed, ChunkCount: interruption.ChunkCount,
 			DeliveryCompleted: &completed, EstimatedTokens: interruption.EstimatedTokens, RefreshEventID: interruption.EventID,
 			RefreshReasons: []string{machinecontract.RefreshReasonContextCompaction}, Result: result,
+			FallbackReason: interruption.FallbackReason,
 		})
 	}
 	if stop != nil {
