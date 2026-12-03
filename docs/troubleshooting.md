@@ -81,20 +81,25 @@ checkout.
 
 After the `aoci` binary or the repository moves, host configs written by
 `aoci init --agent` keep the old absolute paths: the MCP server fails to start
-or launches an older binary. `aoci doctor` inspects the host MCP config files
-read-only (never executing configured commands, ignoring wrapper commands such
-as `wsl.exe`, and skipping symlinked or non-regular files with a warning) and
-warns whenever a configured `aoci`/`aoci.exe` command points to a different
-binary than the running `aoci`, or uses a bare or relative command that relies
-on `PATH`. `doctor` also checks `AGENTS.md` managed-block drift, legacy
-root-level `AGENTS.md.backup.*` files, and whether the desired Managed Scope
-policy/budget identity matches the active Baseline (without walking the tree,
-pointing to `aoci verify` when they differ). OpenCode fails closed on an
-existing `mcp.aoci` conflict. Follow the remediation commands printed by
-`doctor` (which quote the running binary's absolute path): remove any stale
-`aoci` entry (`mcpServers.aoci` in `.mcp.json`, the `[mcp_servers.aoci]` table
-in `.codex/config.toml`, `mcp.aoci` in `opencode.json`, and any stale
-`PreToolUse` command in `.claude/settings.json`) and re-run
+or launches an older binary. On Volumes v1 repositories (not Legacy single-file
+repositories), `aoci doctor` inspects the host MCP config files read-only
+(never executing configured commands, ignoring wrapper commands such as
+`wsl.exe`, and skipping symlinked or non-regular files with a warning and
+remediation) and warns whenever a configured `aoci`/`aoci.exe` command points
+to a different binary than the running `aoci`, or uses a bare or relative
+command that relies on `PATH`. On Volumes v1 repositories, `doctor` also checks
+`AGENTS.md` managed-block drift (including diagnosing a missing
+`<!-- aoci:end -->` closing marker without `init` deleting user text) and
+legacy root-level `AGENTS.md.backup.*` files. Separately, when a Managed Scope
+Baseline is present, `doctor` checks whether the desired Managed Scope policy
+or cognition budget identity matches the active Baseline (without walking the
+tree, pointing to the running binary's `verify` command when they differ).
+OpenCode fails closed on an existing `mcp.aoci` conflict. Follow the
+remediation commands printed by `doctor` (which quote the running binary's
+absolute path): remove any stale `aoci` entry (`mcpServers.aoci` in
+`.mcp.json`, the `[mcp_servers.aoci]` table in `.codex/config.toml`, `mcp.aoci`
+in `opencode.json`, and any stale `PreToolUse` command in
+`.claude/settings.json`) and re-run
 `/absolute/path/to/aoci --repo <root> init --agent <name>` from the new
 location.
 

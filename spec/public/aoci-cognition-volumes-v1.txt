@@ -787,26 +787,35 @@ candidate batch leaves Index, Volumes, Baseline, Binding, and successful
 Application state unchanged.
 
 Stopped `write_conflict` answers on `aoci_update_entry` (including
-`root_overview` lock timeouts) and `aoci_maintain` keep `status=stopped`,
-`formal_writes_started=false`, and `applied=0`, and separate two conflict
+`root_overview` lock timeouts) return `status=stopped`,
+`formal_writes_started=false`, and `applied=0`, with localized guidance in
+`next_action` and `findings[].safe_repair_action` separating two conflict
 classes:
-- Retryable concurrency: stale plan or preimage conflicts
+- Retryable concurrency: stale plan, receipt, evidence, or preimage conflicts
   (`code_candidate_plan_stale`, `code_candidate_volume_preimage_stale`,
-  `database_candidate_plan_stale`, `cognition_optimization_plan_stale`),
+  `code_candidate_receipt_stale`, `database_candidate_volume_stale`,
+  `database_candidate_volume_preimage_stale`,
+  `database_candidate_receipt_stale`, `database_candidate_evidence_stale`),
   candidate source changes between Maintain and Update, and normal index lock
-  timeouts guide the caller to wait briefly and call no-argument
-  `aoci_maintain` (`call_no_argument_aoci_maintain_for_current_machine_batch`).
-  Lock timeouts distinguish a locally confirmed dead holder (reporting
-  estimated seconds until stale reclaim), a live holder (escalating with the
-  held duration in minutes once the stale threshold is reached), and an
-  unobservable holder (another PID namespace or unreadable `/proc`, without
-  asserting process exit).
-- Conservative stop: a stale directory lock (`StaleDirNoCAS`) points to
+  timeouts instruct the caller to wait briefly and call no-argument
+  `aoci_maintain` rather than resubmitting the stale batch. Lock timeouts keep
+  the existing stale-reclaim rules and distinguish a PID not running in this
+  process's view (exited or in another container/PID namespace, with estimated
+  seconds until stale reclaim), a PID-reused dead holder, a verified live
+  holder past the stale threshold (reporting held minutes and advising
+  termination only when recorded process identity matches), and an unverified
+  long-held holder (reporting held minutes and inspecting `.aoci/lock`).
+- Conservative stop: a directory lock that cannot auto-reclaim points to
   inspecting `.aoci/lock` instead of looping on `aoci_maintain`; formal-asset
   restoration blockers (such as an out-of-band Volume edit or hand-deleted
   Entry) keep `restore_formal_assets_from_one_commit` consistent across
   `next_action` and `findings[].safe_repair_action`; pending Recovery and
   third-party byte conflicts retain their conservative stop guidance.
+
+When `aoci_maintain` itself times out waiting for the index lock (for example
+while persisting a parallel plan), it returns an MCP tool error (`isError=true`)
+prefixed with `[write_conflict]` carrying the lock diagnostic and `Next step:`
+guidance rather than a JSON stopped envelope.
 
 Only model candidates add a Volume to Write. R is model-authored semantics, not
 a machine constraint: AOCI never checks one Entry's relations against another

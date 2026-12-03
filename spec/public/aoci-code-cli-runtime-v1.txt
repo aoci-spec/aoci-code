@@ -139,12 +139,15 @@ writing a Baseline, including under `--dry-run`. With `--json`, the rejection
 uses the CLI error envelope with `error_code=invalid`. When `aoci scan`
 (including `--force`) times out waiting for the index lock, it exits 10 and
 emits `error_code=index_lock_timeout` under `--json` with localized holder
-diagnostics distinguishing live, long-held live, locally confirmed dead,
-unobservable, and stale-directory locks. Other CLI commands that acquire the
+diagnostics distinguishing a live holder, a verified long-held live holder, an
+unverified long-held holder, a PID not running in this process's view (exited
+or in another container/PID namespace), a PID-reused dead holder, and a
+directory lock that cannot auto-reclaim. Other CLI commands that acquire the
 index lock (`config set locale`, `index relocate`, `update-entry`,
-`remove-entry`, `init`, `scope acknowledge`, `scope activate`) keep their
-existing exit codes and `error_code` values on lock timeout while rendering
-localized holder diagnostics.
+`remove-entry`, `init`) keep their existing exit codes and `error_code` values
+on lock timeout while rendering those localized holder diagnostics; `scope
+acknowledge` and `scope activate` continue to return `managed_scope_lock_failed`
+(exit 2, `error_code=managed_scope_invalid`).
 
 Configuration commands
 ----------------------

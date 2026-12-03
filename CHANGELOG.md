@@ -45,28 +45,34 @@ All notable public changes to AOCI-CODE will be documented in this file.
 - Single-response non-empty incremental Overview deliveries
   (`delivery_mode=delta`) now report `full_text_included: false` to match
   empty delta responses, since only changed and added objects are sent (#243).
-- Concurrent write conflicts and index lock timeouts (#241): stale-plan
-  conflicts (`code_candidate_plan_stale`, `code_candidate_volume_preimage_stale`,
-  `database_candidate_plan_stale`, `cognition_optimization_plan_stale`),
+- Concurrent write conflicts and index lock timeouts (#241): stale-plan,
+  receipt, evidence, and preimage conflicts (`code_candidate_plan_stale`,
+  `code_candidate_volume_preimage_stale`, `code_candidate_receipt_stale`,
+  `database_candidate_volume_stale`, `database_candidate_volume_preimage_stale`,
+  `database_candidate_receipt_stale`, `database_candidate_evidence_stale`),
   candidate source changes between Maintain and Update, and normal lock
-  timeouts now guide MCP callers to wait briefly and call no-argument
-  `aoci_maintain` rather than resubmitting a stale batch, while formal-asset
-  restoration blockers keep `restore_formal_assets_from_one_commit` consistent
-  across `next_action` and `findings[].safe_repair_action`. Lock timeouts
-  distinguish a locally confirmed exited holder (with estimated remaining
-  seconds until stale reclaim), a live holder (escalating with lock age in
-  minutes once the stale threshold is reached), an unobservable holder
-  (different PID namespace or unreadable `/proc`, without asserting exit), and
-  a stale directory lock (`StaleDirNoCAS`, which returns conservative
-  `.aoci/lock` inspection guidance on both MCP and CLI rather than looping),
-  with matching guidance on `root_overview` lock timeouts. On the CLI, `scan`
-  (including `scan --force`) classifies lock timeouts as
-  `error_code=index_lock_timeout` (keeping exit code 10); other CLI commands
-  keep their existing exit codes and `error_code` values (`config set locale`,
-  `index relocate`, `update-entry`, `remove-entry`, `init`, `scope
-  acknowledge`, `scope activate`), render holder diagnostics through one
-  localized formatter, and advise retrying the CLI command on
-  `update-entry`/`remove-entry`.
+  timeouts now guide `aoci_update_entry` (including `root_overview`) callers to
+  wait briefly and call no-argument `aoci_maintain` rather than resubmitting a
+  stale batch, while formal-asset restoration blockers keep
+  `restore_formal_assets_from_one_commit` consistent across `next_action` and
+  `findings[].safe_repair_action`. When `aoci_maintain` itself times out
+  waiting for the index lock, it returns an MCP tool error (`isError=true`)
+  prefixed with `[write_conflict]` and `Next step:` guidance. Lock reclaim
+  rules and the lock file format are unchanged; lock timeout diagnostics
+  distinguish a PID not running in this process's view (exited or in another
+  container/PID namespace, with estimated remaining seconds until stale
+  reclaim), a PID-reused dead holder, a verified long-held live holder
+  (advising termination only when recorded process identity matches), an
+  unverified long-held holder (advising `.aoci/lock` inspection), and a
+  directory lock that cannot auto-reclaim (returning conservative `.aoci/lock`
+  inspection guidance on both MCP and CLI rather than looping). On the CLI,
+  `scan` (including `scan --force`) classifies lock timeouts as
+  `error_code=index_lock_timeout` (keeping exit code 10); `config set locale`,
+  `index relocate`, `update-entry`, `remove-entry`, and `init` keep their
+  existing exit codes and `error_code` values, render localized holder
+  diagnostics, and advise retrying the CLI command on
+  `update-entry`/`remove-entry`; `scope acknowledge` and `scope activate`
+  continue to return `managed_scope_lock_failed`.
 - `observe_review` actor contract (#239): MCP JSON Schema on `aoci_maintain`
   and `aoci_update_entry` enforces the `AuditActor` format
   (`^[A-Za-z0-9][A-Za-z0-9._@-]{1,127}$`, 2–128 ASCII characters, for example
@@ -87,18 +93,22 @@ All notable public changes to AOCI-CODE will be documented in this file.
   was not evaluated. Pending Observe review (`observed_pending`) does not
   block Code drift evaluation and continues to report
   `code_drift_status=evaluated`.
-- Read-only integration drift checks in `aoci doctor` (#242): `doctor` now
-  warns when a configured `aoci`/`aoci.exe` host MCP command differs from the
-  running binary (ignoring wrapper commands such as `wsl.exe` and never
-  executing configured commands), emits a dedicated warning for bare or
-  relative commands that depend on `PATH`, skips symlinked or non-regular host
-  configuration files without hanging, checks `AGENTS.md` managed-block drift
-  (with `aoci init` now repairing a missing `<!-- aoci:end -->` marker in a
-  single run), flags legacy root-level `AGENTS.md.backup.*` files, checks
-  desired Managed Scope policy/budget identity against the active Baseline
-  without walking the tree (pointing to `aoci verify`), escapes control and
-  Unicode format (`Cf`) characters in printed diagnostics, and quotes the
-  running binary's absolute path in `init` remediation commands.
+- Read-only integration drift checks in `aoci doctor` (#242): on Volumes v1
+  repositories, `doctor` warns when a configured `aoci`/`aoci.exe` host MCP
+  command differs from the running binary (ignoring wrapper commands such as
+  `wsl.exe` and never executing configured commands), emits a dedicated warning
+  for bare or relative commands that depend on `PATH`, skips symlinked or
+  non-regular host configuration files with remediation guidance (without also
+  reporting them as unconfigured), checks `AGENTS.md` managed-block drift and
+  diagnoses a missing `<!-- aoci:end -->` closing marker (leaving `aoci init`
+  non-destructive so bytes outside a complete marker pair are never deleted),
+  and flags legacy root-level `AGENTS.md.backup.*` files. `doctor` also checks
+  desired Managed Scope policy and cognition budget identities against the
+  active Baseline without walking the tree (pointing to the running binary's
+  quoted `verify` command and distinguishing budget-only drift from policy
+  identity drift), escapes terminal control and Unicode bidirectional control
+  characters in human-readable diagnostics while keeping raw quoted paths in
+  remediation commands.
 
 ## v0.2.0-rc9
 
