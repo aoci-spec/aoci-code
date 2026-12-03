@@ -792,11 +792,11 @@ Stopped `write_conflict` answers on `aoci_update_entry` (including
 `formal_writes_started=false`, and `applied=0`, with localized guidance in
 `next_action` and `findings[].safe_repair_action` separating two conflict
 classes:
-- Retryable concurrency: stale plan, receipt, evidence, or preimage conflicts
+- Retryable concurrency: stale plan, receipt, or preimage conflicts
   (`code_candidate_plan_stale`, `code_candidate_volume_preimage_stale`,
   `code_candidate_receipt_stale`, `database_candidate_volume_stale`,
   `database_candidate_volume_preimage_stale`,
-  `database_candidate_receipt_stale`, `database_candidate_evidence_stale`),
+  `database_candidate_receipt_stale`),
   candidate source changes between Maintain and Update, and normal index lock
   timeouts instruct the caller to wait briefly and call no-argument
   `aoci_maintain` rather than resubmitting the stale batch. Lock timeouts keep

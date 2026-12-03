@@ -46,10 +46,10 @@ All notable public changes to AOCI-CODE will be documented in this file.
   (`delivery_mode=delta`) now report `full_text_included: false` to match
   empty delta responses, since only changed and added objects are sent (#243).
 - Concurrent write conflicts and index lock timeouts (#241): stale-plan,
-  receipt, evidence, and preimage conflicts (`code_candidate_plan_stale`,
+  receipt, and preimage conflicts (`code_candidate_plan_stale`,
   `code_candidate_volume_preimage_stale`, `code_candidate_receipt_stale`,
   `database_candidate_volume_stale`, `database_candidate_volume_preimage_stale`,
-  `database_candidate_receipt_stale`, `database_candidate_evidence_stale`),
+  `database_candidate_receipt_stale`),
   candidate source changes between Maintain and Update, and normal lock
   timeouts now guide `aoci_update_entry` (including `root_overview`) callers to
   wait briefly and call no-argument `aoci_maintain` rather than resubmitting a

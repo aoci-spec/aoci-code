@@ -316,16 +316,21 @@ zero drift; both fields are omitted when no active Baseline exists, and pending
 Observe review (`observed_pending`) does not block Code drift evaluation and
 reports `evaluated`.
 
-When concurrent sessions collide on `aoci_update_entry` or `aoci_maintain`,
-stopped `write_conflict` answers separate retryable concurrency from
-conservative stops: stale plans, candidate source changes between Maintain and
-Update, and normal index lock timeouts guide callers to wait briefly and call
-no-argument `aoci_maintain` (distinguishing locally confirmed dead holders,
-live holders, long-held live holders past the stale threshold, and
-unobservable holders), whereas a stale directory lock points to inspecting
-`.aoci/lock` and formal-asset restoration blockers keep
+When concurrent sessions collide on `aoci_update_entry`, stopped
+`write_conflict` answers separate retryable concurrency from conservative
+stops: stale plans, candidate source changes between Maintain and Update, and
+normal index lock timeouts guide callers to wait briefly and call no-argument
+`aoci_maintain`, whereas a directory lock that cannot auto-reclaim points to
+inspecting `.aoci/lock` and formal-asset restoration blockers keep
 `restore_formal_assets_from_one_commit` consistent across `next_action` and
-`findings[].safe_repair_action`.
+`findings[].safe_repair_action`. When `aoci_maintain` itself times out waiting
+for the index lock, it returns an MCP tool error prefixed with
+`[write_conflict]` and `Next step:` guidance. Lock reclaim rules are unchanged;
+the timeout text says when the holder's PID is not running in this process's
+view (it exited or runs in another container or PID namespace) and roughly
+when the stale rule will reclaim the lock, advises ending a long-held holder
+only when its recorded process identity matches, and otherwise asks for
+`.aoci/lock` to be inspected.
 
 No-argument Maintain selects the affected domain automatically and emits one
 current machine batch of exact model authoring targets:
