@@ -1,0 +1,137 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/textassets"
+)
+
+func TestDoctorWarnsOnVolumesIntegrationDriftAndEscapesAndQuotes(t *testing.T) {
+	previousLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { textassets.SetActiveLocale(previousLocale) })
+
+	parent := t.TempDir()
+	root := filepath.Join(parent, "repo with spaces")
+	if err := os.MkdirAll(filepath.Join(root, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pkg", "a.go"), []byte("package pkg\nfunc A() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errs bytes.Buffer
+	if code := executeCLI([]string{"--repo", root, "init"}, &out, &errs); code != ExitOK {
+		t.Fatalf("init failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "scan"}, &out, &errs); code != ExitOK {
+		t.Fatalf("scan failed (%d): %s %s", code, out.String(), errs.String())
+	}
+
+	// Clean repository before drift: doctor reports all checks passed with zero warnings.
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "doctor"}, &out, &errs); code != ExitOK {
+		t.Fatalf("clean doctor failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	if strings.Contains(out.String(), "[!]") {
+		t.Fatalf("clean repo doctor should have zero warnings:\n%s", out.String())
+	}
+
+	// Plant all 3 drift classes:
+	// 1) Host configs pointing to different binary paths (including control chars to verify terminal escaping).
+	if err := os.MkdirAll(filepath.Join(root, ".pi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".mcp.json"),
+		[]byte("{\"mcpServers\":{\"aoci\":{\"command\":\"/opt/old\\u001b[31m/aoci\",\"args\":[\"mcp\"]}}}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".pi", "mcp.json"),
+		[]byte(`{"mcpServers":{"aoci":{"command":"/opt/old-pi/aoci","args":["mcp"]}}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".codex", "config.toml"),
+		[]byte("[mcp_servers.aoci]\ncommand = \"/opt/old-codex/aoci\"\nargs = [\"mcp\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "opencode.json"),
+		[]byte(`{"$schema":"https://opencode.ai/config.json","mcp":{"aoci":{"type":"local","command":["/opt/old-oc/aoci","mcp"],"enabled":true}}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 2) Stale AGENTS.md managed block.
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"),
+		[]byte("<!-- aoci:begin -->\nOutdated block\n<!-- aoci:end -->\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 3) Legacy root AGENTS.md.backup.* leftover.
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md.backup.20261203_104206.deadbeef"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := config.FilePath(root)
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfgMap map[string]any
+	if err := json.Unmarshal(rawCfg, &cfgMap); err != nil {
+		t.Fatal(err)
+	}
+
+	quotedRoot := "'" + root + "'"
+	for _, tc := range []struct {
+		locale  string
+		summary string
+	}{
+		{textassets.DefaultLocale, "warning(s) require attention"},
+		{textassets.LegacyLocale, "项警告需要留意"},
+	} {
+		cfgMap["locale"] = tc.locale
+		b, err := json.MarshalIndent(cfgMap, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		out.Reset()
+		errs.Reset()
+		code := executeCLI([]string{"--repo", root, "doctor"}, &out, &errs)
+		if code != ExitOK {
+			t.Fatalf("doctor (%s) with warnings should exit 0, got %d:\n%s\n%s", tc.locale, code, out.String(), errs.String())
+		}
+		got := out.String()
+		if strings.Contains(got, "\x1b") {
+			t.Fatalf("doctor (%s) leaked raw ESC control byte:\n%q", tc.locale, got)
+		}
+		for _, want := range []string{
+			"[!]",
+			".mcp.json",
+			".pi/mcp.json",
+			".codex/config.toml",
+			"opencode.json",
+			"--version",
+			"aoci --repo " + quotedRoot + " init --agent claude",
+			"aoci --repo " + quotedRoot + " init --agent pi",
+			"aoci --repo " + quotedRoot + " init --agent codex",
+			"aoci --repo " + quotedRoot + " init --agent opencode",
+			"AGENTS.md.backup.20261203_104206.deadbeef",
+			tc.summary,
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("doctor (%s) output missing %q:\n%s", tc.locale, want, got)
+			}
+		}
+	}
+}

@@ -44,6 +44,7 @@ const (
 	stateFail                   // failed (counts toward a non-zero exit code)
 	stateNA                     // not applicable (does not affect the exit code)
 	stateInfo                   // pure information (does not affect the exit code, such as the data sovereignty hint line)
+	stateWarn                   // warning (advisory; does not fail exit code, surfaced in summary)
 )
 
 // stateMark returns the display prefix of a state.
@@ -55,6 +56,8 @@ func stateMark(s checkState) string {
 		return "[✗]"
 	case stateNA:
 		return "[–]"
+	case stateWarn:
+		return "[!]"
 	default:
 		return "[·]"
 	}
@@ -64,17 +67,21 @@ func stateMark(s checkState) string {
 type doctorReport struct {
 	out      io.Writer
 	failures int
+	warnings int
 }
 
-// line writes one check result line; stateFail increments the failure count.
+// line writes one check result line; stateFail increments the failure count and stateWarn increments warnings.
 func (r *doctorReport) line(s checkState, label, detail string) {
 	if detail != "" {
 		fmt.Fprintf(r.out, "%s %s: %s\n", stateMark(s), label, detail)
 	} else {
 		fmt.Fprintf(r.out, "%s %s\n", stateMark(s), label)
 	}
-	if s == stateFail {
+	switch s {
+	case stateFail:
 		r.failures++
+	case stateWarn:
+		r.warnings++
 	}
 }
 
@@ -237,6 +244,10 @@ func newDoctorCmd() *cobra.Command {
 			markInstalled(rep, cliMessage("doctor.label.opencode_mcp"), hooks.IsOpenCodeMCPInstalled(root))
 			markInstalled(rep, cliMessage("doctor.label.qoder_mcp"), hooks.IsClaudeMCPInstalled(root))
 
+			if readErr == nil && cognitionSet != nil && cognitionSet.LayoutMode == cognition.LayoutVolumesV1 {
+				checkVolumesIntegrationDrift(rep, root)
+			}
+
 			// —— Group four: platform features ——
 			rep.group(cliMessage("doctor.group.platform"))
 			if runtime.GOOS == "windows" {
@@ -248,7 +259,11 @@ func newDoctorCmd() *cobra.Command {
 			// —— Summary and exit code ——
 			fmt.Fprintln(rep.out, "")
 			if rep.failures == 0 {
-				fmt.Fprintln(rep.out, cliMessage("doctor.complete"))
+				if rep.warnings > 0 {
+					fmt.Fprintln(rep.out, cliMessage("doctor.complete_with_warnings", rep.warnings))
+				} else {
+					fmt.Fprintln(rep.out, cliMessage("doctor.complete"))
+				}
 				return nil
 			}
 			fmt.Fprintln(rep.out, cliMessage("doctor.failed", rep.failures))
@@ -304,4 +319,50 @@ func previewPaths(paths []string, limit int) string {
 		return strings.Join(paths, ", ")
 	}
 	return strings.Join(paths[:limit], ", ") + ", ..."
+}
+
+// checkVolumesIntegrationDrift runs read-only checks on Volumes v1 host
+// integration files without ever executing any configured command:
+//   - host MCP binary path vs normalized current os.Executable();
+//   - AGENTS.md managed block text vs current rendered template;
+//   - legacy root-level AGENTS.md.backup.* files left by older releases.
+func checkVolumesIntegrationDrift(rep *doctorReport, root string) {
+	bindings, currentBin := hooks.InspectHostBinaryBindings(root)
+	safeCurrent := afs.EscapeControlChars(currentBin)
+	for _, b := range bindings {
+		if b.MatchesCurrent {
+			continue
+		}
+		safeConfigured := afs.EscapeControlChars(b.ConfiguredCommand)
+		versionProbe := quoteShellArg(safeConfigured) + " --version"
+		rewriteCmd := formatDoctorInitCommand(root, b.Agent)
+		rep.line(stateWarn, cliMessage("doctor.label.host_binary_mismatch", b.ConfigRel),
+			cliMessage("doctor.host_binary_mismatch", safeConfigured, safeCurrent, versionProbe, rewriteCmd))
+	}
+
+	if present, matches, err := hooks.AgentsBlockMatchesCurrentTemplate(root); err == nil && present && !matches {
+		rep.line(stateWarn, cliMessage("doctor.label.agents_block_drift"),
+			cliMessage("doctor.agents_block_drift", formatDoctorInitCommand(root, "")))
+	}
+
+	if backups := hooks.LegacyRootAgentsBackups(root); len(backups) > 0 {
+		escaped := make([]string, 0, len(backups))
+		for _, name := range backups {
+			escaped = append(escaped, afs.EscapeControlChars(name))
+		}
+		rep.line(stateWarn, cliMessage("doctor.label.legacy_agents_backups"),
+			cliMessage("doctor.legacy_agents_backups", len(escaped), previewPaths(escaped, 5), formatDoctorInitCommand(root, "")))
+	}
+}
+
+func formatDoctorInitCommand(root, agent string) string {
+	cmd := "aoci --repo " + quoteShellArg(afs.EscapeControlChars(root)) + " init"
+	if agent != "" {
+		cmd += " --agent " + agent
+	}
+	return cmd
+}
+
+func quoteShellArg(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
