@@ -338,18 +338,26 @@ such as `init`), `.aoci-create-<digits>` files, and non-empty partial
 `.aoci-tmp-<12hex>-<digits>` files whose bytes do not match a pending intent's
 `new_sha256`. Safe Inventory hard-excludes all of them as runtime artifacts so
 they do not affect governance, and they may be deleted manually once no
-transaction receipt is pending. If an unsettled `.aoci-cas.intent` or
-`.aoci-cas.swap` file sits beside a formal asset or `.aoci/baseline.json` with
-no receipt under `.aoci/transactions`, `aoci verify`, `aoci check`,
-`aoci status`, and `aoci index agent guide` report `recovery_pending`
-(`pending_atomic_write`) without writing. Call ordinary `aoci_maintain` (no
-arguments, or `scope=code`/`scope=all`) to remove content-proven exchange files
-under the index lock without modifying any guarded asset's bytes; if the
-leftover cannot be settled without changing asset bytes (such as a swap-only,
+transaction receipt is pending. If an unsettled `.aoci-cas.intent`, `.aoci-cas.swap`,
+`.aoci-cas.swap.capture`, or `.aoci-cas.swap.exchange-backup` file sits beside a
+formal asset or `.aoci/baseline.json` with no receipt under
+`.aoci/transactions`, `aoci verify`, `aoci check`, `aoci status`, and
+`aoci index agent guide` report `recovery_pending` (`pending_atomic_write`)
+without writing, and write tools (`aoci_update_entry`, `aoci_remove_entry`, CLI
+`remove-entry`, `config set locale`, `index relocate`, and other fresh
+transactional applies) refuse with `pending_atomic_write` (or their earlier
+contract stop code) and zero formal writes when the leftover cannot be
+delete-only settled. Call ordinary `aoci_maintain` (no arguments, or
+`scope=code`/`scope=all`) to remove content-proven exchange files under the
+index lock without modifying any guarded asset's bytes. On receipt-less paths,
+automatic settlement bounds intents to `4 KiB` and swaps to
+`max(16 MiB, 4 * target_size + 1 MiB)` (receipted resumes impose no size cap);
+if the leftover exceeds that limit (oversize) or cannot be settled without
+changing asset bytes (such as a swap-only, `.capture`/`.exchange-backup`,
 corrupt, or mismatched exchange file), `aoci verify`, `aoci index agent guide`,
-and `aoci_maintain` stay `blocked`—inspect the exchange file's contents to see
-whether you need them, move the exchange file out of the repository, and then
-call `aoci_maintain`.
+and `aoci_maintain` stay `blocked`—inspect the reported exchange file's contents
+to see whether you need them, move it out of the repository, and then call
+`aoci_maintain`.
 
 ## Files appear under the Host's own data directory
 

@@ -116,9 +116,10 @@ All notable public changes to AOCI-CODE will be documented in this file.
   unbaselined source files. `AtomicWriteCAS` now binds its staging filenames to
   the target (`.aoci-tmp-<12hex>-<digits>`) and recovery removes content-proven
   staging leftovers (empty file, strict target-matching CAS intent JSON, or
-  digest matching a pending intent's `new_sha256`) on a best-effort basis with a
-  once-per-process startup sweep so steady-state writes perform no directory
-  listing. Safe Inventory now hard-excludes AOCI's exact lowercase reserved
+  digest matching a pending intent's `new_sha256`) on a best-effort basis via a
+  once-per-target per-process sweep on recovery (including delete-only entry in
+  `AtomicWriteCAS`) so steady-state writes perform no directory listing. Safe
+  Inventory now hard-excludes AOCI's exact lowercase reserved
   atomic staging and CAS exchange filenames at any depth
   (`.aoci-tmp-<digits>[.bak]`, `.aoci-tmp-<12hex>-<digits>[.bak]`,
   `.aoci-create-<digits>`, `<name>.aoci-cas.intent`, `<name>.aoci-cas.swap`,
@@ -137,14 +138,23 @@ All notable public changes to AOCI-CODE will be documented in this file.
   hard kill mid-exchange no longer leaves orphaned `.aoci-cas.{intent,swap}`
   files behind. Read-only governance surfaces (`aoci verify`, `aoci check`,
   `aoci status`, and `aoci index agent guide`) now report `recovery_pending`
-  (`pending_atomic_write`) when an unsettled `.aoci-cas.intent` or
-  `.aoci-cas.swap` sits beside a formal asset or `.aoci/baseline.json`;
+  (`pending_atomic_write`) when an unsettled `.aoci-cas.intent`,
+  `.aoci-cas.swap`, `.aoci-cas.swap.capture`, or `.aoci-cas.swap.exchange-backup`
+  sits beside a formal asset or `.aoci/baseline.json`;
   ordinary `aoci_maintain` (no arguments, or `scope=code`/`scope=all`) settles
   content-proven receiptless leftovers under the repository index lock—only
   deleting exchange files and never modifying any guarded asset's bytes—while
   explicit `scope=database`, `intent=cognition_optimization`, and `batch_id`
-  requests never settle them, and unprovable or content-changing leftovers stay
-  `blocked` with accurate guidance.
+  requests never settle them. Non-receipted write paths (`aoci_update_entry`,
+  `aoci_remove_entry`, CLI `remove-entry`, `config set locale`, `index relocate`,
+  and fresh transactional applies) likewise use delete-only settlement and
+  refuse with `pending_atomic_write` (or earlier contract stop codes on
+  `scope activate`, `database baseline accept`, and `root overview`) and zero
+  formal writes whenever a leftover cannot be proven safe to delete. On
+  receipt-less paths, exchange reads bound intents to `4 KiB` and swaps to
+  `max(16 MiB, 4 * target_size + 1 MiB)` (receipted resumes impose no size cap);
+  oversize and unprovable or content-changing leftovers stay `blocked` with
+  per-file guidance in Guide.
 
 ## v0.2.0-rc9
 

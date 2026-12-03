@@ -620,3 +620,55 @@ func TestSafeInventoryExcludesAOCIAtomicArtifactsStrictlyWithoutMovingIdentity(t
 		})
 	}
 }
+
+func TestAtomicWriteCASSweepsReceiptlessTargetBoundStagingLeftover(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "config.json")
+	v1 := []byte("{\"version\":1}\n")
+	v2 := []byte("{\"version\":2}\n")
+	if err := os.WriteFile(target, v1, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sumHex := func(b []byte) string {
+		s := sha256.Sum256(b)
+		return hex.EncodeToString(s[:])
+	}
+	tag := atomicCASStagingTag(target)
+	intentStaging := filepath.Join(dir, ".aoci-tmp-"+tag+"-100001")
+	emptyStaging := filepath.Join(dir, ".aoci-tmp-"+tag+"-100002")
+	unrelatedStaging := filepath.Join(dir, ".aoci-tmp-"+tag+"-100003")
+
+	intentJSON, err := json.Marshal(atomicCASIntent{
+		Target:         filepath.Base(target),
+		ExpectedSHA256: sumHex(v1),
+		NewSHA256:      sumHex(v2),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(intentStaging, intentJSON, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(emptyStaging, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unrelatedStaging, []byte("unproven partial bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := AtomicWriteCAS(target, v2, sumHex(v1)); err != nil {
+		t.Fatalf("AtomicWriteCAS failed: %v", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != string(v2) {
+		t.Fatalf("target content mismatch: got=%q err=%v", got, err)
+	}
+	for _, removed := range []string{intentStaging, emptyStaging} {
+		if _, err := os.Lstat(removed); !os.IsNotExist(err) {
+			t.Fatalf("expected content-proven staging leftover %s to be swept on AtomicWriteCAS, err=%v", filepath.Base(removed), err)
+		}
+	}
+	if _, err := os.Lstat(unrelatedStaging); err != nil {
+		t.Fatalf("unrelated non-empty staging file must not be deleted: %v", err)
+	}
+}

@@ -153,7 +153,8 @@ func TestOversizeVsUnprovableGuideAndGovernanceWording(t *testing.T) {
 			}
 			_, guideOut, _ := run("index", "agent", "guide", "--agent", "claude-code", "--json")
 			var guide struct {
-				Stop struct {
+				Instructions []string `json:"instructions"`
+				Stop         struct {
 					SafeNextAction string `json:"safe_next_action"`
 				} `json:"stop"`
 			}
@@ -162,6 +163,28 @@ func TestOversizeVsUnprovableGuideAndGovernanceWording(t *testing.T) {
 			}
 			if !strings.Contains(strings.ToLower(guide.Stop.SafeNextAction), strings.ToLower(tc.wantOversize)) || strings.Contains(strings.ToLower(guide.Stop.SafeNextAction), strings.ToLower(tc.forbidManual)) {
 				t.Fatalf("guide stop.safe_next_action must distinguish oversize (%q) from unprovable (%q):\n%s", tc.wantOversize, tc.forbidManual, guide.Stop.SafeNextAction)
+			}
+			var foundSwapLine, foundIntentLine bool
+			for _, inst := range guide.Instructions {
+				lower := strings.ToLower(inst)
+				if strings.HasPrefix(inst, "aoci.code.txt.aoci-cas.swap") {
+					foundSwapLine = true
+					if !strings.Contains(lower, strings.ToLower(tc.wantOversize)) {
+						t.Fatalf("oversize swap instruction must mention %q:\n%s", tc.wantOversize, inst)
+					}
+				}
+				if strings.HasPrefix(inst, "aoci.code.txt.aoci-cas.intent") {
+					foundIntentLine = true
+					if strings.Contains(lower, strings.ToLower(tc.wantOversize)) {
+						t.Fatalf("small companion intent must NOT be labelled %q:\n%s", tc.wantOversize, inst)
+					}
+					if strings.Contains(lower, strings.ToLower(tc.forbidManual)) {
+						t.Fatalf("small companion intent must NOT be labelled %q:\n%s", tc.forbidManual, inst)
+					}
+				}
+			}
+			if !foundSwapLine || !foundIntentLine {
+				t.Fatalf("expected both swap and intent instructions, got: %#v", guide.Instructions)
 			}
 		})
 	}

@@ -133,6 +133,10 @@ var requiredEntryWriteMessages = map[string][]any{
 	"entry.batch.action.concurrent_lock_timeout_long":                   nil,
 	"entry.batch.next_action.lock_timeout_stale_dir":                    nil,
 	"entry.batch.action.lock_timeout_stale_dir":                         nil,
+	"entry.batch.pending_atomic_write":                                  {"aoci.code.txt"},
+	"entry.batch.hint.pending_atomic_write":                             nil,
+	"entry.batch.next_action.pending_atomic_write":                      nil,
+	"entry.batch.action.pending_atomic_write":                           nil,
 	"entry.batch.action.restore_formal_assets":                          nil,
 	"entry.batch.lock_failed":                                           {"detail"},
 	"entry.batch.lock_release_warning":                                  {"detail"},
@@ -257,6 +261,8 @@ var requiredRemoveMessages = map[string][]any{
 	"remove.cas_stale":                         nil,
 	"remove.hint.replan":                       nil,
 	"remove.recovery_save_failed":              {"detail"},
+	"entry.batch.pending_atomic_write":         {"aoci.code.txt"},
+	"entry.batch.hint.pending_atomic_write":    nil,
 	"remove.index_write_failed":                {"detail"},
 	"remove.completion_marker_failed":          {"detail"},
 	"remove.hint.retry_recovery":               nil,
@@ -1201,6 +1207,9 @@ func applyStoppedConflictGuidance(fail *Fail, findings []cognition.RepairFinding
 	case writeConflictLockTimeoutStaleDir:
 		nextAction = writeMessage("entry.batch.next_action.lock_timeout_stale_dir")
 		action = writeMessage("entry.batch.action.lock_timeout_stale_dir")
+	case writeConflictPendingAtomicWrite:
+		nextAction = writeMessage("entry.batch.next_action.pending_atomic_write")
+		action = writeMessage("entry.batch.action.pending_atomic_write")
 	default:
 		return defaultNextAction
 	}

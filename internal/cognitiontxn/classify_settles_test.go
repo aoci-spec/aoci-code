@@ -2,9 +2,13 @@ package cognitiontxn
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 // writeCutExchange leaves what a process stopped between an AtomicWriteCAS
@@ -89,8 +93,28 @@ func TestSettleTargetsDeleteOnlyClearsProvableAndRefusesRollback(t *testing.T) {
 	dir = t.TempDir()
 	conflicted := filepath.Join(dir, "aoci.code.txt")
 	writeCutExchange(t, conflicted, post, third, pre, post)
-	if err := SettleTargetsDeleteOnly(dir, "aoci.code.txt"); err == nil {
-		t.Fatalf("delete-only settle must refuse rollback-shaped exchange")
+	for _, tc := range []struct {
+		locale string
+		want   string
+	}{
+		{locale: textassets.DefaultLocale, want: "aoci index agent guide --json"},
+		{locale: textassets.LegacyLocale, want: "请先调用无参 aoci_maintain"},
+	} {
+		prev := textassets.ActiveLocale()
+		if err := textassets.SetActiveLocale(tc.locale); err != nil {
+			t.Fatal(err)
+		}
+		err := SettleTargetsDeleteOnly(dir, "aoci.code.txt")
+		_ = textassets.SetActiveLocale(prev)
+		if err == nil {
+			t.Fatalf("locale %s: delete-only settle must refuse rollback-shaped exchange", tc.locale)
+		}
+		if !errors.Is(err, ErrPendingAtomicWrite) {
+			t.Fatalf("locale %s: expected ErrPendingAtomicWrite, got %v", tc.locale, err)
+		}
+		if !strings.Contains(err.Error(), "pending_atomic_write") || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("locale %s: expected localized guidance containing %q, got %q", tc.locale, tc.want, err.Error())
+		}
 	}
 	if data, _ := os.ReadFile(conflicted); string(data) != string(post) {
 		t.Fatalf("delete-only refusal altered target: %q", data)

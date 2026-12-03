@@ -18,6 +18,7 @@ import (
 
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 const (
@@ -360,6 +361,20 @@ func SettleTargets(root string, relativePaths ...string) error {
 	return nil
 }
 
+// ErrPendingAtomicWrite is wrapped when a delete-only pre-receipt check refuses
+// an unsettled atomic-write exchange file beside a guarded formal asset.
+var ErrPendingAtomicWrite = errors.New("pending_atomic_write")
+
+type pendingAtomicWriteError struct {
+	msg string
+	err error
+}
+
+func (e *pendingAtomicWriteError) Error() string { return e.msg }
+func (e *pendingAtomicWriteError) Unwrap() []error {
+	return []error{ErrPendingAtomicWrite, e.err}
+}
+
 // SettleTargetsDeleteOnly clears only delete-only provable exchange leftovers
 // beside the given formal paths before a fresh transaction writes its receipt.
 // Any rollback-shaped, non-regular, oversize, or unprovable leftover fails
@@ -370,7 +385,11 @@ func SettleTargetsDeleteOnly(root string, relativePaths ...string) error {
 			continue
 		}
 		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
-			return fmt.Errorf("recovery_pending: pending_atomic_write: %s: %w", rel, err)
+			msg, msgErr := textassets.Message(textassets.ActiveLocale(), "entry.batch.pending_atomic_write", rel)
+			if msgErr != nil {
+				msg = fmt.Sprintf("recovery_pending: pending_atomic_write: %s", rel)
+			}
+			return &pendingAtomicWriteError{msg: msg, err: err}
 		}
 	}
 	return nil

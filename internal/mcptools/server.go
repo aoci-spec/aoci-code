@@ -71,6 +71,7 @@ const (
 	writeConflictLockTimeoutLongLive          writeConflictKind = "concurrent_lock_timeout_long_live"
 	writeConflictLockTimeoutLongUnverified    writeConflictKind = "concurrent_lock_timeout_long_unverified"
 	writeConflictLockTimeoutStaleDir          writeConflictKind = "lock_timeout_stale_dir"
+	writeConflictPendingAtomicWrite           writeConflictKind = "pending_atomic_write"
 )
 
 // Fail is a classified error (classification code + actionable explanation + next-step suggestion), the structured source of truth for error information,

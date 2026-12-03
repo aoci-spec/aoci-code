@@ -12,6 +12,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 func listPendingTransactionJSONs(t *testing.T, root string) []string {
@@ -350,5 +351,106 @@ func TestGovernanceAndOverviewSurfaceCaptureBackupAndOversizeReason(t *testing.T
 			t.Fatalf("17 MiB swap beside tiny volume must be flagged oversize: hasOversize=%v targetOversize=%v",
 				facts.HasOversizeReceiptlessAtomicWritePending(), facts.IsReceiptlessAtomicWriteTargetOversize("aoci.code.txt.aoci-cas.swap"))
 		}
+		if facts.IsReceiptlessAtomicWriteTargetOversize("aoci.code.txt.aoci-cas.intent") {
+			t.Fatalf("normal-sized companion intent must NOT be flagged oversize")
+		}
+		if !facts.IsReceiptlessAtomicWriteTargetOversizeCompanion("aoci.code.txt.aoci-cas.intent") {
+			t.Fatalf("normal-sized companion intent beside oversize swap must be flagged oversize companion")
+		}
 	})
+
+	t.Run("oversize_intent_distinguished_from_small_swap_in_facts", func(t *testing.T) {
+		root := alignedCodeVolumeRepo(t)
+		volPath := filepath.Join(root, "aoci.code.txt")
+		if err := os.WriteFile(volPath+".aoci-cas.intent", bytes.Repeat([]byte("a"), 5<<10), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(volPath+".aoci-cas.swap", []byte("small swap\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		facts := assessVolumeRepo(t, root)
+		if !facts.HasOversizeReceiptlessAtomicWritePending() || !facts.IsReceiptlessAtomicWriteTargetOversize("aoci.code.txt.aoci-cas.intent") {
+			t.Fatalf("5 KiB intent must be flagged oversize")
+		}
+		if facts.IsReceiptlessAtomicWriteTargetOversize("aoci.code.txt.aoci-cas.swap") {
+			t.Fatalf("small companion swap must NOT be flagged oversize")
+		}
+		if !facts.IsReceiptlessAtomicWriteTargetOversizeCompanion("aoci.code.txt.aoci-cas.swap") {
+			t.Fatalf("small companion swap beside oversize intent must be flagged oversize companion")
+		}
+	})
+}
+
+func TestPendingAtomicWriteRefusalLocalizedAndSafeRepairAction(t *testing.T) {
+	for _, tc := range []struct {
+		locale       string
+		wantSubstr   string
+		forbidSubstr string
+	}{
+		{locale: textassets.DefaultLocale, wantSubstr: "Do not resubmit this batch", forbidSubstr: "resubmit the same complete batch"},
+		{locale: textassets.LegacyLocale, wantSubstr: "不要重提该批次", forbidSubstr: "重新提交同一完整批次"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			prev := textassets.ActiveLocale()
+			t.Cleanup(func() { _ = textassets.SetActiveLocale(prev) })
+			if err := textassets.SetActiveLocale(tc.locale); err != nil {
+				t.Fatal(err)
+			}
+
+			root := alignedCodeVolumeRepo(t)
+			cfg, err := config.LoadBase(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Locale = tc.locale
+			if err := config.Save(root, cfg); err != nil {
+				t.Fatal(err)
+			}
+			writeVolumeTestFile(t, root, "main.go", "package main\nfunc main() { println(42) }\n")
+			volPath := filepath.Join(root, "aoci.code.txt")
+			curVol, err := os.ReadFile(volPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeCASIntentFile(t, volPath, sha256HexBytes([]byte("older-version")), sha256HexBytes(curVol))
+			if err := os.WriteFile(volPath+".aoci-cas.swap", []byte(cognition.CodeVolumeMarker+"\nunplanned capture\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			client := connectMCPClient(t, root)
+			mainBytes, _ := os.ReadFile(filepath.Join(root, "main.go"))
+			raw := callVolumeTool(t, client, "aoci_update_entry", map[string]any{
+				"entries": []map[string]any{{
+					"path":          "main.go",
+					"new_entry":     "main.go[CD9S]: F:run the fixture updated | R:- | A:main | S:Keep execution deterministic",
+					"source_sha256": sha256HexBytes(mainBytes),
+				}},
+			})
+			var res struct {
+				Status     string `json:"status"`
+				NextAction string `json:"next_action"`
+				Findings   []struct {
+					Cause            string `json:"cause"`
+					SafeRepairAction string `json:"safe_repair_action"`
+				} `json:"findings"`
+			}
+			if err := json.Unmarshal([]byte(raw), &res); err != nil {
+				t.Fatalf("parse response: %v\n%s", err, raw)
+			}
+			if res.Status != "stopped" || len(res.Findings) == 0 {
+				t.Fatalf("expected stopped with findings, got:\n%s", raw)
+			}
+			for _, field := range []string{res.NextAction, res.Findings[0].SafeRepairAction} {
+				if strings.Contains(field, tc.forbidSubstr) {
+					t.Fatalf("pending_atomic_write refusal must not advise %q: got %q", tc.forbidSubstr, field)
+				}
+				if !strings.Contains(field, tc.wantSubstr) || !strings.Contains(field, "aoci_maintain") || !strings.Contains(field, "aoci index agent guide --json") {
+					t.Fatalf("pending_atomic_write guidance missing expected next steps (%q): got %q", tc.wantSubstr, field)
+				}
+			}
+			if !strings.Contains(res.Findings[0].Cause, "pending_atomic_write") || !strings.Contains(res.Findings[0].Cause, "aoci_maintain") {
+				t.Fatalf("cause must carry pending_atomic_write and next step: got %q", res.Findings[0].Cause)
+			}
+		})
+	}
 }

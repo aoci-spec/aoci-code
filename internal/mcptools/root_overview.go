@@ -315,11 +315,11 @@ func applyRootOverview(root, source string, in rootOverviewIn) (written *rootOve
 	// Fresh root_overview with no existing receipt: only delete-only settlement
 	// is permitted before writing the new receipt.
 	if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(filepath.Join(root, rootOverviewRootPath)); err != nil {
-		return nil, recovered, &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: " + rootOverviewRootPath}
+		return nil, recovered, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", rootOverviewRootPath), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
 	}
 	if receipt.BaselinePostimage != "" {
 		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(baselinePath); err != nil {
-			return nil, recovered, &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: .aoci/baseline.json"}
+			return nil, recovered, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", ".aoci/baseline.json"), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
 		}
 	}
 	if err := afs.AtomicWrite(path, append(data, '\n')); err != nil {
@@ -418,12 +418,12 @@ func completeRootOverviewLocked(root, source string, resuming bool) (progress ro
 	rootPath := filepath.Join(root, rootOverviewRootPath)
 	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
 	type participant struct {
-		path, pre, post, image, name string
-		atPreimage                   bool
+		path, rel, pre, post, image, name string
+		atPreimage                        bool
 	}
-	participants := []*participant{{path: rootPath, pre: receipt.PreRootSHA256, post: receipt.PostRootSHA256, image: receipt.RootPostimage, name: "root"}}
+	participants := []*participant{{path: rootPath, rel: rootOverviewRootPath, pre: receipt.PreRootSHA256, post: receipt.PostRootSHA256, image: receipt.RootPostimage, name: "root"}}
 	if receipt.BaselinePostimage != "" {
-		participants = append(participants, &participant{path: baselinePath, pre: receipt.BaselinePreSHA256, post: receipt.BaselinePostSHA256, image: receipt.BaselinePostimage, name: "baseline"})
+		participants = append(participants, &participant{path: baselinePath, rel: ".aoci/baseline.json", pre: receipt.BaselinePreSHA256, post: receipt.BaselinePostSHA256, image: receipt.BaselinePostimage, name: "baseline"})
 	}
 	for _, item := range participants {
 		if info, statErr := os.Lstat(item.path); statErr != nil || !info.Mode().IsRegular() {
@@ -435,7 +435,7 @@ func completeRootOverviewLocked(root, source string, resuming bool) (progress ro
 			}
 		} else {
 			if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(item.path); err != nil {
-				return progress, &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: " + item.name}
+				return progress, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", item.rel), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
 			}
 		}
 		current, readErr := os.ReadFile(item.path)

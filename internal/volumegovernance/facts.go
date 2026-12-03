@@ -371,9 +371,10 @@ type Facts struct {
 	// receiptlessAtomicWriteAllSettleable is true when at least one guarded
 	// asset has pending exchange files and every such asset can be settled
 	// without changing its bytes.
-	receiptlessAtomicWriteAllSettleable     bool
-	receiptlessAtomicWriteSettleableTargets map[string]bool
-	receiptlessAtomicWriteOversizeTargets   map[string]bool
+	receiptlessAtomicWriteAllSettleable      bool
+	receiptlessAtomicWriteSettleableTargets  map[string]bool
+	receiptlessAtomicWriteOversizeTargets    map[string]bool
+	receiptlessAtomicWriteOversizeCompanions map[string]bool
 }
 
 // CodeReadyForDatabaseBootstrap is shared by governance routing and the
@@ -823,13 +824,23 @@ func (facts *Facts) IsReceiptlessAtomicWriteTargetSettleable(target string) bool
 }
 
 // IsReceiptlessAtomicWriteTargetOversize reports whether a specific
-// pending_atomic_write finding target was rejected because its exchange file
-// exceeded the automatic-settlement size limit (distinct from unprovable).
+// pending_atomic_write finding target itself exceeded the automatic-settlement
+// size limit (distinct from both unprovable and normal-sized companions).
 func (facts *Facts) IsReceiptlessAtomicWriteTargetOversize(target string) bool {
 	if facts == nil || !facts.HasOnlyReceiptlessAtomicWritePending() {
 		return false
 	}
 	return facts.receiptlessAtomicWriteOversizeTargets[target]
+}
+
+// IsReceiptlessAtomicWriteTargetOversizeCompanion reports whether a specific
+// pending_atomic_write finding target is a normal-sized exchange file paired
+// with an oversize sibling on the same guarded asset.
+func (facts *Facts) IsReceiptlessAtomicWriteTargetOversizeCompanion(target string) bool {
+	if facts == nil || !facts.HasOnlyReceiptlessAtomicWritePending() {
+		return false
+	}
+	return facts.receiptlessAtomicWriteOversizeCompanions[target]
 }
 
 // HasOversizeReceiptlessAtomicWritePending reports that at least one pending
@@ -849,6 +860,7 @@ func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts)
 	allSettleable := true
 	settleableTargets := map[string]bool{}
 	oversizeTargets := map[string]bool{}
+	oversizeCompanions := map[string]bool{}
 	for _, rel := range GuardedAtomicWritePaths(set) {
 		full := filepath.Join(root, filepath.FromSlash(rel))
 		relTargets := make([]string, 0, 4)
@@ -869,7 +881,7 @@ func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts)
 		}
 		if len(relTargets) > 0 {
 			anyPending = true
-			reason, _ := afs.InspectAtomicWriteCASWithoutContentChange(full)
+			reason, _, oversizeSuffixes := afs.InspectAtomicWriteCASDetailWithoutContentChange(full)
 			switch reason {
 			case afs.AtomicCASSettleOK:
 				for _, target := range relTargets {
@@ -877,8 +889,16 @@ func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts)
 				}
 			case afs.AtomicCASSettleOversize:
 				allSettleable = false
-				for _, target := range relTargets {
+				perAssetOversize := map[string]bool{}
+				for _, suffix := range oversizeSuffixes {
+					target := rel + suffix
 					oversizeTargets[target] = true
+					perAssetOversize[target] = true
+				}
+				for _, target := range relTargets {
+					if !perAssetOversize[target] {
+						oversizeCompanions[target] = true
+					}
 				}
 			default:
 				allSettleable = false
@@ -891,6 +911,9 @@ func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts)
 	}
 	if len(oversizeTargets) > 0 {
 		facts.receiptlessAtomicWriteOversizeTargets = oversizeTargets
+	}
+	if len(oversizeCompanions) > 0 {
+		facts.receiptlessAtomicWriteOversizeCompanions = oversizeCompanions
 	}
 }
 

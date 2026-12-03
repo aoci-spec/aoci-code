@@ -487,10 +487,10 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 		// Fresh removal with no existing receipt naming these targets: only
 		// delete-only settlement is permitted, BEFORE saving any new receipt.
 		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(plan.rc.paths.IndexPath); err != nil {
-			return &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: " + plan.rc.cfg.IndexPath}
+			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", plan.rc.cfg.IndexPath), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
 		}
 		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(baselinePath); err != nil {
-			return &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: .aoci/baseline.json"}
+			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", ".aoci/baseline.json"), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
 		}
 	}
 	if err := saveRemoveRecovery(root, recovery); err != nil {

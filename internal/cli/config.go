@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
@@ -164,6 +165,9 @@ func init() {
 				if switchErr != nil {
 					if errors.Is(switchErr, afs.ErrLockTimeout) {
 						return &ExitError{Code: ExitConfig, MachineCode: "config", Msg: formatCLILockTimeoutMessage(switchErr), renderedLocale: textassets.ActiveLocale()}
+					}
+					if errors.Is(switchErr, cognitiontxn.ErrPendingAtomicWrite) {
+						return &ExitError{Code: ExitConfig, MachineCode: "recovery_pending", Msg: switchErr.Error(), renderedLocale: textassets.ActiveLocale()}
 					}
 					if strings.HasPrefix(switchErr.Error(), "locale_switch_") {
 						return &ExitError{Code: ExitConfig, Msg: cliMessage("locale.switch_failed", switchErr)}

@@ -1477,7 +1477,7 @@ func commitCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan
 			if _, settleErr := afs.SettlePendingAtomicWriteCASDeleteOnly(targetAbs); settleErr != nil {
 				if !volumePlan.formalWritesStarted {
 					_ = cleanupAtomicBatchRecovery(root, plan.batchKey)
-					return "", false, &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: " + target.Path, Hint: writeMessage("entry.batch.hint.refresh_binding")}
+					return "", false, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", target.Path), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
 				}
 				return writeMessage("entry.volume.recovery_required"), false, nil
 			}
@@ -1614,7 +1614,7 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 			}
 		} else {
 			if _, settleErr := afs.SettlePendingAtomicWriteCASDeleteOnly(targetAbs); settleErr != nil {
-				return &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: " + target.Path, Hint: writeMessage("entry.batch.hint.refresh_binding")}
+				return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", target.Path), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
 			}
 		}
 		current, err := baseline.HashFile(targetAbs)
@@ -1626,7 +1626,7 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 	if volumePlan.recovery == nil {
 		baselineAbs := filepath.Join(root, ".aoci", "baseline.json")
 		if _, settleErr := afs.SettlePendingAtomicWriteCASDeleteOnly(baselineAbs); settleErr != nil {
-			return &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: .aoci/baseline.json", Hint: writeMessage("entry.batch.hint.refresh_binding")}
+			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", ".aoci/baseline.json"), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
 		}
 	}
 	return nil

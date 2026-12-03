@@ -893,17 +893,26 @@ target or swap files, so legitimate large assets (such as a >16 MiB Baseline or
 Volume) classify normally. Read-only settlement checks and delete-only
 settlement bound swap reads relative to the guarded asset's size
 (`max(16 MiB, 4 * target_size + 1 MiB)`), so legitimate large-asset swaps
-remain settleable while hostile or disproportionately oversized exchange
-artifacts fail closed as `blocked` within bounded time and memory across both
-read-only and non-receipted write paths. Full CAS recovery (including rollback
-exchange) runs only when resuming or rolling back an active transaction receipt
-that explicitly names the target (or handling an in-flight exchange error
-within the same `AtomicWriteCAS` call); every other call site — including
-`AtomicWriteCAS` pre-write checks, fresh `aoci_remove_entry`, CLI
-`remove-entry`, fresh `aoci_update_entry`, fresh transactional `Apply` paths,
-and ordinary `aoci_maintain` — uses delete-only settlement and refuses with
-`recovery_pending`/`pending_atomic_write` and zero writes whenever delete-only
-settlement cannot prove the leftover safe to delete. Delete-only settlement
+remain settleable on receipt-less paths unless a single write changes an asset's
+size by more than `4x + 1 MiB` past `16 MiB` while its receipt is absent
+(receipted resumes and rollbacks impose no size cap), while hostile or
+disproportionately oversized exchange artifacts fail closed as `blocked` within
+bounded time and memory across both read-only and non-receipted write paths.
+Full CAS recovery (including rollback exchange) runs only when resuming or
+rolling back an active transaction receipt that explicitly names the target (or
+handling an in-flight exchange error within the same `AtomicWriteCAS` call);
+every other call site — including `AtomicWriteCAS` pre-write checks, fresh
+`aoci_remove_entry`, CLI `remove-entry`, fresh `aoci_update_entry`, fresh
+transactional `Apply` paths, and ordinary `aoci_maintain` — uses delete-only
+settlement and refuses with zero formal writes whenever delete-only settlement
+cannot prove the leftover safe to delete. Direct write tools and transactional
+delete-only gates refuse with `recovery_pending`/`pending_atomic_write` (with
+localized next-step guidance), while `scope activate`, `database baseline
+accept`, and `root overview` refuse earlier with their own contract codes
+(`third_party_conflict`, `database_bootstrap_stopped`, and
+`root_overview_requires_aligned_index`); a refused locale switch may leave its
+staging directory `.aoci/transactions/locale-<id>/` without creating a receipt,
+and zero formal writes holds everywhere. Delete-only settlement
 operates under the repository index lock and target CAS lock, proves that the
 swap matches `expected` or `new` and that the target itself holds `expected` or
 `new` (refusing when the target holds unrelated bytes), and deletes only proven
@@ -917,7 +926,9 @@ never asset paths or contents) only when one or more exchange files were
 actually deleted. When every pending exchange file is delete-only settleable,
 governance routes to ordinary `aoci_maintain`; when any pending exchange file
 is not delete-only settleable, governance stays `blocked` and Guide
-distinguishes per-file Maintain-settleable, oversize, and unprovable
+distinguishes per-file Maintain-settleable, oversize (marking only the
+artifact(s) that exceeded their size bound, never a normal-sized companion), and
+unprovable
 manual-removal instructions.
 
 Code source_sha256 binds the current source file. The compatible C3 Database
