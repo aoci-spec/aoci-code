@@ -110,6 +110,9 @@ type removePlan struct {
 	baselinePostSHA256  string
 	baselinePostimage   string
 	ledgerTransactionID string
+	// resumingReceipt is true only when this plan is resuming an active
+	// remove-*.json receipt that already existed on disk and names this target.
+	resumingReceipt bool
 }
 
 var writeRemoveIndex = fs.AtomicWriteCAS

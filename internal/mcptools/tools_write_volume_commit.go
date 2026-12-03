@@ -1419,6 +1419,7 @@ func commitCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan
 		}
 	}
 
+	resumingReceipt := volumePlan.recovery != nil
 	if volumePlan.recovery == nil && len(volumePlan.targets) > 0 {
 		baselineStateName, baselineSHA, baselineErr := volumeRecoveryBaselinePreimage(root)
 		if baselineErr != nil {
@@ -1467,8 +1468,21 @@ func commitCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan
 		volumePlan.recovery = &recovery
 	}
 	for _, target := range volumePlan.targets {
-		_ = afs.SettlePendingAtomicWriteCAS(filepath.Join(root, filepath.FromSlash(target.Path)))
-		current, err := baseline.HashFile(filepath.Join(root, filepath.FromSlash(target.Path)))
+		targetAbs := filepath.Join(root, filepath.FromSlash(target.Path))
+		if resumingReceipt {
+			if settleErr := afs.SettlePendingAtomicWriteCAS(targetAbs); settleErr != nil {
+				return writeMessage("entry.volume.recovery_required"), false, nil
+			}
+		} else {
+			if _, settleErr := afs.SettlePendingAtomicWriteCASDeleteOnly(targetAbs); settleErr != nil {
+				if !volumePlan.formalWritesStarted {
+					_ = cleanupAtomicBatchRecovery(root, plan.batchKey)
+					return "", false, &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: " + target.Path, Hint: writeMessage("entry.batch.hint.refresh_binding")}
+				}
+				return writeMessage("entry.volume.recovery_required"), false, nil
+			}
+		}
+		current, err := baseline.HashFile(targetAbs)
 		if err == nil && current.SHA256 == target.PostSHA {
 			if volumePlan.recovery != nil {
 				volumePlan.formalWritesStarted = true
@@ -1593,13 +1607,26 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 		}
 	}
 	for _, target := range volumePlan.targets {
-		if settleErr := afs.SettlePendingAtomicWriteCAS(filepath.Join(root, filepath.FromSlash(target.Path))); settleErr != nil {
-			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.prewrite_source_conflict", target.Path), Hint: writeMessage("entry.batch.hint.refresh_binding"), ConflictKind: writeConflictPlanStale}
+		targetAbs := filepath.Join(root, filepath.FromSlash(target.Path))
+		if volumePlan.recovery != nil {
+			if settleErr := afs.SettlePendingAtomicWriteCAS(targetAbs); settleErr != nil {
+				return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.prewrite_source_conflict", target.Path), Hint: writeMessage("entry.batch.hint.refresh_binding"), ConflictKind: writeConflictPlanStale}
+			}
+		} else {
+			if _, settleErr := afs.SettlePendingAtomicWriteCASDeleteOnly(targetAbs); settleErr != nil {
+				return &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: " + target.Path, Hint: writeMessage("entry.batch.hint.refresh_binding")}
+			}
 		}
-		current, err := baseline.HashFile(filepath.Join(root, filepath.FromSlash(target.Path)))
+		current, err := baseline.HashFile(targetAbs)
 		allowProvenPostimage := volumePlan.recovery != nil && current.SHA256 == target.PostSHA
 		if err != nil || (current.SHA256 != target.PreSHA && !allowProvenPostimage) {
 			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.volume.target_conflict", target.VolumeID), Hint: writeMessage("entry.batch.hint.replan")}
+		}
+	}
+	if volumePlan.recovery == nil {
+		baselineAbs := filepath.Join(root, ".aoci", "baseline.json")
+		if _, settleErr := afs.SettlePendingAtomicWriteCASDeleteOnly(baselineAbs); settleErr != nil {
+			return &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: .aoci/baseline.json", Hint: writeMessage("entry.batch.hint.refresh_binding")}
 		}
 	}
 	return nil

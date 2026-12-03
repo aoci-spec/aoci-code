@@ -82,6 +82,9 @@ func Apply(root string, preview *Preview) (*Result, error) {
 		if err != nil || !samePreview(replayed, preview) {
 			return nil, errors.New(errPreviewReplayMismatch)
 		}
+		if err := cognitiontxn.SettleTargetsDeleteOnly(absRoot, preview.DatabasePath, preview.RootPath, preview.BaselinePath); err != nil {
+			return nil, err
+		}
 		staging, err := cognitiontxn.Stage(absRoot, Operation, transactionID, []cognitiontxn.Postimage{
 			{Path: preview.DatabasePath, SHA: preview.DatabasePostimageSHA256, Data: []byte(preview.DatabasePostimage)},
 			{Path: preview.RootPath, SHA: preview.RootPostimageSHA256, Data: []byte(preview.RootPostimage)},
@@ -102,12 +105,13 @@ func Apply(root string, preview *Preview) (*Result, error) {
 		if err := transactionFault("after_recovery_intent"); err != nil {
 			return nil, err
 		}
+		return advance(absRoot, intent, false)
 	} else if loadErr != nil {
 		return nil, loadErr
 	} else if !samePreview(&intent.Preview, preview) {
 		return nil, fmt.Errorf("database_bootstrap_pending_binding_conflict")
 	}
-	return advance(absRoot, intent)
+	return advance(absRoot, intent, true)
 }
 
 func Resume(root, transactionID string) (*Result, error) {
@@ -148,16 +152,22 @@ func Resume(root, transactionID string) (*Result, error) {
 	if err := cognitiontxn.RejectOtherPending(absRoot, filepath.Base(intentPath(absRoot, transactionID))); err != nil {
 		return nil, err
 	}
-	return advance(absRoot, intent)
+	return advance(absRoot, intent, true)
 }
 
-func advance(root string, intent *RecoveryIntent) (*Result, error) {
+func advance(root string, intent *RecoveryIntent, resuming bool) (*Result, error) {
 	preview := &intent.Preview
 	if err := validateGuards(root, preview); err != nil {
 		return nil, err
 	}
-	if err := cognitiontxn.SettleTargets(root, preview.DatabasePath, preview.RootPath, preview.BaselinePath); err != nil {
-		return nil, err
+	if resuming {
+		if err := cognitiontxn.SettleTargets(root, preview.DatabasePath, preview.RootPath, preview.BaselinePath); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := cognitiontxn.SettleTargetsDeleteOnly(root, preview.DatabasePath, preview.RootPath, preview.BaselinePath); err != nil {
+			return nil, err
+		}
 	}
 	databaseState, _, err := cognitiontxn.Classify(filepath.Join(root, preview.DatabasePath), "", preview.DatabasePostimageSHA256, true)
 	if err != nil || (databaseState != cognitiontxn.StatePreimage && databaseState != cognitiontxn.StatePostimage) {

@@ -345,8 +345,9 @@ func Classify(path, preimageSHA, postimageSHA string, absentPreimage bool) (stri
 }
 
 // SettleTargets settles every cut CAS exchange beside the given formal paths.
-// Resume, rollback, and apply call it before they classify, so a target read
-// as done never keeps the intent and swap that block Overview (audit G1-02).
+// Resume and rollback call it only when an active transaction receipt already
+// names those targets, so a target read as done never keeps the intent and swap
+// that block Overview (audit G1-02).
 func SettleTargets(root string, relativePaths ...string) error {
 	for _, rel := range relativePaths {
 		if rel == "" {
@@ -354,6 +355,22 @@ func SettleTargets(root string, relativePaths ...string) error {
 		}
 		if err := afs.SettlePendingAtomicWriteCAS(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
 			return fmt.Errorf("cognition_exchange_unsettled: %s: %w", rel, err)
+		}
+	}
+	return nil
+}
+
+// SettleTargetsDeleteOnly clears only delete-only provable exchange leftovers
+// beside the given formal paths before a fresh transaction writes its receipt.
+// Any rollback-shaped, non-regular, oversize, or unprovable leftover fails
+// closed with recovery_pending/pending_atomic_write and zero writes.
+func SettleTargetsDeleteOnly(root string, relativePaths ...string) error {
+	for _, rel := range relativePaths {
+		if rel == "" {
+			continue
+		}
+		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			return fmt.Errorf("recovery_pending: pending_atomic_write: %s: %w", rel, err)
 		}
 	}
 	return nil

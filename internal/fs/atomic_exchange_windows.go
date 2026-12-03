@@ -52,6 +52,11 @@ func exchangeAtomicPaths(first, second string) error {
 }
 
 func normalizeAtomicExchangeArtifacts(swapPath string) error {
+	if _, err := os.Lstat(swapPath + ".capture"); err == nil {
+		return fmt.Errorf("%w: unexpected exchange capture %s", ErrAtomicCASRecovery, swapPath+".capture")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	backup := swapPath + ".exchange-backup"
 	backupInfo, err := os.Lstat(backup)
 	if os.IsNotExist(err) {
@@ -91,6 +96,11 @@ func volumeFileSystemName(path string) string {
 // effectiveAtomicExchangeSwap names, without renaming anything, the file
 // normalizeAtomicExchangeArtifacts would leave as the swap.
 func effectiveAtomicExchangeSwap(swapPath string) (string, error) {
+	if _, err := os.Lstat(swapPath + ".capture"); err == nil {
+		return "", fmt.Errorf("%w: unexpected exchange capture %s", ErrAtomicCASRecovery, swapPath+".capture")
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
 	backup := swapPath + ".exchange-backup"
 	backupInfo, err := os.Lstat(backup)
 	if os.IsNotExist(err) {

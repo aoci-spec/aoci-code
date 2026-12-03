@@ -155,6 +155,8 @@ func volumeGovernanceNextStep(facts *volumegovernance.Facts) string {
 		return cliMessage("governance.next.baseline_missing")
 	case facts.HasOnlySettleableReceiptlessAtomicWritePending():
 		return cliMessage("governance.next.pending_atomic_write")
+	case facts.HasOversizeReceiptlessAtomicWritePending():
+		return cliMessage("governance.next.pending_atomic_write_oversize")
 	case facts.HasOnlyReceiptlessAtomicWritePending():
 		return cliMessage("governance.next.pending_atomic_write_manual")
 	case volumeHasFinding(facts, "recovery_pending"):

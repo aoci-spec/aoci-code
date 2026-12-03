@@ -62,6 +62,7 @@ func planVolumeRemoveEntry(root, objectRef string, _ bool) (*removePlan, *Fail) 
 		switch current {
 		case recovery.PreIndexSHA256, recovery.PostIndexSHA256:
 			plan := volumeRemovePlanFromRecovery(root, loaded, asset, recovery)
+			plan.resumingReceipt = true
 			if guardFail := validateVolumeRemoveGuards(root, plan, true); guardFail != nil {
 				return nil, guardFail
 			}
@@ -481,15 +482,27 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 		PreservedOwner:      plan.out.PreservedOwner,
 		LedgerTransactionID: transactionID,
 	}
+	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
+	if !plan.resumingReceipt {
+		// Fresh removal with no existing receipt naming these targets: only
+		// delete-only settlement is permitted, BEFORE saving any new receipt.
+		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(plan.rc.paths.IndexPath); err != nil {
+			return &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: " + plan.rc.cfg.IndexPath}
+		}
+		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(baselinePath); err != nil {
+			return &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: .aoci/baseline.json"}
+		}
+	}
 	if err := saveRemoveRecovery(root, recovery); err != nil {
 		return &Fail{Code: errInternal, Msg: writeMessage("remove.recovery_save_failed", localeSafeWriteDetail(err.Error()))}
 	}
-	if err := afs.SettlePendingAtomicWriteCAS(plan.rc.paths.IndexPath); err != nil {
-		return &Fail{Code: errWriteConflict, Msg: "remove_volume_exchange_unsettled"}
-	}
-	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
-	if err := afs.SettlePendingAtomicWriteCAS(baselinePath); err != nil {
-		return &Fail{Code: errWriteConflict, Msg: "remove_baseline_exchange_unsettled"}
+	if plan.resumingReceipt {
+		if err := afs.SettlePendingAtomicWriteCAS(plan.rc.paths.IndexPath); err != nil {
+			return &Fail{Code: errWriteConflict, Msg: "remove_volume_exchange_unsettled"}
+		}
+		if err := afs.SettlePendingAtomicWriteCAS(baselinePath); err != nil {
+			return &Fail{Code: errWriteConflict, Msg: "remove_baseline_exchange_unsettled"}
+		}
 	}
 	volumeRaw, readErr := os.ReadFile(plan.rc.paths.IndexPath)
 	if readErr != nil {

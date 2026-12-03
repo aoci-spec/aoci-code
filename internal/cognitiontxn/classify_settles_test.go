@@ -67,3 +67,32 @@ func TestClassifyReadsACutExchangeAndSettleTargetsSettlesIt(t *testing.T) {
 		t.Fatalf("third-party bytes were not restored: %q", data)
 	}
 }
+
+func TestSettleTargetsDeleteOnlyClearsProvableAndRefusesRollback(t *testing.T) {
+	pre, post, third := []byte("pre\n"), []byte("post\n"), []byte("third party\n")
+
+	dir := t.TempDir()
+	completed := filepath.Join(dir, "aoci.code.txt")
+	writeCutExchange(t, completed, post, pre, pre, post)
+	if err := SettleTargetsDeleteOnly(dir, "  ", "aoci.code.txt"); err != nil {
+		t.Fatalf("delete-only settle on provable post-exchange failed: %v", err)
+	}
+	for _, suffix := range []string{".aoci-cas.swap", ".aoci-cas.intent"} {
+		if _, err := os.Lstat(completed + suffix); !os.IsNotExist(err) {
+			t.Fatalf("%s left beside settled target: %v", suffix, err)
+		}
+	}
+	if data, _ := os.ReadFile(completed); string(data) != string(post) {
+		t.Fatalf("delete-only settle altered target: %q", data)
+	}
+
+	dir = t.TempDir()
+	conflicted := filepath.Join(dir, "aoci.code.txt")
+	writeCutExchange(t, conflicted, post, third, pre, post)
+	if err := SettleTargetsDeleteOnly(dir, "aoci.code.txt"); err == nil {
+		t.Fatalf("delete-only settle must refuse rollback-shaped exchange")
+	}
+	if data, _ := os.ReadFile(conflicted); string(data) != string(post) {
+		t.Fatalf("delete-only refusal altered target: %q", data)
+	}
+}

@@ -208,7 +208,7 @@ func applyIndexRelocate(repositoryRoot string, cfg *config.Config, dryRun bool) 
 		if err := cognitiontxn.RejectOtherPending(root, filepath.Base(indexRelocateIntentPath(root, intent.TransactionID))); err != nil {
 			return nil, err
 		}
-		if err := advanceIndexRelocate(root, cfg, intent); err != nil {
+		if err := advanceIndexRelocate(root, cfg, intent, true); err != nil {
 			return nil, err
 		}
 		return indexRelocateOutcome(intent), nil
@@ -336,13 +336,20 @@ func applyIndexRelocate(repositoryRoot string, cfg *config.Config, dryRun bool) 
 	if err != nil {
 		return nil, err
 	}
+	relPaths := make([]string, 0, len(images))
+	for _, image := range images {
+		relPaths = append(relPaths, image.Path)
+	}
+	if err := cognitiontxn.SettleTargetsDeleteOnly(root, relPaths...); err != nil {
+		return nil, err
+	}
 	if err := cognitiontxn.SaveImmutable(indexRelocateIntentPath(root, transactionID), intentBytes); err != nil {
 		return nil, fmt.Errorf("index_relocate_intent_failed: %w", err)
 	}
 	if err := indexRelocateFault("after_intent"); err != nil {
 		return nil, err
 	}
-	if err := advanceIndexRelocate(root, cfg, intent); err != nil {
+	if err := advanceIndexRelocate(root, cfg, intent, false); err != nil {
 		return nil, err
 	}
 	return indexRelocateOutcome(intent), nil
@@ -362,7 +369,7 @@ func indexRelocateOutcome(intent *indexRelocateIntent) *indexRelocateResult {
 // advanceIndexRelocate publishes every participant still at its preimage, in
 // Intent order, then proves the postimage, writes the Ledger event, and
 // archives the receipt; see advanceLocaleSwitch.
-func advanceIndexRelocate(root string, cfg *config.Config, intent *indexRelocateIntent) error {
+func advanceIndexRelocate(root string, cfg *config.Config, intent *indexRelocateIntent, resuming bool) error {
 	if err := validateIndexRelocateIntent(intent); err != nil {
 		return err
 	}
@@ -375,7 +382,7 @@ func advanceIndexRelocate(root string, cfg *config.Config, intent *indexRelocate
 	}
 	seenPreimage := false
 	for _, image := range intent.Images {
-		state, err := indexRelocateImageState(root, image)
+		state, err := indexRelocateImageState(root, image, resuming)
 		if err != nil {
 			return err
 		}
@@ -391,7 +398,7 @@ func advanceIndexRelocate(root string, cfg *config.Config, intent *indexRelocate
 		}
 	}
 	for _, image := range intent.Images {
-		state, err := indexRelocateImageState(root, image)
+		state, err := indexRelocateImageState(root, image, resuming)
 		if err != nil {
 			return err
 		}
@@ -451,11 +458,15 @@ func advanceIndexRelocate(root string, cfg *config.Config, intent *indexRelocate
 	return nil
 }
 
-func indexRelocateImageState(root string, image indexRelocateImage) (string, error) {
-	// Only the transaction itself reads its images, so it settles a cut
-	// exchange first (rerunning the command is its resume).
-	if err := cognitiontxn.SettleTargets(root, image.Path); err != nil {
-		return "", err
+func indexRelocateImageState(root string, image indexRelocateImage, resuming bool) (string, error) {
+	if resuming {
+		if err := cognitiontxn.SettleTargets(root, image.Path); err != nil {
+			return "", err
+		}
+	} else {
+		if err := cognitiontxn.SettleTargetsDeleteOnly(root, image.Path); err != nil {
+			return "", err
+		}
 	}
 	state, _, err := cognitiontxn.Classify(filepath.Join(root, filepath.FromSlash(image.Path)),
 		image.PreimageSHA256, image.PostimageSHA256, false)
@@ -471,7 +482,7 @@ func indexRelocateImageState(root string, image indexRelocateImage) (string, err
 // Meta names the root, and the Baseline recording the rewritten bytes.
 func verifyIndexRelocatePostimage(root string, cfg *config.Config, intent *indexRelocateIntent) error {
 	for _, image := range intent.Images {
-		state, err := indexRelocateImageState(root, image)
+		state, err := indexRelocateImageState(root, image, true)
 		if err != nil || state != cognitiontxn.StatePostimage {
 			return fmt.Errorf("index_relocate_postimage_incomplete: %s", image.Path)
 		}

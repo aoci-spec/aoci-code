@@ -7,26 +7,10 @@ import (
 	"os"
 )
 
+// openRegularFileNoFollow fails closed on platforms that lack a non-blocking,
+// no-follow open primitive (unlike Unix O_NOFOLLOW|O_NONBLOCK and Windows
+// FILE_FLAG_OPEN_REPARSE_POINT), so a path replaced by a symlink or FIFO after
+// Lstat can never be followed or block the caller.
 func openRegularFileNoFollow(path string) (*os.File, os.FileInfo, error) {
-	linfo, err := os.Lstat(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !linfo.Mode().IsRegular() {
-		return nil, linfo, fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, path)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	finfo, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, nil, err
-	}
-	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
-		_ = f.Close()
-		return nil, finfo, fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, path)
-	}
-	return f, finfo, nil
+	return nil, nil, fmt.Errorf("%w: non-blocking no-follow open unavailable on this platform: %s", ErrAtomicCASUnavailable, path)
 }

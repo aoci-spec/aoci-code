@@ -876,32 +876,49 @@ third-party bytes hard-block; rollback never guesses. Receipt or Ledger failure
 after Baseline advancement resumes the same transaction instead of rolling
 back an unproven Baseline.
 
-Unsettled AtomicWriteCAS exchange files (`.aoci-cas.intent` or
-`.aoci-cas.swap`) beside a guarded formal asset (`Root`, `Meta`, declared
-Volumes, or `.aoci/baseline.json`) block Overview delivery and surface on
-shared governance surfaces (`verify`, `check`, `status`, Guide, Maintain) as a
-`recovery_pending` finding with `cause=pending_atomic_write` even when no
-transaction receipt remains under `.aoci/transactions`. Both read-only
-inspection and write-path CAS recovery Lstat exchange artifacts first, refuse
-non-regular files (symlinks, FIFOs, directories, devices) without opening or
-following them, bound intent reads to 4 KiB, and hash regular swap/target files
-with streaming SHA-256 (capped at 16 MiB on read-only and delete-only paths) so
-hostile or oversize exchange artifacts fail closed as `blocked` within bounded
-time and memory. When no receipt is pending under `.aoci/transactions`,
-ordinary Volumes `aoci_maintain` (no arguments, `scope=code`, or `scope=all`;
-never `scope=database`, `intent=cognition_optimization`, `batch_id`, invalid
-arguments, or Legacy layouts) settles provable exchange leftovers under the
-repository index lock using a delete-only CAS primitive: inside each target's
-CAS lock, a single read decides and acts, deleting only proven exchange files
-whose settlement leaves the guarded asset's bytes untouched and refusing any
-branch that would exchange or modify the target. Only when one or more exchange
-files were actually deleted without modifying any guarded asset does Maintain
-record a `maintain_settle_atomic_exchange` Ledger event (recording only
-`paths_count`, never asset paths or contents). When every pending exchange file
-is delete-only settleable, governance routes to ordinary `aoci_maintain`; when
-any pending exchange file is not delete-only settleable, governance stays
-`blocked` and Guide distinguishes per-file Maintain-settleable instructions
-from manual-removal instructions.
+Unsettled AtomicWriteCAS exchange files (`.aoci-cas.intent`, `.aoci-cas.swap`,
+`.aoci-cas.swap.capture`, or `.aoci-cas.swap.exchange-backup`) beside a guarded
+formal asset (`Root`, `Meta`, declared Volumes, or `.aoci/baseline.json`) block
+Overview delivery and surface on shared governance surfaces (`verify`, `check`,
+`status`, Guide, Maintain) as a `recovery_pending` finding with
+`cause=pending_atomic_write` even when no transaction receipt remains under
+`.aoci/transactions`. Both read-only inspection and write-path CAS recovery
+Lstat exchange artifacts first, refuse non-regular files (symlinks, FIFOs,
+directories, devices) without opening or following them (and platforms lacking
+a non-blocking, no-follow open primitive fail closed rather than falling back
+to plain `os.Open`), bound intent reads to 4 KiB, and hash regular files with
+fixed-buffer streaming SHA-256. Status views that classify an active receipted
+transaction (`SettledAtomicWriteCASSHA256`) impose no file-size cap on regular
+target or swap files, so legitimate large assets (such as a >16 MiB Baseline or
+Volume) classify normally. Read-only settlement checks and delete-only
+settlement bound swap reads relative to the guarded asset's size
+(`max(16 MiB, 4 * target_size + 1 MiB)`), so legitimate large-asset swaps
+remain settleable while hostile or disproportionately oversized exchange
+artifacts fail closed as `blocked` within bounded time and memory across both
+read-only and non-receipted write paths. Full CAS recovery (including rollback
+exchange) runs only when resuming or rolling back an active transaction receipt
+that explicitly names the target (or handling an in-flight exchange error
+within the same `AtomicWriteCAS` call); every other call site — including
+`AtomicWriteCAS` pre-write checks, fresh `aoci_remove_entry`, CLI
+`remove-entry`, fresh `aoci_update_entry`, fresh transactional `Apply` paths,
+and ordinary `aoci_maintain` — uses delete-only settlement and refuses with
+`recovery_pending`/`pending_atomic_write` and zero writes whenever delete-only
+settlement cannot prove the leftover safe to delete. Delete-only settlement
+operates under the repository index lock and target CAS lock, proves that the
+swap matches `expected` or `new` and that the target itself holds `expected` or
+`new` (refusing when the target holds unrelated bytes), and deletes only proven
+exchange files without modifying any guarded asset's bytes. When no receipt is
+pending under `.aoci/transactions`, ordinary Volumes `aoci_maintain` (no
+arguments, `scope=code`, or `scope=all`; never `scope=database`,
+`intent=cognition_optimization`, `batch_id`, invalid arguments, or Legacy
+layouts) invokes this delete-only settlement and records a
+`maintain_settle_atomic_exchange` Ledger event (recording only `paths_count`,
+never asset paths or contents) only when one or more exchange files were
+actually deleted. When every pending exchange file is delete-only settleable,
+governance routes to ordinary `aoci_maintain`; when any pending exchange file
+is not delete-only settleable, governance stays `blocked` and Guide
+distinguishes per-file Maintain-settleable, oversize, and unprovable
+manual-removal instructions.
 
 Code source_sha256 binds the current source file. The compatible C3 Database
 path uses source_sha256 for the raw Database Volume preimage only. D1 instead

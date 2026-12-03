@@ -188,19 +188,42 @@ func TestAtomicWriteCASEmulationQuarantinesTheCapturedVersionWhenRollbackRaces(t
 }
 
 // Locks: when the flag is refused and the link step of the emulation is
-// refused too, the error names both failures and the target is untouched. The
-// capture name is aoci's own staging name, so a stray file there is what a
-// crashed emulation leaves, and recovery converges it (state (a): the swap
-// still exists, so the capture is redundant) before the next call, which then
-// succeeds.
+// refused too, the error names both failures and the target is untouched.
+// Planting the colliding capture right before the exchange simulates the link
+// step colliding in-flight; in-flight recovery converges it (state (a): the
+// swap still exists, so the capture is redundant) before the next call, which
+// then succeeds. An already-present orphan capture without an intent fails
+// closed before the exchange starts.
 func TestAtomicWriteCASNamesBothFailuresWhenTheLinkFallbackIsRefused(t *testing.T) {
 	withRenameat2ExchangeAnswer(t, unix.EINVAL)
 	original := []byte("original\n")
 	path := casTestWriteTarget(t, original, 0o644)
 	capture := atomicExchangeCapturePath(path + ".aoci-cas.swap")
+
+	// First verify an existing orphan capture without an intent fails closed.
 	if err := os.WriteFile(capture, []byte("stray\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := AtomicWriteCAS(path, []byte("ours\n"), casTestDigest(original)); !errors.Is(err, ErrAtomicCASRecovery) {
+		t.Fatalf("existing orphan capture without intent must fail closed: %v", err)
+	}
+	if err := os.Remove(capture); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now inject the colliding capture right at the exchange boundary so the
+	// link fallback fails with EEXIST and in-flight recovery cleans up state (a).
+	previousBoundary := beforeAtomicCASExchange
+	injected := false
+	beforeAtomicCASExchange = func(_ string) {
+		if !injected {
+			injected = true
+			if err := os.WriteFile(capture, []byte("stray\n"), 0o644); err != nil {
+				t.Fatalf("inject capture collision: %v", err)
+			}
+		}
+	}
+	t.Cleanup(func() { beforeAtomicCASExchange = previousBoundary })
 
 	err := AtomicWriteCAS(path, []byte("ours\n"), casTestDigest(original))
 	if !errors.Is(err, ErrAtomicCASUnavailable) {
@@ -239,18 +262,19 @@ func TestAtomicWriteCASConvergesEachEmulationCrashState(t *testing.T) {
 	foreign := []byte("foreign\n")
 	later := []byte("later\n")
 	cases := []struct {
-		name          string
-		target        []byte
-		swap          []byte // nil means absent
-		captureLink   bool   // capture is a hard link to the target, as the emulation makes it
-		captureBytes  []byte // capture is its own inode holding these bytes
-		expected      []byte // digest the next writer presents
-		wantErr       error  // nil means the write succeeds
-		wantNotErr    error
-		wantMessage   string
-		wantCanonical []byte
-		wantSwap      []byte // bytes retained in the swap, when the state is kept for a human
-		wantResidue   int
+		name               string
+		target             []byte
+		swap               []byte // nil means absent
+		captureLink        bool   // capture is a hard link to the target, as the emulation makes it
+		captureBytes       []byte // capture is its own inode holding these bytes
+		expected           []byte // digest the next writer presents
+		needsReceiptedRecv bool   // true when convergence requires rollback/normalize (receipted RecoverAtomicWriteCAS)
+		wantErr            error  // nil means the write succeeds
+		wantNotErr         error
+		wantMessage        string
+		wantCanonical      []byte
+		wantSwap           []byte // bytes retained in the swap, when the state is kept for a human
+		wantResidue        int
 	}{
 		{
 			name: "write: crash between the link and the first rename", target: original, swap: ours,
@@ -267,29 +291,29 @@ func TestAtomicWriteCASConvergesEachEmulationCrashState(t *testing.T) {
 		},
 		{
 			name: "write: crash between the two renames with a boundary preimage is rolled back", target: ours,
-			captureBytes: foreign, expected: foreign, wantCanonical: next,
+			captureBytes: foreign, expected: foreign, needsReceiptedRecv: true, wantCanonical: next,
 		},
 		{
 			name: "rollback: crash between the link and the first rename", target: ours, swap: foreign,
-			captureLink: true, expected: original,
+			captureLink: true, expected: original, needsReceiptedRecv: true,
 			wantErr: ErrAtomicCASConflict, wantNotErr: ErrAtomicCASRecovery, wantCanonical: foreign,
 		},
 		{
 			name: "rollback: crash between the link and the first rename, then the current expectation", target: ours,
-			swap: foreign, captureLink: true, expected: foreign, wantCanonical: next,
+			swap: foreign, captureLink: true, expected: foreign, needsReceiptedRecv: true, wantCanonical: next,
 		},
 		{
 			name: "rollback: crash between the two renames", target: foreign, captureBytes: ours,
-			expected: foreign, wantCanonical: next,
+			expected: foreign, needsReceiptedRecv: true, wantCanonical: next,
 		},
 		{
 			name: "re-exchange: crash between the link and the first rename retains both versions", target: foreign,
-			swap: later, captureLink: true, expected: original,
+			swap: later, captureLink: true, expected: original, needsReceiptedRecv: true,
 			wantErr: ErrAtomicCASRecovery, wantMessage: "计划外版本", wantCanonical: foreign, wantSwap: later, wantResidue: 2,
 		},
 		{
 			name: "re-exchange: crash between the two renames retains both versions", target: later,
-			captureBytes: foreign, expected: original,
+			captureBytes: foreign, expected: original, needsReceiptedRecv: true,
 			wantErr: ErrAtomicCASRecovery, wantMessage: "计划外版本", wantCanonical: later, wantSwap: foreign, wantResidue: 2,
 		},
 	}
@@ -326,7 +350,21 @@ func TestAtomicWriteCASConvergesEachEmulationCrashState(t *testing.T) {
 						t.Fatal(err)
 					}
 
-					err := AtomicWriteCAS(path, next, casTestDigest(tc.expected))
+					var err error
+					if tc.needsReceiptedRecv {
+						if bareErr := AtomicWriteCAS(path, next, casTestDigest(tc.expected)); !errors.Is(bareErr, ErrAtomicCASRecovery) {
+							t.Fatalf("bare AtomicWriteCAS must refuse %s without mutating target: %v", tc.name, bareErr)
+						}
+						if got := casTestRead(t, path); got != string(tc.target) {
+							t.Fatalf("bare AtomicWriteCAS modified target on refusal: got=%q want=%q", got, tc.target)
+						}
+						err = RecoverAtomicWriteCAS(path)
+						if err == nil {
+							err = AtomicWriteCAS(path, next, casTestDigest(tc.expected))
+						}
+					} else {
+						err = AtomicWriteCAS(path, next, casTestDigest(tc.expected))
+					}
 					if tc.wantErr == nil {
 						if err != nil {
 							t.Fatalf("write must proceed after convergence: %v", err)
@@ -361,16 +399,20 @@ func TestAtomicWriteCASConvergesEachEmulationCrashState(t *testing.T) {
 }
 
 // Locks: where the flag is honoured the primitive is taken and the capture
-// name is never consulted. A sentinel planted at that name survives the write
-// untouched; had the fallback run, its link step would have been refused and
-// recovery would have removed the sentinel as a stray capture.
+// name is never consulted. A sentinel planted at that name at the exchange
+// boundary survives the write untouched; had the fallback run, its link step
+// would have been refused and recovery would have removed the sentinel as a
+// stray capture.
 func TestAtomicWriteCASUsesThePrimitiveWhereTheFlagIsHonoured(t *testing.T) {
 	skipUnlessTheExchangeFlagIsHonoured(t)
 	original := []byte("original\n")
 	path := casTestWriteTarget(t, original, 0o644)
 	capture := atomicExchangeCapturePath(path + ".aoci-cas.swap")
-	if err := os.WriteFile(capture, []byte("sentinel\n"), 0o644); err != nil {
-		t.Fatal(err)
+	previousBoundary := beforeAtomicCASExchange
+	beforeAtomicCASExchange = func(_ string) {
+		if err := os.WriteFile(capture, []byte("sentinel\n"), 0o644); err != nil {
+			t.Fatalf("plant sentinel capture: %v", err)
+		}
 	}
 	previous := renameat2Exchange
 	var answers []error
@@ -379,7 +421,10 @@ func TestAtomicWriteCASUsesThePrimitiveWhereTheFlagIsHonoured(t *testing.T) {
 		answers = append(answers, err)
 		return err
 	}
-	t.Cleanup(func() { renameat2Exchange = previous })
+	t.Cleanup(func() {
+		beforeAtomicCASExchange = previousBoundary
+		renameat2Exchange = previous
+	})
 
 	if err := AtomicWriteCAS(path, []byte("ours\n"), casTestDigest(original)); err != nil {
 		t.Fatalf("the primitive must complete the write: %v", err)
@@ -526,6 +571,88 @@ func TestNormalizeAtomicExchangeArtifactsConvergesBothCaptureStates(t *testing.T
 	if got := casTestRead(t, swap); got != "capture\n" {
 		t.Fatalf("state (b) must promote the capture into the swap: %q", got)
 	}
+
+	// Non-regular capture (symlink or directory) must be refused without renaming or deleting it (kills U15).
+	t.Run("non_regular_capture_refused", func(t *testing.T) {
+		d := t.TempDir()
+		sw := filepath.Join(d, "asset.txt.aoci-cas.swap")
+		capPath := atomicExchangeCapturePath(sw)
+		realFile := filepath.Join(d, "real.txt")
+		if err := os.WriteFile(realFile, []byte("secret\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realFile, capPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := normalizeAtomicExchangeArtifacts(sw); !errors.Is(err, errAtomicCASNonRegularFile) {
+			t.Fatalf("symlink capture must fail with errAtomicCASNonRegularFile, got: %v", err)
+		}
+		if _, err := os.Lstat(capPath); err != nil {
+			t.Fatalf("symlink capture must remain untouched: %v", err)
+		}
+		if _, err := os.Lstat(sw); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("symlink capture must not be renamed into swap: %v", err)
+		}
+	})
+
+	// Foreign-platform .exchange-backup must be refused and never orphaned by deleting intent.
+	t.Run("foreign_exchange_backup_refused_and_never_orphaned", func(t *testing.T) {
+		d := t.TempDir()
+		target := filepath.Join(d, "aoci.code.txt")
+		cur := []byte("#AOCI-CODE-VOLUME: 1\ncurrent\n")
+		old := []byte("#AOCI-CODE-VOLUME: 1\nold\n")
+		if err := os.WriteFile(target, cur, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target+".aoci-cas.intent", casTestIntent(t, old, cur), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		backup := target + ".aoci-cas.swap.exchange-backup"
+		if err := os.WriteFile(backup, old, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if settleable, pending := CanSettleAtomicWriteCASWithoutContentChange(target); settleable || !pending {
+			t.Fatalf("foreign .exchange-backup must be pending=true settleable=false, got %v %v", settleable, pending)
+		}
+		if removed, err := SettlePendingAtomicWriteCASDeleteOnly(target); removed != 0 || !errors.Is(err, ErrAtomicCASRecovery) {
+			t.Fatalf("delete-only must refuse foreign .exchange-backup, got removed=%d err=%v", removed, err)
+		}
+		if _, err := os.Lstat(target + ".aoci-cas.intent"); err != nil {
+			t.Fatalf("intent must not be deleted while .exchange-backup stays behind: %v", err)
+		}
+		if _, pending, err := SettledAtomicWriteCASSHA256(target); !pending || !errors.Is(err, ErrAtomicCASRecovery) {
+			t.Fatalf("SettledAtomicWriteCASSHA256 must refuse foreign .exchange-backup, got pending=%v err=%v", pending, err)
+		}
+	})
+
+	// Linux state (a) under delete-only must remove swap, .capture, AND intent (kills U17).
+	t.Run("delete_only_removes_redundant_capture_in_state_a", func(t *testing.T) {
+		d := t.TempDir()
+		target := filepath.Join(d, "aoci.code.txt")
+		cur := []byte("#AOCI-CODE-VOLUME: 1\ncurrent\n")
+		next := []byte("#AOCI-CODE-VOLUME: 1\nnext\n")
+		third := []byte("#AOCI-CODE-VOLUME: 1\nredundant-capture\n")
+		if err := os.WriteFile(target, cur, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target+".aoci-cas.intent", casTestIntent(t, cur, next), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target+".aoci-cas.swap", next, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		capture := atomicExchangeCapturePath(target + ".aoci-cas.swap")
+		if err := os.WriteFile(capture, third, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		removed, err := SettlePendingAtomicWriteCASDeleteOnly(target)
+		if err != nil || removed != 3 {
+			t.Fatalf("state (a) delete-only must remove swap+capture+intent (3 files), got removed=%d err=%v", removed, err)
+		}
+		if _, err := os.Lstat(capture); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("redundant .capture must be deleted by delete-only settle: %v", err)
+		}
+	})
 }
 
 // skipUnlessTheExchangeFlagIsHonoured probes the temporary directory's

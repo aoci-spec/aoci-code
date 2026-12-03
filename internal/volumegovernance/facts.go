@@ -369,10 +369,11 @@ type Facts struct {
 	ObservedEvidence     []ObservedEvidence `json:"-"`
 	ObservedReviewDigest string             `json:"-"`
 	// receiptlessAtomicWriteAllSettleable is true when at least one guarded
-	// asset has pending .aoci-cas.{intent,swap} files and every such asset can
-	// be settled without changing its bytes.
+	// asset has pending exchange files and every such asset can be settled
+	// without changing its bytes.
 	receiptlessAtomicWriteAllSettleable     bool
 	receiptlessAtomicWriteSettleableTargets map[string]bool
+	receiptlessAtomicWriteOversizeTargets   map[string]bool
 }
 
 // CodeReadyForDatabaseBootstrap is shared by governance routing and the
@@ -821,19 +822,37 @@ func (facts *Facts) IsReceiptlessAtomicWriteTargetSettleable(target string) bool
 	return facts.receiptlessAtomicWriteSettleableTargets[target]
 }
 
+// IsReceiptlessAtomicWriteTargetOversize reports whether a specific
+// pending_atomic_write finding target was rejected because its exchange file
+// exceeded the automatic-settlement size limit (distinct from unprovable).
+func (facts *Facts) IsReceiptlessAtomicWriteTargetOversize(target string) bool {
+	if facts == nil || !facts.HasOnlyReceiptlessAtomicWritePending() {
+		return false
+	}
+	return facts.receiptlessAtomicWriteOversizeTargets[target]
+}
+
+// HasOversizeReceiptlessAtomicWritePending reports that at least one pending
+// receiptless exchange target exceeded the automatic-settlement size limit.
+func (facts *Facts) HasOversizeReceiptlessAtomicWritePending() bool {
+	return facts != nil && facts.HasOnlyReceiptlessAtomicWritePending() && len(facts.receiptlessAtomicWriteOversizeTargets) > 0
+}
+
 // assessPendingAtomicExchanges mirrors transaction_guard.go on the read-only
 // governance surfaces (verify, status, Maintain, Guide): a cut AtomicWriteCAS
-// exchange (.aoci-cas.intent or .aoci-cas.swap beside any formal asset or
-// .aoci/baseline.json) must surface as recovery_pending even when no receipt
-// remains under .aoci/transactions, without writing anything on read-only paths.
+// exchange (.aoci-cas.intent, .aoci-cas.swap, .aoci-cas.swap.capture, or
+// .aoci-cas.swap.exchange-backup beside any formal asset or .aoci/baseline.json)
+// must surface as recovery_pending even when no receipt remains under
+// .aoci/transactions, without writing anything on read-only paths.
 func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts) {
 	anyPending := false
 	allSettleable := true
 	settleableTargets := map[string]bool{}
+	oversizeTargets := map[string]bool{}
 	for _, rel := range GuardedAtomicWritePaths(set) {
 		full := filepath.Join(root, filepath.FromSlash(rel))
-		relTargets := make([]string, 0, 2)
-		for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
+		relTargets := make([]string, 0, 4)
+		for _, suffix := range afs.AtomicCASExchangeSuffixes() {
 			if _, statErr := os.Lstat(full + suffix); statErr == nil {
 				target := rel + suffix
 				relTargets = append(relTargets, target)
@@ -850,11 +869,18 @@ func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts)
 		}
 		if len(relTargets) > 0 {
 			anyPending = true
-			if settleable, _ := afs.CanSettleAtomicWriteCASWithoutContentChange(full); settleable {
+			reason, _ := afs.InspectAtomicWriteCASWithoutContentChange(full)
+			switch reason {
+			case afs.AtomicCASSettleOK:
 				for _, target := range relTargets {
 					settleableTargets[target] = true
 				}
-			} else {
+			case afs.AtomicCASSettleOversize:
+				allSettleable = false
+				for _, target := range relTargets {
+					oversizeTargets[target] = true
+				}
+			default:
 				allSettleable = false
 			}
 		}
@@ -862,6 +888,9 @@ func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts)
 	facts.receiptlessAtomicWriteAllSettleable = anyPending && allSettleable
 	if len(settleableTargets) > 0 {
 		facts.receiptlessAtomicWriteSettleableTargets = settleableTargets
+	}
+	if len(oversizeTargets) > 0 {
+		facts.receiptlessAtomicWriteOversizeTargets = oversizeTargets
 	}
 }
 

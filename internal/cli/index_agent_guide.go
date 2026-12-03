@@ -353,6 +353,8 @@ func applyVolumeBlockedRemediation(guide *volumeAgentGuide, facts *volumegoverna
 				files = append(files, finding.Target)
 				if facts.IsReceiptlessAtomicWriteTargetSettleable(finding.Target) {
 					actions = append(actions, cliMessage("guide.recovery_pending.atomic_write", finding.Target))
+				} else if facts.IsReceiptlessAtomicWriteTargetOversize(finding.Target) {
+					actions = append(actions, cliMessage("guide.recovery_pending.atomic_write_oversize", finding.Target))
 				} else {
 					actions = append(actions, cliMessage("guide.recovery_pending.atomic_write_manual", finding.Target))
 				}

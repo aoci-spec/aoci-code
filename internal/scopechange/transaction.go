@@ -275,7 +275,7 @@ func ApplyAuthorized(repositoryRoot string, preview *Preview, approval *Approval
 		if loadErr != nil {
 			return nil, fmt.Errorf("managed_scope_recovery_not_found")
 		}
-		return advance(root, active)
+		return advance(root, active, true)
 	}
 	cfg, err := config.LoadReadOnly(root)
 	if err != nil {
@@ -333,7 +333,7 @@ func ApplyAuthorized(repositoryRoot string, preview *Preview, approval *Approval
 		return nil, err
 	}
 	if active, loadErr := loadIntentAt(intentPath(root, transactionID), transactionID); loadErr == nil {
-		return advance(root, active)
+		return advance(root, active, true)
 	} else if !errors.Is(loadErr, os.ErrNotExist) {
 		return nil, loadErr
 	}
@@ -381,13 +381,16 @@ func ApplyAuthorized(repositoryRoot string, preview *Preview, approval *Approval
 	if err != nil {
 		return nil, err
 	}
+	if err := settlePreviewTargetsDeleteOnly(root, preview); err != nil {
+		return nil, err
+	}
 	if err := cognitiontxn.SaveImmutable(intentPath(root, transactionID), intentBytes); err != nil {
 		return nil, fmt.Errorf("managed_scope_recovery_intent_failed: %w", err)
 	}
 	if err := transactionFault("after_intent"); err != nil {
 		return nil, err
 	}
-	return advance(root, intent)
+	return advance(root, intent, false)
 }
 
 func Resume(repositoryRoot, transactionID string) (*Result, error) {
@@ -407,7 +410,7 @@ func Resume(repositoryRoot, transactionID string) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("managed_scope_recovery_not_found")
 	}
-	return advance(root, intent)
+	return advance(root, intent, true)
 }
 
 // PublishedError is an Apply or Resume failure that followed at least one
@@ -422,15 +425,21 @@ type PublishedError struct {
 func (err *PublishedError) Error() string { return err.cause.Error() }
 func (err *PublishedError) Unwrap() error { return err.cause }
 
-func advance(root string, intent *RecoveryIntent) (result *Result, err error) {
+func advance(root string, intent *RecoveryIntent, resuming bool) (result *Result, err error) {
 	written := []string{}
 	defer func() {
 		if err != nil && len(written) > 0 {
 			err = &PublishedError{Written: append([]string(nil), written...), cause: err}
 		}
 	}()
-	if err := settlePreviewTargets(root, &intent.Preview); err != nil {
-		return nil, err
+	if resuming {
+		if err := settlePreviewTargets(root, &intent.Preview); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := settlePreviewTargetsDeleteOnly(root, &intent.Preview); err != nil {
+			return nil, err
+		}
 	}
 	status, err := inspectIntent(root, intent, true)
 	if err != nil {
@@ -677,6 +686,14 @@ func settlePreviewTargets(root string, preview *Preview) error {
 		paths = append(paths, image.Path)
 	}
 	return cognitiontxn.SettleTargets(root, paths...)
+}
+
+func settlePreviewTargetsDeleteOnly(root string, preview *Preview) error {
+	paths := []string{}
+	for _, image := range formalImages(preview) {
+		paths = append(paths, image.Path)
+	}
+	return cognitiontxn.SettleTargetsDeleteOnly(root, paths...)
 }
 
 func classifyPreviewPreimages(root string, preview *Preview) error {

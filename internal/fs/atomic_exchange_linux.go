@@ -113,6 +113,11 @@ func exchangeAtomicPathsByLink(first, second string) error {
 //	    rename puts it in the swap, where recovery reads it as the captured
 //	    preimage and converges as it would after a completed exchange.
 func normalizeAtomicExchangeArtifacts(swapPath string) error {
+	if _, err := os.Lstat(swapPath + ".exchange-backup"); err == nil {
+		return fmt.Errorf("%w: unexpected exchange backup %s", ErrAtomicCASRecovery, swapPath+".exchange-backup")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	capture := atomicExchangeCapturePath(swapPath)
 	captureInfo, err := os.Lstat(capture)
 	if errors.Is(err, os.ErrNotExist) {
@@ -138,6 +143,11 @@ func normalizeAtomicExchangeArtifacts(swapPath string) error {
 // normalizeAtomicExchangeArtifacts would leave as the swap: the capture when
 // only it holds the displaced bytes (rv35: the read-only view missed it).
 func effectiveAtomicExchangeSwap(swapPath string) (string, error) {
+	if _, err := os.Lstat(swapPath + ".exchange-backup"); err == nil {
+		return "", fmt.Errorf("%w: unexpected exchange backup %s", ErrAtomicCASRecovery, swapPath+".exchange-backup")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
 	capture := atomicExchangeCapturePath(swapPath)
 	captureInfo, err := os.Lstat(capture)
 	if errors.Is(err, os.ErrNotExist) {

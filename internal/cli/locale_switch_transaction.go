@@ -133,7 +133,7 @@ func applyLocaleSwitch(repositoryRoot, target string) (*config.Config, localeSwi
 		if err := cognitiontxn.RejectOtherPending(root, filepath.Base(localeSwitchIntentPath(root, intent.TransactionID))); err != nil {
 			return nil, "", err
 		}
-		if err := advanceLocaleSwitch(root, intent); err != nil {
+		if err := advanceLocaleSwitch(root, intent, true); err != nil {
 			return nil, "", err
 		}
 		cfg, loadErr := config.LoadBase(root)
@@ -276,13 +276,20 @@ func applyLocaleSwitch(repositoryRoot, target string) (*config.Config, localeSwi
 	if err != nil {
 		return nil, "", err
 	}
+	relPaths := make([]string, 0, len(images))
+	for _, image := range images {
+		relPaths = append(relPaths, image.Path)
+	}
+	if err := cognitiontxn.SettleTargetsDeleteOnly(root, relPaths...); err != nil {
+		return nil, "", err
+	}
 	if err := cognitiontxn.SaveImmutable(localeSwitchIntentPath(root, transactionID), intentBytes); err != nil {
 		return nil, "", fmt.Errorf("locale_switch_intent_failed: %w", err)
 	}
 	if err := localeSwitchFault("after_intent"); err != nil {
 		return nil, "", err
 	}
-	if err := advanceLocaleSwitch(root, intent); err != nil {
+	if err := advanceLocaleSwitch(root, intent, false); err != nil {
 		return nil, "", err
 	}
 	committed, err := config.LoadBase(root)
@@ -297,7 +304,7 @@ func applyLocaleSwitch(repositoryRoot, target string) (*config.Config, localeSwi
 // event, and the archive. It is idempotent: a resume after any crash point
 // skips what is already published and refuses what is neither preimage nor
 // postimage.
-func advanceLocaleSwitch(root string, intent *localeSwitchIntent) error {
+func advanceLocaleSwitch(root string, intent *localeSwitchIntent, resuming bool) error {
 	if err := validateLocaleSwitchIntent(intent); err != nil {
 		return err
 	}
@@ -310,7 +317,7 @@ func advanceLocaleSwitch(root string, intent *localeSwitchIntent) error {
 	}
 	seenPreimage := false
 	for _, image := range intent.Images {
-		state, err := localeSwitchImageState(root, image)
+		state, err := localeSwitchImageState(root, image, resuming)
 		if err != nil {
 			return err
 		}
@@ -326,7 +333,7 @@ func advanceLocaleSwitch(root string, intent *localeSwitchIntent) error {
 		}
 	}
 	for _, image := range intent.Images {
-		state, err := localeSwitchImageState(root, image)
+		state, err := localeSwitchImageState(root, image, resuming)
 		if err != nil {
 			return err
 		}
@@ -385,11 +392,15 @@ func advanceLocaleSwitch(root string, intent *localeSwitchIntent) error {
 	return nil
 }
 
-func localeSwitchImageState(root string, image localeSwitchImage) (string, error) {
-	// Only the transaction itself reads its images, so it settles a cut
-	// exchange first (rerunning the command is its resume).
-	if err := cognitiontxn.SettleTargets(root, image.Path); err != nil {
-		return "", err
+func localeSwitchImageState(root string, image localeSwitchImage, resuming bool) (string, error) {
+	if resuming {
+		if err := cognitiontxn.SettleTargets(root, image.Path); err != nil {
+			return "", err
+		}
+	} else {
+		if err := cognitiontxn.SettleTargetsDeleteOnly(root, image.Path); err != nil {
+			return "", err
+		}
 	}
 	state, _, err := cognitiontxn.Classify(filepath.Join(root, filepath.FromSlash(image.Path)),
 		image.PreimageSHA256, image.PostimageSHA256, false)
@@ -405,7 +416,7 @@ func localeSwitchImageState(root string, image localeSwitchImage) (string, error
 // participated, and the layout loading as a coherent CognitionSet.
 func verifyLocaleSwitchPostimage(root string, intent *localeSwitchIntent) (*config.Config, error) {
 	for _, image := range intent.Images {
-		state, err := localeSwitchImageState(root, image)
+		state, err := localeSwitchImageState(root, image, true)
 		if err != nil || state != cognitiontxn.StatePostimage {
 			return nil, fmt.Errorf("locale_switch_postimage_incomplete: %s", image.Path)
 		}

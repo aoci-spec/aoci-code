@@ -75,6 +75,68 @@ var atomicCASExchangeSuffixes = []string{
 	".aoci-cas.swap.exchange-backup",
 }
 
+// AtomicCASExchangeSuffixes returns the four exchange-artifact suffixes beside
+// a guarded formal asset or Baseline that block reads and surface as
+// recovery_pending when left on disk.
+func AtomicCASExchangeSuffixes() []string {
+	return append([]string(nil), atomicCASExchangeSuffixes...)
+}
+
+// AtomicCASSettleReason classifies whether a pending AtomicWriteCAS exchange
+// beside a target can be settled strictly by deleting exchange files.
+type AtomicCASSettleReason string
+
+const (
+	AtomicCASSettleNone       AtomicCASSettleReason = ""
+	AtomicCASSettleOK         AtomicCASSettleReason = "settleable"
+	AtomicCASSettleOversize   AtomicCASSettleReason = "oversize"
+	AtomicCASSettleUnprovable AtomicCASSettleReason = "unprovable"
+)
+
+// atomicCASSwapLimit bounds read-only and delete-only swap streaming relative
+// to the guarded asset's own size: max(16 MiB, 4*targetSize + 1 MiB). A swap
+// holds the prior or next version of the same asset, so legitimate large assets
+// (>16 MiB Baseline or Volume) remain settleable while disproportionate hostile
+// sparse swaps fail closed immediately via fstat.
+func atomicCASSwapLimit(targetSize int64) int64 {
+	limit := int64(maxAtomicCASReadOnlyBytes)
+	if targetSize > 0 {
+		const maxSafeTarget = (1<<62 - (1 << 20)) / 4
+		if targetSize >= maxSafeTarget {
+			return 1 << 62
+		}
+		if scaled := 4*targetSize + (1 << 20); scaled > limit {
+			limit = scaled
+		}
+	}
+	return limit
+}
+
+// hasOtherAtomicExchangeArtifact reports whether any non-intent exchange
+// artifact other than ignorePath exists beside targetPath. It prevents an
+// intent-only branch from deleting the intent while leaving a foreign-platform
+// exchange artifact (such as .exchange-backup on Linux) orphaned on disk.
+func hasOtherAtomicExchangeArtifact(targetPath, ignorePath string) (bool, error) {
+	for _, suffix := range atomicCASExchangeSuffixes {
+		if suffix == ".aoci-cas.intent" {
+			continue
+		}
+		p := targetPath + suffix
+		if p == ignorePath {
+			continue
+		}
+		_, err := os.Lstat(p)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return true, err
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
 var (
 	atomicCASStagingSweepMu sync.Mutex
 	atomicCASStagingSwept   = map[string]bool{}
@@ -307,7 +369,11 @@ func AtomicWriteCAS(targetPath string, data []byte, expectedSHA256 string) error
 
 	intentPath := absTarget + ".aoci-cas.intent"
 	swapPath := absTarget + ".aoci-cas.swap"
-	if _, err := recoverAtomicCAS(absTarget, swapPath, intentPath, false); err != nil {
+	// Pre-existing exchange leftovers with no owning transaction receipt must
+	// never perform a rollback swap on entry to AtomicWriteCAS: settle only
+	// delete-only provable leftovers, and fail closed otherwise so receipted
+	// callers settle via SettlePendingAtomicWriteCAS / RecoverAtomicWriteCAS first.
+	if _, err := recoverAtomicCAS(absTarget, swapPath, intentPath, true); err != nil {
 		return err
 	}
 	currentSHA, err := atomicFileSHA256(absTarget)
@@ -503,7 +569,7 @@ func streamingRegularFileSHA256(path string, maxBytes int64) (string, int64, err
 // postimage, skip the write that would have cleaned up, and leave the intent
 // blocking Overview for good (audit G1-02).
 func SettlePendingAtomicWriteCAS(targetPath string) error {
-	for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
+	for _, suffix := range atomicCASExchangeSuffixes {
 		if _, err := os.Lstat(targetPath + suffix); err == nil {
 			return RecoverAtomicWriteCAS(targetPath)
 		} else if !os.IsNotExist(err) {
@@ -530,7 +596,9 @@ func SettlePendingAtomicWriteCAS(targetPath string) error {
 // is cut, and the caller reads the target as usual. A status that must write
 // nothing judges a cut exchange by this view, and leaves the settling to the
 // resume or rollback that owns it (rv34). All reads use Lstat + no-follow open
-// + bounded streaming SHA-256 so non-regular or oversize files fail closed.
+// + streaming SHA-256 (32 KiB buffer, no file-size cap so legitimate >16 MiB
+// Baselines and Volumes classify normally) while intent reads remain capped at
+// 4 KiB and non-regular files fail closed.
 func SettledAtomicWriteCASSHA256(targetPath string) (sha string, pending bool, err error) {
 	isPending, inspectErr := inspectPendingAtomicExchangeArtifacts(targetPath)
 	if inspectErr != nil {
@@ -555,10 +623,13 @@ func SettledAtomicWriteCASSHA256(targetPath string) (sha string, pending bool, e
 	if err != nil {
 		return "", true, fmt.Errorf("%w: %v", ErrAtomicCASRecovery, err)
 	}
-	targetSHA, _, targetErr := streamingRegularFileSHA256(targetPath, maxAtomicCASReadOnlyBytes)
-	swapSHA, _, swapErr := streamingRegularFileSHA256(effectiveSwap, maxAtomicCASReadOnlyBytes)
+	targetSHA, _, targetErr := streamingRegularFileSHA256(targetPath, 0)
+	swapSHA, _, swapErr := streamingRegularFileSHA256(effectiveSwap, 0)
 	switch {
 	case os.IsNotExist(swapErr) && targetErr == nil:
+		if other, otherErr := hasOtherAtomicExchangeArtifact(targetPath, effectiveSwap); otherErr != nil || other {
+			return "", true, fmt.Errorf("%w: unexpected exchange artifact beside %s", ErrAtomicCASRecovery, targetPath)
+		}
 		return targetSHA, true, nil
 	case targetErr != nil || swapErr != nil:
 		return "", true, fmt.Errorf("%w: target=%v swap=%v", ErrAtomicCASRecovery, targetErr, swapErr)
@@ -573,51 +644,69 @@ func SettledAtomicWriteCASSHA256(targetPath string) (sha string, pending bool, e
 }
 
 // CanSettleAtomicWriteCASWithoutContentChange reports whether targetPath has
-// pending .aoci-cas.{intent,swap} exchange files whose settlement would leave
-// targetPath's exact current bytes unchanged (so settling only deletes
-// exchange files and never replaces or modifies targetPath).
-//
-// Read-only cost bound per call: at most maxAtomicCASIntentBytes (4 KiB) for
-// the intent plus at most maxAtomicCASReadOnlyBytes (16 MiB) streamed in 32 KiB
-// chunks for the swap; targetPath itself is only Lstatted (0 bytes read).
-// Non-regular files (symlinks, FIFOs, directories, devices) and oversize files
-// are rejected via Lstat without opening or reading them.
+// pending exchange files whose settlement would leave targetPath's exact
+// current bytes unchanged (so settling only deletes exchange files and never
+// replaces or modifies targetPath).
 func CanSettleAtomicWriteCASWithoutContentChange(targetPath string) (settleable bool, pending bool) {
+	reason, isPending := InspectAtomicWriteCASWithoutContentChange(targetPath)
+	return reason == AtomicCASSettleOK, isPending
+}
+
+// InspectAtomicWriteCASWithoutContentChange inspects targetPath's pending
+// exchange artifacts without writing anything and distinguishes settleable,
+// oversize (exceeding 4 KiB intent or max(16 MiB, 4*targetSize+1 MiB) swap),
+// and unprovable leftovers.
+func InspectAtomicWriteCASWithoutContentChange(targetPath string) (reason AtomicCASSettleReason, pending bool) {
 	isPending, inspectErr := inspectPendingAtomicExchangeArtifacts(targetPath)
 	if inspectErr != nil {
-		return false, true
+		return AtomicCASSettleUnprovable, true
 	}
 	if !isPending {
-		return false, false
+		return AtomicCASSettleNone, false
 	}
 	swapPath, intentPath := targetPath+".aoci-cas.swap", targetPath+".aoci-cas.intent"
 	intentData, err := readBoundedRegularIntent(intentPath)
 	if err != nil {
-		return false, true
+		if errors.Is(err, errAtomicCASFileTooLarge) {
+			return AtomicCASSettleOversize, true
+		}
+		return AtomicCASSettleUnprovable, true
 	}
 	var intent atomicCASIntent
 	if err := json.Unmarshal(intentData, &intent); err != nil {
-		return false, true
+		return AtomicCASSettleUnprovable, true
 	}
 	targetInfo, targetErr := os.Lstat(targetPath)
 	if targetErr != nil || !targetInfo.Mode().IsRegular() {
-		return false, true
+		return AtomicCASSettleUnprovable, true
 	}
 	effectiveSwap, err := effectiveAtomicExchangeSwap(swapPath)
 	if err != nil {
-		return false, true
+		return AtomicCASSettleUnprovable, true
 	}
-	swapSHA, _, swapErr := streamingRegularFileSHA256(effectiveSwap, maxAtomicCASReadOnlyBytes)
+	swapSHA, _, swapErr := streamingRegularFileSHA256(effectiveSwap, atomicCASSwapLimit(targetInfo.Size()))
 	if os.IsNotExist(swapErr) {
-		return true, true
+		if other, otherErr := hasOtherAtomicExchangeArtifact(targetPath, effectiveSwap); otherErr != nil || other {
+			return AtomicCASSettleUnprovable, true
+		}
+		return AtomicCASSettleOK, true
 	}
 	if swapErr != nil {
-		return false, true
+		if errors.Is(swapErr, errAtomicCASFileTooLarge) {
+			return AtomicCASSettleOversize, true
+		}
+		return AtomicCASSettleUnprovable, true
 	}
-	if swapSHA == intent.NewSHA256 || swapSHA == intent.ExpectedSHA256 {
-		return true, true
+	if swapSHA != intent.NewSHA256 && swapSHA != intent.ExpectedSHA256 {
+		return AtomicCASSettleUnprovable, true
 	}
-	return false, true
+	// Refuse when target holds neither expected nor new: swap may be the only
+	// preserved copy of the displaced bytes.
+	targetSHA, _, targetHashErr := streamingRegularFileSHA256(targetPath, 0)
+	if targetHashErr != nil || (targetSHA != intent.ExpectedSHA256 && targetSHA != intent.NewSHA256) {
+		return AtomicCASSettleUnprovable, true
+	}
+	return AtomicCASSettleOK, true
 }
 
 func atomicCASLockPath(targetPath string) string {
@@ -656,10 +745,11 @@ func exchangeAtomicPathsRecoverable(first, second string) error {
 func recoverAtomicCAS(targetPath, swapPath, intentPath string, deleteOnly bool) (int, error) {
 	intentData, err := readBoundedRegularIntent(intentPath)
 	if os.IsNotExist(err) {
-		if _, inspectErr := inspectPendingAtomicExchangeArtifacts(targetPath); inspectErr != nil {
+		pending, inspectErr := inspectPendingAtomicExchangeArtifacts(targetPath)
+		if inspectErr != nil {
 			return 0, fmt.Errorf("%w: %v", ErrAtomicCASRecovery, inspectErr)
 		}
-		if _, swapErr := os.Lstat(swapPath); swapErr == nil {
+		if pending {
 			return 0, fmt.Errorf("%w: 发现无恢复意图的交换资产 %s", ErrAtomicCASRecovery, swapPath)
 		}
 		if !deleteOnly && !wasAtomicCASStagingSwept(targetPath) {
@@ -687,8 +777,11 @@ func recoverAtomicCAS(targetPath, swapPath, intentPath string, deleteOnly bool) 
 		if effErr != nil {
 			return 0, fmt.Errorf("%w: 归一化交换资产失败: %v", ErrAtomicCASRecovery, effErr)
 		}
-		swapSHA, _, swapErr := streamingRegularFileSHA256(effectiveSwap, maxAtomicCASReadOnlyBytes)
+		swapSHA, _, swapErr := streamingRegularFileSHA256(effectiveSwap, atomicCASSwapLimit(targetInfo.Size()))
 		if os.IsNotExist(swapErr) {
+			if other, otherErr := hasOtherAtomicExchangeArtifact(targetPath, effectiveSwap); otherErr != nil || other {
+				return 0, fmt.Errorf("%w: unexpected exchange artifact beside %s", ErrAtomicCASRecovery, targetPath)
+			}
 			removed, remErr := removeAtomicExchangeFiles(intentPath)
 			if remErr != nil {
 				return 0, remErr
@@ -702,6 +795,10 @@ func recoverAtomicCAS(targetPath, swapPath, intentPath string, deleteOnly bool) 
 		}
 		if swapSHA != intent.NewSHA256 && swapSHA != intent.ExpectedSHA256 {
 			return 0, fmt.Errorf("%w: delete-only settle refused because settling would modify target or is unprovable", ErrAtomicCASRecovery)
+		}
+		targetSHA, _, targetHashErr := streamingRegularFileSHA256(targetPath, 0)
+		if targetHashErr != nil || (targetSHA != intent.ExpectedSHA256 && targetSHA != intent.NewSHA256) {
+			return 0, fmt.Errorf("%w: delete-only settle refused because target holds neither expected nor new bytes", ErrAtomicCASRecovery)
 		}
 		toRemove := []string{effectiveSwap}
 		if effectiveSwap != swapPath {
@@ -722,6 +819,9 @@ func recoverAtomicCAS(targetPath, swapPath, intentPath string, deleteOnly bool) 
 	targetSHA, targetErr := atomicFileSHA256(targetPath)
 	swapSHA, swapErr := atomicFileSHA256(swapPath)
 	if os.IsNotExist(swapErr) {
+		if other, otherErr := hasOtherAtomicExchangeArtifact(targetPath, swapPath); otherErr != nil || other {
+			return 0, fmt.Errorf("%w: unexpected exchange artifact beside %s", ErrAtomicCASRecovery, targetPath)
+		}
 		// The final cleanup after a successful swap can only delete swap before intent; the canonical target is still complete.
 		if targetErr == nil {
 			removed, remErr := removeAtomicExchangeFiles(intentPath)

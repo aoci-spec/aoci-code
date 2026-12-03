@@ -228,7 +228,7 @@ func applyRootOverview(root, source string, in rootOverviewIn) (written *rootOve
 		return nil, recovered, &Fail{Code: errWriteConflict, Msg: "root_overview_lock_failed"}
 	}
 	defer lock.Release()
-	if recovered, fail = completeRootOverviewLocked(root, source); fail != nil {
+	if recovered, fail = completeRootOverviewLocked(root, source, true); fail != nil {
 		return nil, recovered, fail
 	}
 	if other, pendingErr := cognitiontxn.OtherPending(root, rootOverviewReceiptName); pendingErr != nil {
@@ -312,10 +312,20 @@ func applyRootOverview(root, source string, in rootOverviewIn) (written *rootOve
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, recovered, &Fail{Code: errInternal, Msg: "root_overview_receipt_save_failed"}
 	}
+	// Fresh root_overview with no existing receipt: only delete-only settlement
+	// is permitted before writing the new receipt.
+	if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(filepath.Join(root, rootOverviewRootPath)); err != nil {
+		return nil, recovered, &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: " + rootOverviewRootPath}
+	}
+	if receipt.BaselinePostimage != "" {
+		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(baselinePath); err != nil {
+			return nil, recovered, &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: .aoci/baseline.json"}
+		}
+	}
 	if err := afs.AtomicWrite(path, append(data, '\n')); err != nil {
 		return nil, recovered, &Fail{Code: errInternal, Msg: "root_overview_receipt_save_failed"}
 	}
-	own, fail := completeRootOverviewLocked(root, source)
+	own, fail := completeRootOverviewLocked(root, source, false)
 	recovered.wrote = recovered.wrote || own.wrote
 	if fail != nil {
 		return nil, recovered, fail
@@ -368,7 +378,7 @@ func completeRootOverviewRecovery(root, source string) (rootOverviewProgress, *F
 		return rootOverviewProgress{}, &Fail{Code: errWriteConflict, Msg: "root_overview_lock_failed"}
 	}
 	defer lock.Release()
-	return completeRootOverviewLocked(root, source)
+	return completeRootOverviewLocked(root, source, true)
 }
 
 // rootOverviewWriteCAS is the CAS replace, a variable so a test can cut the
@@ -378,10 +388,11 @@ var rootOverviewWriteCAS = afs.AtomicWriteCAS
 // completeRootOverviewLocked advances the receipt, if one is pending, and
 // reports whether it finished one. Nothing is written until everything that
 // could refuse has been checked: no other receipt may be pending, an exchange
-// a crash cut inside either file is settled first, and both files must then
-// hold their preimage or their postimage. Any other bytes are a third party's
-// and stop it with both files and the receipt as they were.
-func completeRootOverviewLocked(root, source string) (progress rootOverviewProgress, fail *Fail) {
+// a crash cut inside either file is settled first (full recovery only when
+// resuming an existing receipt, delete-only on a fresh write), and both files
+// must then hold their preimage or their postimage. Any other bytes are a third
+// party's and stop it with both files and the receipt as they were.
+func completeRootOverviewLocked(root, source string, resuming bool) (progress rootOverviewProgress, fail *Fail) {
 	path := rootOverviewReceiptPath(root)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -418,8 +429,14 @@ func completeRootOverviewLocked(root, source string) (progress rootOverviewProgr
 		if info, statErr := os.Lstat(item.path); statErr != nil || !info.Mode().IsRegular() {
 			return progress, &Fail{Code: errWriteConflict, Msg: "root_overview_" + item.name + "_read_failed"}
 		}
-		if err := afs.RecoverAtomicWriteCAS(item.path); err != nil {
-			return progress, &Fail{Code: errWriteConflict, Msg: "root_overview_" + item.name + "_exchange_unsettled"}
+		if resuming {
+			if err := afs.RecoverAtomicWriteCAS(item.path); err != nil {
+				return progress, &Fail{Code: errWriteConflict, Msg: "root_overview_" + item.name + "_exchange_unsettled"}
+			}
+		} else {
+			if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(item.path); err != nil {
+				return progress, &Fail{Code: errWriteConflict, Msg: "recovery_pending: pending_atomic_write: " + item.name}
+			}
 		}
 		current, readErr := os.ReadFile(item.path)
 		if readErr != nil {

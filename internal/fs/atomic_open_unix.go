@@ -10,6 +10,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// afterAtomicOpenLstat is a test-only hook invoked between os.Lstat and
+// unix.Open so unit tests can deterministically exercise post-Lstat TOCTOU
+// swaps (regular->other regular, regular->symlink, regular->FIFO).
+var afterAtomicOpenLstat = func(string) {}
+
 // openRegularFileNoFollow opens path read-only without following symlinks and
 // without blocking on FIFOs or special devices. It Lstats first, opens with
 // O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC, and fstats to verify the open descriptor is
@@ -22,6 +27,7 @@ func openRegularFileNoFollow(path string) (*os.File, os.FileInfo, error) {
 	if !linfo.Mode().IsRegular() {
 		return nil, linfo, fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, path)
 	}
+	afterAtomicOpenLstat(path)
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EISDIR) {
