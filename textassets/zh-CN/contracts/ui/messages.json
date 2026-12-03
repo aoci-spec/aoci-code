@@ -903,7 +903,6 @@
   "mcp.observe_review.not_pending": "没有等待复核的 observe 证据；调用 aoci_maintain 查看当前状态。",
   "mcp.observe_review.human_approval_required": "这个仓库的审批姿态要求由人批准这次确认。预览已保存在 %s：用 host_dialog_request 请对方在对话框里批准，或请对方在终端用 next_commands 批准，再运行应用命令。",
   "mcp.observe_review.hint.activate_first": "先激活待处理的 Scope Change（aoci scope activate），再调用 aoci_maintain。",
-  "mcp.observe_review.hint.reviewer_invalid": "reviewed_by 必须为 %d-%d 个字符且匹配 %s（仅限字母、数字及 . _ @ -，须以字母或数字开头，不得包含空格或斜杠），例如 codex-agent。",
   "mcp.observe_review.hint.use_terminal": "有 %d 个 observe 文件等待复核，超过 Maintain 能完整列出的数量（%d），所以要在终端确认：先用 aoci scope status --json 查看，再用 aoci scope acknowledge --reviewed-by <id> 记录复核。",
   "missing.reason_policy": "命中团队config.curation_exclude路径策略",
   "onboarding.batch_summary": "创作批次：对象=%d Evidence字节=%d 已完成=%d 待完成=%d 程序生成语义=%t",

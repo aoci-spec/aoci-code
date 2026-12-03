@@ -58,9 +58,10 @@ func TestObserveReviewReviewerInvalidReportsRuleAndExampleAndSchema(t *testing.T
 				t.Fatalf("expected 2 tools checked, got %d", checkedTools)
 			}
 
-			// 2. Wire-level MCP call enforces schema constraints immediately on invalid reviewed_by.
+			// 2. Wire-level MCP call enforces schema constraints immediately on invalid reviewed_by
+			// including leading/trailing whitespace.
 			digest := strings.Repeat("a", 64)
-			for _, bad := range []string{"a", "bad reviewer with spaces", "a/b", "-lead", strings.Repeat("a", 129)} {
+			for _, bad := range []string{"a", "bad reviewer with spaces", "a/b", "-lead", " ab", "ab\n", strings.Repeat("a", 129)} {
 				res, callErr := session.CallTool(context.Background(), &mcp.CallToolParams{
 					Name: "aoci_maintain",
 					Arguments: map[string]any{
@@ -74,7 +75,9 @@ func TestObserveReviewReviewerInvalidReportsRuleAndExampleAndSchema(t *testing.T
 				if callErr == nil && (res == nil || !res.IsError) {
 					t.Fatalf("wire call must reject invalid reviewed_by %q", bad)
 				}
-				// 3. Direct handler path produces observe_review_reviewer_invalid with rule + example.
+			}
+			// 3. Direct handler defensive check still rejects invalid reviewed_by.
+			for _, bad := range []string{"a", "bad reviewer with spaces", "a/b", "-lead", strings.Repeat("a", 129)} {
 				handled := handleObserveReview(root, maintainIn{
 					Intent: machinecontract.MaintainIntentObserveReview,
 					ObserveReview: &observeReviewRequest{
@@ -83,25 +86,19 @@ func TestObserveReviewReviewerInvalidReportsRuleAndExampleAndSchema(t *testing.T
 					},
 				})
 				raw := resText(t, handled)
-				if !handled.IsError ||
-					!strings.Contains(raw, "observe_review_reviewer_invalid") ||
-					!strings.Contains(raw, cognitiontxn.AuditActorPattern) ||
-					!strings.Contains(raw, "codex-agent") {
-					t.Fatalf("handleObserveReview invalid reviewed_by %q must include rule and example, got %q", bad, raw)
+				if !handled.IsError || !strings.Contains(raw, "observe_review_reviewer_invalid") {
+					t.Fatalf("handleObserveReview invalid reviewed_by %q must return observe_review_reviewer_invalid, got %q", bad, raw)
 				}
 			}
 
-			// 4. Batch-attached observe_review handler path returns structured finding with rule + example.
+			// 4. Batch-attached observe_review defensive handler check returns structured finding.
 			_, _, fail := inspectObserveReviewForBatch(root, "0.2.0-rc10", &observeReviewRequest{
 				ReviewDigest: digest,
 				ReviewedBy:   "bad reviewer with spaces",
 			}, false)
 			if fail == nil || fail.Msg != "observe_review_reviewer_invalid" ||
-				!strings.Contains(fail.Hint, cognitiontxn.AuditActorPattern) ||
-				!strings.Contains(fail.Hint, "codex-agent") ||
-				len(fail.Findings) == 0 ||
-				!strings.Contains(fail.Findings[0].SafeRepairAction, cognitiontxn.AuditActorPattern) {
-				t.Fatalf("inspectObserveReviewForBatch invalid reviewed_by must include rule and example: %#v", fail)
+				len(fail.Findings) == 0 || fail.Findings[0].Expected != cognitiontxn.AuditActorPattern {
+				t.Fatalf("inspectObserveReviewForBatch invalid reviewed_by must return structured finding with pattern: %#v", fail)
 			}
 		})
 	}
