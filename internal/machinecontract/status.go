@@ -27,12 +27,9 @@ const (
 	CodeDriftStatusNotEvaluatedDueToBlocker = "not_evaluated_due_to_blocker"
 	CodeDriftStatusNotApplicable            = "not_applicable"
 
-	CodeDriftReasonScopeChangeRequired  = "scope_change_required"
-	CodeDriftReasonManagedScopeInvalid  = "managed_scope_invalid"
-	CodeDriftReasonUnavailable          = "code_drift_unavailable"
-	CodeDriftReasonBaselineMissing      = "baseline_missing"
-	CodeDriftReasonBudgetChangeRequired = "budget_change_required"
-	CodeDriftReasonIndexUnreadable      = "index_unreadable"
+	CodeDriftReasonScopeChangeRequired = "scope_change_required"
+	CodeDriftReasonManagedScopeInvalid = "managed_scope_invalid"
+	CodeDriftReasonUnavailable         = "code_drift_unavailable"
 )
 
 // A blocked Volumes Maintain names the blocker the Host must clear in

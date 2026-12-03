@@ -1085,14 +1085,10 @@ func buildScopePolicyStatus(root string, includeDrift bool) (*scopePolicyStatus,
 		if includeDrift {
 			status.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
 			switch {
-			case !exists:
-				status.CodeDriftStatusReason = machinecontract.CodeDriftReasonBaselineMissing
-			case !status.PolicyIdentityAligned:
+			case !status.PolicyIdentityAligned || !status.BudgetIdentityAligned:
 				status.CodeDriftStatusReason = machinecontract.CodeDriftReasonScopeChangeRequired
-			case !status.BudgetIdentityAligned:
-				status.CodeDriftStatusReason = machinecontract.CodeDriftReasonBudgetChangeRequired
 			default:
-				status.CodeDriftStatusReason = machinecontract.CodeDriftReasonIndexUnreadable
+				status.CodeDriftStatusReason = machinecontract.CodeDriftReasonUnavailable
 			}
 		}
 		return status, nil

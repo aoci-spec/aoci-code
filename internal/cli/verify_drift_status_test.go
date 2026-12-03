@@ -135,6 +135,23 @@ func TestUnevaluatedCodeDriftConsistentAcrossVerifyScopeGuideEngineAndHuman(t *t
 		t.Fatalf("guide governance missing unevaluated drift status: %v", guideDoc.Governance)
 	}
 
+	// 4a. status --json (S5) carries code_drift_status & code_drift_status_reason.
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "status", "--json"}, &out, &errs); code != ExitOK {
+		t.Fatalf("status --json failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	var statusDoc struct {
+		Governance map[string]any `json:"governance"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &statusDoc); err != nil {
+		t.Fatalf("status --json decode: %v\n%s", err, out.String())
+	}
+	if statusDoc.Governance["code_drift_status"] != machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker ||
+		statusDoc.Governance["code_drift_status_reason"] != machinecontract.CodeDriftReasonScopeChangeRequired {
+		t.Fatalf("S5: status --json governance missing unevaluated drift status: %v", statusDoc.Governance)
+	}
+
 	// 4b. MCP aoci_maintain governance carries the same unevaluated drift status.
 	session, err := repo.Connect(context.Background())
 	if err != nil {
@@ -185,10 +202,24 @@ func TestUnevaluatedCodeDriftConsistentAcrossVerifyScopeGuideEngineAndHuman(t *t
 		if !strings.Contains(out.String(), tc.want) {
 			t.Fatalf("scope status human (%s) missing unevaluated drift note %q:\n%s", tc.locale, tc.want, out.String())
 		}
+		// C07: human status summary prints the unevaluated drift caveat.
+		out.Reset()
+		errs.Reset()
+		_ = executeCLI([]string{"--repo", root, "status"}, &out, &errs)
+		if !strings.Contains(out.String(), tc.want) {
+			t.Fatalf("C07: status human (%s) missing unevaluated drift note %q:\n%s", tc.locale, tc.want, out.String())
+		}
+		// S5: one-line human Guide prints the unevaluated drift caveat.
+		out.Reset()
+		errs.Reset()
+		_ = executeCLI([]string{"--repo", root, "index", "agent", "guide", "--agent", "claude"}, &out, &errs)
+		if !strings.Contains(out.String(), tc.want) {
+			t.Fatalf("S5: guide human (%s) missing unevaluated drift note %q:\n%s", tc.locale, tc.want, out.String())
+		}
 	}
 	cfgMap["locale"] = origLocale
 
-	// 6. Restore sensitive_name_rules: immediately returns to evaluated without Scope transaction.
+	// 6. Restore sensitive_name_rules: immediately returns to evaluated across verify, status --json, and scope status --json (C11).
 	cfgMap["sensitive_name_rules"] = origRules
 	restoredCfg, err := json.MarshalIndent(cfgMap, "", "  ")
 	if err != nil {
@@ -212,5 +243,94 @@ func TestUnevaluatedCodeDriftConsistentAcrossVerifyScopeGuideEngineAndHuman(t *t
 	}
 	if _, hasReason := verifyGov["code_drift_status_reason"]; hasReason {
 		t.Fatalf("evaluated governance must omit code_drift_status_reason, got %v", verifyGov["code_drift_status_reason"])
+	}
+	// C11: scope status --json on evaluated Volumes repo reports code_drift_status=evaluated.
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "scope", "status", "--json"}, &out, &errs); code != ExitOK {
+		t.Fatalf("restored scope status --json failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	scopeDoc = nil
+	if err := json.Unmarshal(out.Bytes(), &scopeDoc); err != nil {
+		t.Fatal(err)
+	}
+	if scopeDoc["code_drift_status"] != machinecontract.CodeDriftStatusEvaluated {
+		t.Fatalf("C11: evaluated scope status expected code_drift_status=evaluated, got %v", scopeDoc["code_drift_status"])
+	}
+	if _, hasReason := scopeDoc["code_drift_status_reason"]; hasReason {
+		t.Fatalf("C11: evaluated scope status must omit code_drift_status_reason, got %v", scopeDoc["code_drift_status_reason"])
+	}
+	// S5: evaluated status --json reports code_drift_status=evaluated with no reason.
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "status", "--json"}, &out, &errs); code != ExitOK {
+		t.Fatalf("restored status --json failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	statusDoc.Governance = nil
+	if err := json.Unmarshal(out.Bytes(), &statusDoc); err != nil {
+		t.Fatal(err)
+	}
+	if statusDoc.Governance["code_drift_status"] != machinecontract.CodeDriftStatusEvaluated {
+		t.Fatalf("S5: evaluated status --json expected evaluated, got %v", statusDoc.Governance["code_drift_status"])
+	}
+
+	// 7. S5 + C09 + C10: scope status unifies unevaluated reason across budget mismatch, missing baseline, and unreadable index.
+	// 7a. Budget mismatch -> scope_change_required (not budget_change_required).
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "scope", "budget", "set", "--max-tokens", "500000"}, &out, &errs); code != ExitOK {
+		t.Fatalf("budget set failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "scope", "status", "--json"}, &out, &errs); code != ExitOK {
+		t.Fatalf("budget mismatch scope status failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	scopeDoc = nil
+	if err := json.Unmarshal(out.Bytes(), &scopeDoc); err != nil {
+		t.Fatal(err)
+	}
+	if scopeDoc["code_drift_status"] != machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker ||
+		scopeDoc["code_drift_status_reason"] != machinecontract.CodeDriftReasonScopeChangeRequired {
+		t.Fatalf("S5/C09: budget mismatch scope status must report scope_change_required, got %v", scopeDoc)
+	}
+
+	// 7b. Missing baseline -> scope_change_required (matching verify/guide/engine).
+	if err := os.Remove(filepath.Join(root, ".aoci", "baseline.json")); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "scope", "status", "--json"}, &out, &errs); code != ExitOK {
+		t.Fatalf("missing baseline scope status failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	scopeDoc = nil
+	if err := json.Unmarshal(out.Bytes(), &scopeDoc); err != nil {
+		t.Fatal(err)
+	}
+	if scopeDoc["code_drift_status"] != machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker ||
+		scopeDoc["code_drift_status_reason"] != machinecontract.CodeDriftReasonScopeChangeRequired {
+		t.Fatalf("S5/C10: missing baseline scope status must report scope_change_required, got %v", scopeDoc)
+	}
+
+	// 7c. Unreadable index with aligned baseline -> code_drift_unavailable.
+	if code := executeCLI([]string{"--repo", root, "scan"}, &out, &errs); code != ExitOK {
+		t.Fatalf("rescan failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	if err := os.Remove(filepath.Join(root, "aoci.txt")); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "scope", "status", "--json"}, &out, &errs); code != ExitOK {
+		t.Fatalf("unreadable index scope status failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	scopeDoc = nil
+	if err := json.Unmarshal(out.Bytes(), &scopeDoc); err != nil {
+		t.Fatal(err)
+	}
+	if scopeDoc["code_drift_status"] != machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker ||
+		scopeDoc["code_drift_status_reason"] != machinecontract.CodeDriftReasonUnavailable {
+		t.Fatalf("S5: unreadable index scope status must report code_drift_unavailable, got %v", scopeDoc)
 	}
 }

@@ -196,6 +196,9 @@ func writeVolumeAgentGuide(cmd *cobra.Command, root string, cfg *config.Config, 
 	}
 	_, err = fmt.Fprint(cmd.OutOrStdout(), cliMessage("guide.volumes_summary",
 		guide.Stage, guide.Complete, guide.NextAction, strings.Join(guide.AffectedDomains, ",")))
+	if err == nil && guide.Governance != nil && guide.Governance.CodeDriftStatus == machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker {
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), cliMessage("governance.volumes_drift_not_evaluated", guide.Governance.CodeDriftStatusReason))
+	}
 	return err
 }
 

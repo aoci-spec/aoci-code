@@ -182,6 +182,10 @@ func CodeDrift(root string, cfg *config.Config, document *index.Document, manage
 	return drift, detected, err
 }
 
+// assessCodeDrift is a package hook only so tests can exercise the fail-closed
+// code_drift_unavailable guard directly.
+var assessCodeDrift = codeDrift
+
 func codeDrift(root string, cfg *config.Config, document *index.Document, managed *managedstate.State) (Drift, *baseline.DetectResult, heldSources, error) {
 	if managed == nil {
 		return Drift{}, nil, heldSources{}, fmt.Errorf("managed_state_required")
@@ -846,7 +850,7 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 	// Formal assets leave both the snapshot and the Baseline here, through the
 	// projection Scope status and the Scope Change Plan use, so a Volume's own
 	// Baseline record can never read as removed Observe evidence (#158).
-	drift, detected, held, err := codeDrift(root, cfg, asset.Document, managed)
+	drift, detected, held, err := assessCodeDrift(root, cfg, asset.Document, managed)
 	if err != nil {
 		facts.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
 		facts.CodeDriftStatusReason = machinecontract.CodeDriftReasonUnavailable

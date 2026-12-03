@@ -2,12 +2,17 @@ package volumegovernance
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/index"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/managedscope"
+	"github.com/aoci-spec/aoci-code/internal/managedstate"
 )
 
 func TestCodeDriftStatusDistinguishesEvaluatedNotApplicableAndBlocked(t *testing.T) {
@@ -64,5 +69,48 @@ func TestCodeDriftStatusDistinguishesEvaluatedNotApplicableAndBlocked(t *testing
 	if !strings.Contains(string(wire), `"code_drift_status":"not_evaluated_due_to_blocker"`) ||
 		!strings.Contains(string(wire), `"code_drift_status_reason":"scope_change_required"`) {
 		t.Fatalf("Maintain transport must retain code_drift_status and reason: %s", wire)
+	}
+
+	// 4. C02: managed_scope_invalid (invalid rule in ManagedScope makes LoadFromBaseline fail -> managed == nil).
+	badPolicy := managedscope.DefaultPolicy(machinecontract.ScopeProfileProduction)
+	badPolicy.Rules = append(badPolicy.Rules, managedscope.Rule{
+		RuleID:      "bad-rule",
+		Action:      "invalid_action",
+		Pattern:     "*.go",
+		PatternKind: "glob",
+		Reason:      "test invalid",
+	})
+	badCfg := *cfg
+	badCfg.ManagedScope = &badPolicy
+	invalidFacts, err := Assess(root, &badCfg, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if invalidFacts.CodeDriftStatus != machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker ||
+		invalidFacts.CodeDriftStatusReason != machinecontract.CodeDriftReasonManagedScopeInvalid {
+		t.Fatalf("C02: managed_scope_invalid expected not_evaluated_due_to_blocker/managed_scope_invalid, got status=%q reason=%q",
+			invalidFacts.CodeDriftStatus, invalidFacts.CodeDriftStatusReason)
+	}
+
+	// 5. C03: code_drift_unavailable fail-closed guard when codeDrift returns an error.
+	prevDrift := assessCodeDrift
+	assessCodeDrift = func(string, *config.Config, *index.Document, *managedstate.State) (Drift, *baseline.DetectResult, heldSources, error) {
+		return Drift{}, nil, heldSources{}, fmt.Errorf("injected_drift_error")
+	}
+	t.Cleanup(func() { assessCodeDrift = prevDrift })
+
+	root3, cfg3 := alignedFixture(t, true, false)
+	set3, err := cognition.Load(root3, cfg3.IndexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unavailFacts, err := Assess(root3, cfg3, set3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unavailFacts.CodeDriftStatus != machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker ||
+		unavailFacts.CodeDriftStatusReason != machinecontract.CodeDriftReasonUnavailable {
+		t.Fatalf("C03: code_drift_unavailable expected not_evaluated_due_to_blocker/code_drift_unavailable, got status=%q reason=%q",
+			unavailFacts.CodeDriftStatus, unavailFacts.CodeDriftStatusReason)
 	}
 }
