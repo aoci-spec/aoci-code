@@ -37,6 +37,26 @@ func cutTwoParallelSiblings(t *testing.T, fileCount int) (root string, siblingA,
 	return root, siblingA, siblingB
 }
 
+func siblingCandidatePaths(res volumeMaintainResult) []string {
+	paths := make([]string, len(res.Candidates))
+	for i, c := range res.Candidates {
+		paths[i] = c.Path
+	}
+	return paths
+}
+
+func sameStringSlice(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // TestParallelSiblingMidCommitRaceSerializesAndMatchesSerialResult pins Race A:
 // Sibling A pauses inside .aoci/lock AFTER publishing aoci.code.txt and BEFORE
 // saving Baseline and applied-<A>.json. Sibling B submits while A is paused.
@@ -46,6 +66,13 @@ func cutTwoParallelSiblings(t *testing.T, fileCount int) (root string, siblingA,
 // via ReplayProves, applies cleanly, and yields byte-for-byte identical
 // aoci.code.txt to serial execution.
 func TestParallelSiblingMidCommitRaceSerializesAndMatchesSerialResult(t *testing.T) {
+	// Pin the advisory fingerprint cache off so both freshly-created fixtures
+	// (serialRoot and raceRoot) cut identical sibling batches even on a slow
+	// runner where one fixture crosses fingerprintCacheRacyWindow (2s) between
+	// file creation and aoci_maintain and KnownLines narrows scaleEvidenceWireWidth.
+	// The cache never feeds Baseline bytes, CAS, lock serialization, or ReplayProves.
+	t.Setenv(baseline.FingerprintCacheEnv, "off")
+
 	// 1. Serial reference run on an identical fixture shape.
 	serialRoot, serA, serB := cutTwoParallelSiblings(t, 150)
 	serSession := connectMCPClient(t, serialRoot)
@@ -68,6 +95,10 @@ func TestParallelSiblingMidCommitRaceSerializesAndMatchesSerialResult(t *testing
 	// 2. Concurrent Race A run: pause A inside saveAtomicBaseline (after
 	// writeAtomicIndex has written aoci.code.txt, before applied-<A>.json exists).
 	raceRoot, sibA, sibB := cutTwoParallelSiblings(t, 150)
+	if !sameStringSlice(siblingCandidatePaths(serA), siblingCandidatePaths(sibA)) || !sameStringSlice(siblingCandidatePaths(serB), siblingCandidatePaths(sibB)) {
+		t.Fatalf("fixture batch split diverged before race: serial=(%d,%d) race=(%d,%d)",
+			len(serA.Candidates), len(serB.Candidates), len(sibA.Candidates), len(sibB.Candidates))
+	}
 	preCodeBytes, err := os.ReadFile(filepath.Join(raceRoot, "aoci.code.txt"))
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +192,25 @@ func TestParallelSiblingMidCommitRaceSerializesAndMatchesSerialResult(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(norm(raceCodeBytes, raceRoot), wantCodeBytes) {
+	gotCodeBytes := norm(raceCodeBytes, raceRoot)
+	if !bytes.Equal(gotCodeBytes, wantCodeBytes) {
+		wantLines := strings.Split(string(wantCodeBytes), "\n")
+		gotLines := strings.Split(string(gotCodeBytes), "\n")
+		for i := 0; i < max(len(wantLines), len(gotLines)); i++ {
+			w, g := "<EOF>", "<EOF>"
+			if i < len(wantLines) {
+				w = wantLines[i]
+			}
+			if i < len(gotLines) {
+				g = gotLines[i]
+			}
+			if w != g {
+				t.Fatalf("concurrent race final aoci.code.txt differs from serial reference (serial lines=%d bytes=%d batches=%d+%d; race lines=%d bytes=%d batches=%d+%d); first diff at line %d:\n  serial: %s\n  race  : %s",
+					len(wantLines), len(wantCodeBytes), len(serA.Candidates), len(serB.Candidates),
+					len(gotLines), len(gotCodeBytes), len(sibA.Candidates), len(sibB.Candidates),
+					i+1, w, g)
+			}
+		}
 		t.Fatalf("concurrent race final aoci.code.txt differs from serial reference")
 	}
 }
