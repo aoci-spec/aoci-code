@@ -595,7 +595,7 @@ func TestLockTimeoutErrorDistinguishesLiveDeadAndUnknownOwners(t *testing.T) {
 		prev := lockProcessIdentity
 		lockProcessIdentity = func(pid int) (string, bool, bool) {
 			if pid == 987655 {
-				return "999999", true, true
+				return comparableIdentity("999999"), true, true
 			}
 			return prev(pid)
 		}
@@ -606,7 +606,7 @@ func TestLockTimeoutErrorDistinguishesLiveDeadAndUnknownOwners(t *testing.T) {
 			t.Fatal(err)
 		}
 		createdAt := time.Now().UTC().Format(time.RFC3339)
-		body := fmt.Sprintf(`{"pid":987655,"token":"reused-tok","created_at":%q,"process_identity":"111111"}`, createdAt)
+		body := fmt.Sprintf(`{"pid":987655,"token":"reused-tok","created_at":%q,"process_identity":%q}`, createdAt, comparableIdentity("111111"))
 		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -288,6 +289,17 @@ func TestGovernanceAndOverviewSurfaceCaptureBackupAndOversizeReason(t *testing.T
 		}
 
 		facts := assessVolumeRepo(t, root)
+		if runtime.GOOS == "windows" {
+			// On Windows the exchange is ReplaceFileW, whose recovery copy is
+			// the .exchange-backup: with the intent beside it and the backup
+			// holding the expected bytes, this is a genuine post-exchange
+			// state, settleable without changing the Volume.
+			if !facts.HasOnlyReceiptlessAtomicWritePending() || !facts.HasOnlySettleableReceiptlessAtomicWritePending() {
+				t.Fatalf("on Windows a post-exchange .exchange-backup must be pending and settleable: pending=%v settleable=%v",
+					facts.HasOnlyReceiptlessAtomicWritePending(), facts.HasOnlySettleableReceiptlessAtomicWritePending())
+			}
+			return
+		}
 		if !facts.HasOnlyReceiptlessAtomicWritePending() || facts.HasOnlySettleableReceiptlessAtomicWritePending() {
 			t.Fatalf("foreign .exchange-backup must be pending and NOT settleable: pending=%v settleable=%v",
 				facts.HasOnlyReceiptlessAtomicWritePending(), facts.HasOnlySettleableReceiptlessAtomicWritePending())
