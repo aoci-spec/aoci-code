@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -134,4 +135,90 @@ func TestAtomicCASFailureFactsKeepUnsupportedFilesystemGuidance(t *testing.T) {
 	if facts := AtomicCASFailureFacts(err); facts != want {
 		t.Fatalf("expected guidance and bounded native facts, got %q", facts)
 	}
+}
+
+func TestAtomicCASFailureFactsReasonsAndFilesystemValidation(t *testing.T) {
+	t.Run("non_cas_error_returns_empty", func(t *testing.T) {
+		if facts := AtomicCASFailureFacts(errors.New("plain error")); facts != "" {
+			t.Fatalf("expected empty facts for non-CAS error, got %q", facts)
+		}
+	})
+
+	t.Run("lock_timeout", func(t *testing.T) {
+		err := WrapAtomicCASOperationError("acquire_lock", fmt.Errorf("lock held at /private/repo/.aoci/lock: %w", ErrLockTimeout))
+		if got, want := AtomicCASFailureFacts(err), "operation=acquire_lock reason=lock_timeout"; got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		errWithErrno := WrapAtomicCASOperationError("acquire_lock", fmt.Errorf("%w: %w", ErrLockTimeout, syscall.Errno(11)))
+		if got, want := AtomicCASFailureFacts(errWithErrno), "operation=acquire_lock reason=lock_timeout os_error=11"; got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("recovery_required", func(t *testing.T) {
+		err := WrapAtomicCASOperationError("settle_recovery", fmt.Errorf("unprovable /private/aoci.code.txt: %w", ErrAtomicCASRecovery))
+		if got, want := AtomicCASFailureFacts(err), "operation=settle_recovery reason=recovery_required"; got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		// Real AtomicWriteCAS path: swap-only leftover triggers delete-only
+		// settle_recovery refusal with ErrAtomicCASRecovery on every OS.
+		path := filepath.Join(t.TempDir(), "asset.txt")
+		original := []byte("original\n")
+		if writeErr := os.WriteFile(path, original, 0o644); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		if writeErr := os.WriteFile(path+".aoci-cas.swap", []byte("orphan swap\n"), 0o644); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		digest := sha256.Sum256(original)
+		casErr := AtomicWriteCAS(path, []byte("next\n"), hex.EncodeToString(digest[:]))
+		if !errors.Is(casErr, ErrAtomicCASRecovery) {
+			t.Fatalf("expected ErrAtomicCASRecovery, got %v", casErr)
+		}
+		if got, want := AtomicCASFailureFacts(casErr), "operation=settle_recovery reason=recovery_required"; got != want {
+			t.Fatalf("real AtomicWriteCAS recovery facts: got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("permission_denied", func(t *testing.T) {
+		err := WrapAtomicCASOperationError("stage_swap", fmt.Errorf("open /private/aoci.code.txt: %w", os.ErrPermission))
+		if got, want := AtomicCASFailureFacts(err), "operation=stage_swap reason=permission_denied"; got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		errWithErrno := WrapAtomicCASOperationError("stage_swap", fmt.Errorf("%w: %w", os.ErrPermission, syscall.Errno(13)))
+		if got, want := AtomicCASFailureFacts(errWithErrno), "operation=stage_swap reason=permission_denied os_error=13"; got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("invalid_or_overlong_filesystem_names_omitted", func(t *testing.T) {
+		wantOmitted := "operation=exchange atomic_exchange_unsupported_filesystem required_filesystem=NTFS os_error=5"
+		for _, badName := range []string{
+			"",
+			"FAT-32",
+			"exFAT\x1b[31m",
+			"NTFS space",
+			"ReFS/bad",
+			strings.Repeat("A", 33),
+		} {
+			cause := &unsupportedAtomicExchangeFilesystemError{
+				name:  badName,
+				error: fmt.Errorf("exchange failed: %w", syscall.Errno(5)),
+			}
+			err := &atomicCASOperationError{"exchange", cause}
+			if got := AtomicCASFailureFacts(err); got != wantOmitted {
+				t.Fatalf("bad filesystem name %q: got %q, want %q", badName, got, wantOmitted)
+			}
+		}
+		maxValid := strings.Repeat("F", 32)
+		cause := &unsupportedAtomicExchangeFilesystemError{
+			name:  maxValid,
+			error: fmt.Errorf("exchange failed: %w", syscall.Errno(5)),
+		}
+		err := &atomicCASOperationError{"exchange", cause}
+		wantIncluded := "operation=exchange atomic_exchange_unsupported_filesystem[" + maxValid + "] required_filesystem=NTFS os_error=5"
+		if got := AtomicCASFailureFacts(err); got != wantIncluded {
+			t.Fatalf("32-char valid filesystem name: got %q, want %q", got, wantIncluded)
+		}
+	})
 }

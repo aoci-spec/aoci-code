@@ -170,6 +170,16 @@ type atomicCASOperationError struct {
 
 func (err *atomicCASOperationError) Unwrap() error { return err.error }
 
+// WrapAtomicCASOperationError attaches a bounded CAS operation name to err so
+// AtomicCASFailureFacts can extract operation, enumerated reason, and errno
+// without copying native error text or filesystem paths.
+func WrapAtomicCASOperationError(operation string, err error) error {
+	if err == nil || operation == "" {
+		return err
+	}
+	return &atomicCASOperationError{operation: operation, error: err}
+}
+
 type unsupportedAtomicExchangeFilesystemError struct {
 	name string
 	error

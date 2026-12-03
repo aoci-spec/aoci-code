@@ -4,9 +4,11 @@ package fs
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -232,6 +234,18 @@ func TestAtomicWriteCASNamesBothFailuresWhenTheLinkFallbackIsRefused(t *testing.
 	if !strings.Contains(err.Error(), "renameat2 refused the exchange flag (invalid argument)") ||
 		!strings.Contains(err.Error(), "link fallback failed: link: file exists") {
 		t.Fatalf("error must name both steps: %v", err)
+	}
+	var errno syscall.Errno
+	if !errors.As(err, &errno) || errno != syscall.EEXIST {
+		t.Fatalf("errors.As(&syscall.Errno) must surface fallback errno EEXIST (%d) before renameat2 EINVAL (%d), got %v",
+			syscall.EEXIST, syscall.EINVAL, errno)
+	}
+	if !errors.Is(err, unix.EINVAL) {
+		t.Fatalf("error must still wrap renameat2 EINVAL for errors.Is: %v", err)
+	}
+	wantFacts := fmt.Sprintf("operation=exchange os_error=%d", syscall.EEXIST)
+	if facts := AtomicCASFailureFacts(err); facts != wantFacts {
+		t.Fatalf("AtomicCASFailureFacts = %q, want %q", facts, wantFacts)
 	}
 	if got := casTestRead(t, path); got != string(original) {
 		t.Fatalf("a refused exchange changed the target: %q", got)

@@ -518,7 +518,13 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 			if after, readErr := os.ReadFile(plan.rc.paths.IndexPath); readErr == nil && indexTextHash(string(after)) == recovery.PreIndexSHA256 {
 				_ = removeRecoveryFile(removeRecoveryPath(root, plan.objectRef))
 			}
-			return &Fail{Code: errWriteConflict, Msg: writeMessage("remove.index_write_failed", localeSafeWriteDetail(err.Error()))}
+			detail := afs.AtomicCASFailureFacts(err)
+			if detail == "" {
+				detail = localeSafeWriteDetail(err.Error())
+			} else {
+				detail = writeMessage("entry.write.localized_detail_with_facts", detail)
+			}
+			return &Fail{Code: errWriteConflict, Msg: writeMessage("remove.index_write_failed", detail)}
 		}
 	} else if volumeSHA != recovery.PostIndexSHA256 {
 		return &Fail{Code: errWriteConflict, Msg: "remove_volume_third_party_conflict"}

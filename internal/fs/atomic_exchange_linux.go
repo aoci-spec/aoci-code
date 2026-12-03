@@ -37,6 +37,22 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+type atomicExchangeFallbackError struct {
+	primitiveErr error
+	fallbackErr  error
+}
+
+func (e *atomicExchangeFallbackError) Error() string {
+	return fmt.Sprintf("renameat2 refused the exchange flag (%v) and the link fallback failed: %v", e.primitiveErr, e.fallbackErr)
+}
+
+// Unwrap puts fallbackErr before primitiveErr so errors.As(&syscall.Errno)
+// extracts the fallback's own errno rather than renameat2's EINVAL/ENOSYS,
+// while errors.Is still matches both failures.
+func (e *atomicExchangeFallbackError) Unwrap() []error {
+	return []error{e.fallbackErr, e.primitiveErr}
+}
+
 func exchangeAtomicPaths(first, second string) error {
 	err := renameat2Exchange(first, second)
 	if err == nil || !renameat2FlagUnsupported(err) {
@@ -45,7 +61,7 @@ func exchangeAtomicPaths(first, second string) error {
 	if fallbackErr := exchangeAtomicPathsByLink(first, second); fallbackErr != nil {
 		// Name both, or a future reader sees only the second failure and cannot
 		// tell that the primitive was refused before the fallback was tried.
-		return fmt.Errorf("renameat2 refused the exchange flag (%w) and the link fallback failed: %w", err, fallbackErr)
+		return &atomicExchangeFallbackError{primitiveErr: err, fallbackErr: fallbackErr}
 	}
 	return nil
 }
