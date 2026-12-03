@@ -2,8 +2,20 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
-## Unreleased
+## v0.2.0-rc11
 
+The eleventh 0.2.0 candidate makes the team configuration forward compatible
+before 0.2.0 final (#242): a save keeps keys this binary does not know, and a
+repository can name the oldest binary allowed to write it. It also lands
+contributor PR #233, so a failed index write reports bounded machine facts
+instead of native text and paths, and the parallel-sibling lock fix held out of
+rc10, whose Windows-only test failure turned out to be the test comparing two
+fixtures that had cut their batches differently.
+
+- Strict JSON readers (`.aoci/curation.json`, receipts, plans, and the team
+  configuration) refuse nesting deeper than 10000 levels before scanning, as
+  `encoding/json` does, so a deeply nested file is rejected at once instead of
+  exhausting memory; duplicate-key checks are unchanged below that depth.
 - Forward-compatible team configuration passthrough and repository generation
   guard (`min_aoci_version`, #242): `.aoci/config.json` now preserves
   unrecognized keys verbatim (in deterministic sorted UTF-8 key order after
