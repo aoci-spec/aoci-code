@@ -13,6 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/aoci-spec/aoci-code/internal/buildinfo"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/textassets"
@@ -161,6 +162,9 @@ func TestMCPGenerationGuardStopsAllWriteToolsAndAllowsAllReadTools(t *testing.T)
 				if auto.Status != autoStatusStopped || auto.NextAction != machinecontract.MaintainActionUpgradeAOCIBinary {
 					t.Fatalf("aoci_maintain (%s) unexpected result: %+v", tc.name, auto)
 				}
+				if auto.Receipt.Version != 2 || auto.Receipt.RootSHA256 == "" || auto.Receipt.CompositeIdentity == "" {
+					t.Fatalf("aoci_maintain (%s) on Volumes v1 must return v2 receipt matching normal maintain, got: %+v", tc.name, auto.Receipt)
+				}
 				if len(auto.Findings) == 0 || !strings.HasPrefix(auto.Findings[0].Message, machinecontract.StatusRepositoryGenerationUnsupported+": ") {
 					t.Fatalf("aoci_maintain (%s) missing generation finding prefix: %+v", tc.name, auto.Findings)
 				}
@@ -233,6 +237,93 @@ func TestMCPGenerationGuardStopsAllWriteToolsAndAllowsAllReadTools(t *testing.T)
 				if strings.Contains(resText(t, resUp), machinecontract.StatusRepositoryGenerationUnsupported) {
 					t.Fatalf("%s must satisfy min_aoci_version=0.3.0: %s", okVer, resText(t, resUp))
 				}
+			}
+		})
+	}
+}
+
+func TestMCPLockedCommitPathsReCheckGenerationGuard(t *testing.T) {
+	prevVer := buildinfo.Version
+	prevLocale := textassets.ActiveLocale()
+	t.Cleanup(func() {
+		buildinfo.Version = prevVer
+		textassets.SetActiveLocale(prevLocale)
+	})
+	textassets.SetActiveLocale(textassets.DefaultLocale)
+	buildinfo.Version = "v0.2.0"
+
+	root := buildLargeCodeCandidateRepo(t, 1)
+	cfgPath := config.FilePath(root)
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfgMap map[string]any
+	if err := json.Unmarshal(raw, &cfgMap); err != nil {
+		t.Fatal(err)
+	}
+	cfgMap["min_aoci_version"] = "0.3.0"
+	stamped, err := json.MarshalIndent(cfgMap, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, append(stamped, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotMCPTree(t, root)
+
+	// 1) Locked batch commit re-checks min_aoci_version under lock.
+	_, _, batchFail := commitAtomicBatchLocked(root, "mcp", &atomicBatchPlan{}, false)
+	if batchFail == nil || batchFail.Code != machinecontract.StatusRepositoryGenerationUnsupported {
+		t.Fatalf("commitAtomicBatchLocked must re-check generation guard, got %+v", batchFail)
+	}
+
+	// 2) Locked volume remove commit re-checks min_aoci_version under lock.
+	removeFail := commitVolumeRemove(root, "mcp", &removePlan{})
+	if removeFail == nil || removeFail.Code != machinecontract.StatusRepositoryGenerationUnsupported {
+		t.Fatalf("commitVolumeRemove must re-check generation guard, got %+v", removeFail)
+	}
+
+	after := snapshotMCPTree(t, root)
+	if len(before) != len(after) {
+		t.Fatalf("locked commit guard refusals changed file count: before=%d after=%d", len(before), len(after))
+	}
+	for rel, sum := range before {
+		if after[rel] != sum {
+			t.Fatalf("locked commit guard refusal mutated %s", rel)
+		}
+	}
+}
+
+func TestMCPLoadConfigErrorsExplainDuplicateKeysAndSizeInBothLocales(t *testing.T) {
+	prevLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { textassets.SetActiveLocale(prevLocale) })
+
+	for _, tc := range []struct {
+		locale     string
+		wantDup    string
+		wantTooBig string
+	}{
+		{textassets.DefaultLocale, "duplicate key", "4 MiB"},
+		{textassets.LegacyLocale, "重复键", "超过 4 MiB"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			textassets.SetActiveLocale(tc.locale)
+
+			rootDup := t.TempDir()
+			_ = os.MkdirAll(filepath.Join(rootDup, ".aoci"), 0o755)
+			_ = os.WriteFile(config.FilePath(rootDup), []byte(`{"locale":"`+tc.locale+`","foo":1,"FOO":2}`+"\n"), 0o644)
+			_, fail := loadMCPConfig(rootDup)
+			if fail == nil || !strings.Contains(fail.Msg, tc.wantDup) || !strings.Contains(fail.Msg, "FOO") {
+				t.Fatalf("locale=%s MCP duplicate key error missing %q/path: %+v", tc.locale, tc.wantDup, fail)
+			}
+
+			rootBig := t.TempDir()
+			_ = os.MkdirAll(filepath.Join(rootBig, ".aoci"), 0o755)
+			_ = os.WriteFile(config.FilePath(rootBig), []byte(`{"locale":"`+tc.locale+`","blob":"`+strings.Repeat("a", (4<<20)+64)+`"}`), 0o644)
+			_, fail = loadMCPConfig(rootBig)
+			if fail == nil || !strings.Contains(fail.Msg, tc.wantTooBig) {
+				t.Fatalf("locale=%s MCP oversize error missing %q: %+v", tc.locale, tc.wantTooBig, fail)
 			}
 		})
 	}

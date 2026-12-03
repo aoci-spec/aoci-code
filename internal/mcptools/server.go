@@ -35,6 +35,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/index"
+	"github.com/aoci-spec/aoci-code/internal/jsonstrict"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/textassets"
 )
@@ -183,6 +184,17 @@ func (loaded *cognitionRepoCtx) legacyRepo() *repoCtx {
 func loadMCPConfig(root string) (*config.Config, *Fail) {
 	cfg, err := config.LoadReadOnly(root)
 	if err != nil {
+		var dupErr *jsonstrict.DuplicateKeyError
+		if errors.As(err, &dupErr) {
+			if dupErr.Conflicts != "" {
+				return nil, &Fail{Code: errIndexInvalid, Msg: mcpMessage("config.error.duplicate_key_fold", dupErr.Path, dupErr.Conflicts), Hint: mcpMessage("mcp.error.invalid_config_hint")}
+			}
+			return nil, &Fail{Code: errIndexInvalid, Msg: mcpMessage("config.error.duplicate_key", dupErr.Path), Hint: mcpMessage("mcp.error.invalid_config_hint")}
+		}
+		var sizeErr *config.TeamConfigSizeError
+		if errors.As(err, &sizeErr) {
+			return nil, &Fail{Code: errIndexInvalid, Msg: mcpMessage("config.error.too_large", sizeErr.Actual, sizeErr.Limit), Hint: mcpMessage("mcp.error.invalid_config_hint")}
+		}
 		return nil, &Fail{Code: errIndexInvalid, Msg: mcpMessage("mcp.error.invalid_config", localeSafeMCPDetail(err.Error())), Hint: mcpMessage("mcp.error.invalid_config_hint")}
 	}
 	return cfg, nil

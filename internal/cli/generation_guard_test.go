@@ -13,6 +13,7 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/buildinfo"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/hooks"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/textassets"
 	"github.com/spf13/cobra"
@@ -262,9 +263,11 @@ func TestCLIGenerationGuardBlocksAllMutatingAndRecoveryCommandsWithZeroWrites(t 
 	assertRepoTreeUnchanged(t, root, before, "index agent guide")
 
 	// Doctor reports all generation guard states accurately (error level + absolute executable path, no dev bypass).
-	exePath, _ := os.Executable()
-	if absExe, absErr := filepath.Abs(exePath); absErr == nil {
-		exePath = absExe
+	// Use hooks.InspectHostBinaryBindings so path normalization (EvalSymlinks + forward slashes)
+	// matches doctor on Linux, macOS (/var -> /private/var), and Windows (C:/...).
+	_, exePath := hooks.InspectHostBinaryBindings(root)
+	if exePath == "" || !filepath.IsAbs(filepath.FromSlash(exePath)) {
+		t.Fatalf("expected absolute normalized executable path from hooks.InspectHostBinaryBindings, got %q", exePath)
 	}
 	for _, tc := range []struct {
 		ver      string
@@ -345,4 +348,140 @@ func TestCLIGenerationGuardBlocksAllMutatingAndRecoveryCommandsWithZeroWrites(t 
 		t.Fatalf("pending-txn scope resume must stop on generation guard, got code=%d out=%s err=%s", code, out.String(), errs.String())
 	}
 	assertRepoTreeUnchanged(t, root, beforePending, "pending-txn scope resume")
+}
+
+func TestCLIGenerationGuardReadOnlyCommandsSucceedWhenLocaleKeyAbsent(t *testing.T) {
+	prevLocale := textassets.ActiveLocale()
+	prevVer := buildinfo.Version
+	t.Cleanup(func() {
+		textassets.SetActiveLocale(prevLocale)
+		buildinfo.Version = prevVer
+	})
+	textassets.SetActiveLocale(textassets.DefaultLocale)
+	buildinfo.Version = "v0.3.0"
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pkg", "a.go"), []byte("package pkg\nfunc A() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errs bytes.Buffer
+	if code := executeCLI([]string{"--repo", root, "init"}, &out, &errs); code != ExitOK {
+		t.Fatalf("init failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "scan"}, &out, &errs); code != ExitOK {
+		t.Fatalf("scan failed (%d): %s %s", code, out.String(), errs.String())
+	}
+
+	// Remove "locale" from config.json and set min_aoci_version higher than running binary.
+	cfgPath := config.FilePath(root)
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfgMap map[string]any
+	if err := json.Unmarshal(raw, &cfgMap); err != nil {
+		t.Fatal(err)
+	}
+	delete(cfgMap, "locale")
+	cfgMap["min_aoci_version"] = "0.3.0"
+	stamped, err := json.MarshalIndent(cfgMap, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, append(stamped, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	buildinfo.Version = "v0.2.0"
+	origCfgBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotRepoTree(t, root)
+
+	for _, tc := range []struct {
+		args       []string
+		allowDrift bool
+		wantNotice bool
+		writesLog  bool
+	}{
+		{[]string{"status", "--json"}, false, true, false},
+		{[]string{"config", "get", "hook_strict"}, false, false, false},
+		{[]string{"config", "list"}, false, false, false},
+		{[]string{"scope", "show"}, false, false, false},
+		{[]string{"index", "header", "show"}, false, false, true},
+		{[]string{"verify", "--json"}, true, true, true},
+	} {
+		out.Reset()
+		errs.Reset()
+		code := executeCLI(append([]string{"--repo", root}, tc.args...), &out, &errs)
+		combined := out.String() + errs.String()
+		if code != ExitOK && !(tc.allowDrift && code == ExitDrift) {
+			t.Fatalf("read-only %v failed on locale-less higher-gen config (code=%d): %s", tc.args, code, combined)
+		}
+		if strings.Contains(combined, "materialize legacy project locale") || strings.Contains(combined, machinecontract.StatusRepositoryGenerationUnsupported) {
+			t.Fatalf("read-only %v must not hit generation guard backfill error: %s", tc.args, combined)
+		}
+		if tc.wantNotice && (!strings.Contains(out.String(), "generation_notice") || !strings.Contains(out.String(), "0.3.0")) {
+			t.Fatalf("read-only %v must surface generation_notice:\n%s", tc.args, out.String())
+		}
+		afterCfgBytes, readErr := os.ReadFile(cfgPath)
+		if readErr != nil || !bytes.Equal(origCfgBytes, afterCfgBytes) {
+			t.Fatalf("read-only %v mutated .aoci/config.json (err=%v)", tc.args, readErr)
+		}
+		if !tc.writesLog {
+			assertRepoTreeUnchanged(t, root, before, "locale-less:"+strings.Join(tc.args, " "))
+		}
+	}
+}
+
+func TestCLIConfigDuplicateAndOversizeErrorsPreserveReasonInBothLocales(t *testing.T) {
+	prevLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { textassets.SetActiveLocale(prevLocale) })
+
+	for _, tc := range []struct {
+		locale     string
+		wantDup    string
+		wantTooBig string
+	}{
+		{textassets.DefaultLocale, "duplicate key", "4 MiB"},
+		{textassets.LegacyLocale, "重复键", "超过 4 MiB"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			textassets.SetActiveLocale(tc.locale)
+
+			rootDup := t.TempDir()
+			_ = os.MkdirAll(filepath.Join(rootDup, ".aoci"), 0o755)
+			_ = os.WriteFile(config.FilePath(rootDup), []byte(`{"locale":"`+tc.locale+`","foo":1,"FOO":2}`+"\n"), 0o644)
+			var out, errs bytes.Buffer
+			code := executeCLI([]string{"--repo", rootDup, "--json", "config", "list"}, &out, &errs)
+			if code != ExitConfig {
+				t.Fatalf("expected ExitConfig on duplicate key, got %d: %s %s", code, out.String(), errs.String())
+			}
+			combined := out.String() + errs.String()
+			if !strings.Contains(combined, tc.wantDup) || !strings.Contains(combined, "FOO") {
+				t.Fatalf("locale=%s duplicate key error was generalized:\n%s", tc.locale, combined)
+			}
+
+			rootBig := t.TempDir()
+			_ = os.MkdirAll(filepath.Join(rootBig, ".aoci"), 0o755)
+			_ = os.WriteFile(config.FilePath(rootBig), []byte(`{"locale":"`+tc.locale+`","blob":"`+strings.Repeat("a", (4<<20)+64)+`"}`), 0o644)
+			out.Reset()
+			errs.Reset()
+			code = executeCLI([]string{"--repo", rootBig, "--json", "config", "list"}, &out, &errs)
+			if code != ExitConfig {
+				t.Fatalf("expected ExitConfig on >4 MiB config, got %d: %s %s", code, out.String(), errs.String())
+			}
+			combined = out.String() + errs.String()
+			if !strings.Contains(combined, tc.wantTooBig) {
+				t.Fatalf("locale=%s oversize error was generalized:\n%s", tc.locale, combined)
+			}
+		})
+	}
 }

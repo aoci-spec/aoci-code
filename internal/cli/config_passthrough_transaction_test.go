@@ -154,3 +154,81 @@ func assertTeamConfigContains(t *testing.T, cfgPath, want string) {
 		t.Fatalf("team config lost unknown key %q:\n%s", want, data)
 	}
 }
+
+// TestKnownObjectRemovalDropsNestedUnknownKeys pins the documented contract
+// that explicitly removing or clearing an optional parent object drops unknown
+// keys nested under that object rather than keeping an empty object, while
+// preserving unrelated unknown keys elsewhere in .aoci/config.json.
+func TestKnownObjectRemovalDropsNestedUnknownKeys(t *testing.T) {
+	previousLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { textassets.SetActiveLocale(previousLocale) })
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pkg", "a.go"), []byte("package pkg\nfunc A() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errs bytes.Buffer
+	if code := executeCLI([]string{"--repo", root, "init"}, &out, &errs); code != ExitOK {
+		t.Fatalf("init failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "scan"}, &out, &errs); code != ExitOK {
+		t.Fatalf("scan failed (%d): %s %s", code, out.String(), errs.String())
+	}
+
+	cfgPath := config.FilePath(root)
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		keepTop    = `"future_keep_top": 7`
+		dropAuto   = `"future_auto": "dropped_with_automation"`
+		dropMig    = `"future_mig": "dropped_with_locale_migration"`
+		migSnippet = `"locale_migration": {"version": 2, "from_locale": "zh-CN", "to_locale": "en-US", "header_pending": true, "header_total": 1, "entry_paths": [], "entry_total": 0, "governance_entry_paths": [], "governance_entry_total": 0, "curation_paths": [], "curation_total": 0, "managed_index_text_pending": false, "managed_index_text_total": 0, "agents_managed_block_pending": false, "agents_managed_block_total": 0, ` + dropMig + `}`
+	)
+	injected := bytes.Replace(raw, []byte(`"mode": "auto"`), []byte(`"mode": "auto", `+dropAuto), 1)
+	injected = bytes.Replace(injected, []byte("\n}\n"), []byte(",\n  "+migSnippet+",\n  "+keepTop+"\n}\n"), 1)
+	if err := os.WriteFile(cfgPath, injected, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) config set automation_mode manual sets cfg.Automation = nil -> drops automation.future_auto,
+	// while keeping top-level and locale_migration unknown keys.
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "config", "set", "automation_mode", "manual"}, &out, &errs); code != ExitOK {
+		t.Fatalf("config set automation_mode manual failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	afterManual, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(afterManual, []byte(`"automation"`)) || bytes.Contains(afterManual, []byte(`future_auto`)) {
+		t.Fatalf("clearing automation must remove automation object and its nested unknown key:\n%s", afterManual)
+	}
+	assertTeamConfigContains(t, cfgPath, keepTop)
+	assertTeamConfigContains(t, cfgPath, dropMig)
+
+	// 2) config set locale en-US (matching cfg.Locale and locale_migration.to_locale)
+	// runs locale_switch_transaction.go which sets cfg.LocaleMigration = nil ->
+	// drops locale_migration.future_mig while preserving unrelated top-level unknown keys.
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "config", "set", "locale", "en-US"}, &out, &errs); code != ExitOK {
+		t.Fatalf("config set locale en-US failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	afterLocale, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(afterLocale, []byte(`"locale_migration"`)) || bytes.Contains(afterLocale, []byte(`future_mig`)) {
+		t.Fatalf("locale switch clearing locale_migration must drop its nested unknown key:\n%s", afterLocale)
+	}
+	assertTeamConfigContains(t, cfgPath, keepTop)
+}

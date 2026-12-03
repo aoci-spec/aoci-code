@@ -82,20 +82,26 @@ Unknown or invalid policy values fail according to the command using them; they
 do not silently weaken a safety boundary.
 
 Team configuration (`.aoci/config.json`) rejects duplicate and case-colliding
-keys, non-object top-level values, trailing JSON tokens, and oversized payloads.
-Unrecognized keys read from `.aoci/config.json` at the top level and inside
-every nested object-typed configuration struct (`ai`, `overview_delivery`,
-`automation`, `locale_migration`, `managed_scope`,
+keys at any nesting level, non-object top-level values, trailing JSON tokens,
+nesting deeper than 10000 containers, and payloads exceeding 4 MiB on both read
+and write. Presence of the `locale` key is detected case-insensitively to match
+struct decoding. Unrecognized keys read from `.aoci/config.json` at the top
+level and inside every nested object-typed configuration struct (`ai`,
+`overview_delivery`, `automation`, `locale_migration`, `managed_scope`,
 `managed_scope.approval_thresholds`, `cognition_budget`,
 `cognition_budget.whole_index`) are preserved verbatim in their raw JSON value
 bytes and written deterministically after known fields in sorted UTF-8 key order
-across `Save`, `MarshalBase`, `config set`, and CAS transactions. Objects inside
-arrays (`database_sources`, `managed_scope.rules`, `cognition_budget.r`,
-`cognition_budget.s`) normalize only their defined fields because array elements
-may be reordered or replaced without a uniform immutable key. Configurations
-with no unknown keys serialize byte-for-byte identically to prior releases.
-Preserved unknown keys never enter any cognition, scope, budget, or overview
-identity.
+across `Save`, `MarshalBase`, `config set`, and CAS transactions. When an
+explicit known edit removes or clears an optional parent object (such as
+`aoci config set automation_mode manual`/`legacy` clearing `automation`, or a
+locale switch clearing `locale_migration`), unknown keys nested inside that
+removed object are deleted along with it; an empty object containing only
+unknown keys is not retained. Objects inside arrays (`database_sources`,
+`managed_scope.rules`, `cognition_budget.r`, `cognition_budget.s`) normalize
+only their defined fields because array elements may be reordered or replaced
+without a uniform immutable key. Configurations with no unknown keys serialize
+byte-for-byte identically to prior releases. Preserved unknown keys never enter
+any cognition, scope, budget, or overview identity.
 
 `min_aoci_version` is an optional, team-owned top-level string naming the
 minimum AOCI release version required to mutate the repository (for example

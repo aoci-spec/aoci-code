@@ -2,6 +2,8 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/aoci-spec/aoci-code/internal/buildinfo"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 func TestReleaseVersionOrderingMatchesUpgradeAxis(t *testing.T) {
@@ -207,6 +210,69 @@ func TestCheckGenerationGuardReadOnlyOutcomesAndZeroWrites(t *testing.T) {
 		after, _ := os.ReadFile(FilePath(root))
 		if !bytes.Equal(orig, after) {
 			t.Fatal("blocked Save modified config.json")
+		}
+	})
+
+	t.Run("case_variant_min_aoci_version_key_enforced", func(t *testing.T) {
+		for _, key := range []string{"Min_AOCI_Version", "MIN_AOCI_VERSION", "min_Aoci_Version"} {
+			root := t.TempDir()
+			_ = os.MkdirAll(filepath.Join(root, DirName), 0o755)
+			raw := []byte(`{"version":2,"locale":"en-US","` + key + `":"0.3.0"}` + "\n")
+			_ = os.WriteFile(FilePath(root), raw, 0o644)
+
+			check, err := CheckGenerationGuardReadOnly(root, "v0.2.0")
+			if err != nil {
+				t.Fatalf("key=%s unexpected err: %v", key, err)
+			}
+			if check.Status != GenerationStatusBlocked || !check.Blocked() || check.Required != "0.3.0" {
+				t.Fatalf("key=%s must be recognized as min_aoci_version, got %+v", key, check)
+			}
+		}
+	})
+
+	t.Run("save_to_path_cas_enforces_guard", func(t *testing.T) {
+		prev := buildinfo.Version
+		buildinfo.Version = "v0.2.0"
+		t.Cleanup(func() { buildinfo.Version = prev })
+
+		root := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(root, DirName), 0o755)
+		orig := []byte(`{"version":2,"locale":"en-US","min_aoci_version":"0.3.0"}` + "\n")
+		target := FilePath(root)
+		_ = os.WriteFile(target, orig, 0o644)
+		sum := sha256.Sum256(orig)
+
+		err := saveToPathCAS(target, DefaultConfig(), hex.EncodeToString(sum[:]))
+		if !errors.Is(err, ErrRepositoryGenerationUnsupported) {
+			t.Fatalf("saveToPathCAS over higher-gen config must fail closed, got %v", err)
+		}
+		after, _ := os.ReadFile(target)
+		if !bytes.Equal(orig, after) {
+			t.Fatal("blocked saveToPathCAS modified config.json")
+		}
+	})
+
+	t.Run("load_skips_legacy_locale_backfill_when_guard_blocked", func(t *testing.T) {
+		prev := buildinfo.Version
+		buildinfo.Version = "v0.2.0"
+		t.Cleanup(func() { buildinfo.Version = prev })
+
+		root := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(root, DirName), 0o755)
+		orig := []byte(`{"version":1,"min_aoci_version":"0.3.0"}` + "\n")
+		target := FilePath(root)
+		_ = os.WriteFile(target, orig, 0o644)
+
+		cfg, err := Load(root)
+		if err != nil {
+			t.Fatalf("Load on higher-gen config without locale must not fail on backfill: %v", err)
+		}
+		if cfg.Locale != textassets.LegacyLocale {
+			t.Fatalf("expected legacy locale %q in memory, got %q", textassets.LegacyLocale, cfg.Locale)
+		}
+		after, _ := os.ReadFile(target)
+		if !bytes.Equal(orig, after) {
+			t.Fatal("Load wrote back to config.json while generation guard was blocked")
 		}
 	})
 }

@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,11 +13,52 @@ import (
 	"sync"
 
 	"github.com/aoci-spec/aoci-code/internal/jsonstrict"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
-// maxTeamConfigBytes bounds .aoci/config.json reads so a hostile multi-megabyte
-// payload cannot exhaust memory during configuration parsing.
+// maxTeamConfigBytes bounds .aoci/config.json reads and writes so a hostile
+// multi-megabyte payload cannot exhaust memory or produce an unreadable file.
 const maxTeamConfigBytes = 4 << 20
+
+// TeamConfigSizeError reports that .aoci/config.json exceeds maxTeamConfigBytes
+// (4 MiB) on either read or write.
+type TeamConfigSizeError struct {
+	Path   string
+	Actual int
+	Limit  int
+}
+
+func (e *TeamConfigSizeError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if msg, err := textassets.Message(textassets.ActiveLocale(), "config.error.too_large", e.Actual, e.Limit); err == nil {
+		return msg
+	}
+	return fmt.Sprintf("Team configuration exceeds 4 MiB (%d bytes > %d bytes limit).", e.Actual, e.Limit)
+}
+
+type teamConfigDuplicateKeyError struct {
+	dup *jsonstrict.DuplicateKeyError
+}
+
+func (e *teamConfigDuplicateKeyError) Unwrap() error { return e.dup }
+
+func (e *teamConfigDuplicateKeyError) Error() string {
+	if e == nil || e.dup == nil {
+		return ""
+	}
+	if e.dup.Conflicts != "" {
+		if msg, err := textassets.Message(textassets.ActiveLocale(), "config.error.duplicate_key_fold", e.dup.Path, e.dup.Conflicts); err == nil {
+			return msg
+		}
+		return fmt.Sprintf("Team configuration JSON contains duplicate key %s (conflicts with %s differing only in case).", e.dup.Path, e.dup.Conflicts)
+	}
+	if msg, err := textassets.Message(textassets.ActiveLocale(), "config.error.duplicate_key", e.dup.Path); err == nil {
+		return msg
+	}
+	return fmt.Sprintf("Team configuration JSON contains duplicate key %s.", e.dup.Path)
+}
 
 type knownStructField struct {
 	canonicalName string
@@ -116,7 +158,7 @@ func readTeamConfigFile(configPath string) ([]byte, error) {
 		return nil, err
 	}
 	if len(data) > maxTeamConfigBytes {
-		return nil, fmt.Errorf("configuration file %s exceeds maximum size (%d bytes)", configPath, maxTeamConfigBytes)
+		return nil, &TeamConfigSizeError{Path: configPath, Actual: len(data), Limit: maxTeamConfigBytes}
 	}
 	return data, nil
 }
@@ -131,9 +173,23 @@ func readTeamConfigFile(configPath string) ([]byte, error) {
 // array elements may be reordered, replaced, or lack a uniform immutable key.
 func decodeTeamConfigBytes(configPath string, data []byte, cfg *Config) (bool, error) {
 	if len(data) > maxTeamConfigBytes {
-		return false, fmt.Errorf("configuration file %s exceeds maximum size (%d bytes)", configPath, maxTeamConfigBytes)
+		return false, &TeamConfigSizeError{Path: configPath, Actual: len(data), Limit: maxTeamConfigBytes}
+	}
+	// Run stdlib JSON validation first so deeply nested payloads (>10000
+	// containers) and syntax errors fail immediately in O(n) time before any
+	// recursive scan.
+	if !json.Valid(data) {
+		var probe any
+		if err := json.Unmarshal(data, &probe); err != nil {
+			return false, fmt.Errorf("configuration JSON is invalid %s (check the file): %w", configPath, err)
+		}
+		return false, fmt.Errorf("configuration JSON is invalid %s (check the file)", configPath)
 	}
 	if err := jsonstrict.RejectDuplicateKeysFold(data); err != nil {
+		var dup *jsonstrict.DuplicateKeyError
+		if errors.As(err, &dup) {
+			return false, &teamConfigDuplicateKeyError{dup: dup}
+		}
 		return false, fmt.Errorf("configuration JSON is invalid %s (check the file): %w", configPath, err)
 	}
 	trimmed := bytes.TrimSpace(data)
@@ -306,15 +362,20 @@ func marshalBase(cfg *Config) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("configuration serialization failed: %w", err)
 	}
+	var encoded []byte
 	if len(cfg.unknownObjectFields) == 0 {
-		return append(known, '\n'), nil
+		encoded = append(known, '\n')
+	} else {
+		var out bytes.Buffer
+		out.Grow(len(known) + 128)
+		if err := emitMergedJSONObject(known, "", 0, cfg.unknownObjectFields, &out); err != nil {
+			return nil, fmt.Errorf("configuration serialization failed: %w", err)
+		}
+		out.WriteByte('\n')
+		encoded = out.Bytes()
 	}
-
-	var out bytes.Buffer
-	out.Grow(len(known) + 128)
-	if err := emitMergedJSONObject(known, "", 0, cfg.unknownObjectFields, &out); err != nil {
-		return nil, fmt.Errorf("configuration serialization failed: %w", err)
+	if len(encoded) > maxTeamConfigBytes {
+		return nil, &TeamConfigSizeError{Actual: len(encoded), Limit: maxTeamConfigBytes}
 	}
-	out.WriteByte('\n')
-	return out.Bytes(), nil
+	return encoded, nil
 }

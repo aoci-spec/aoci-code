@@ -49,6 +49,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aoci-spec/aoci-code/internal/buildinfo"
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
 	"github.com/aoci-spec/aoci-code/internal/fs"
@@ -671,6 +672,10 @@ func applyTeamJSONFile(repoRoot string, cfg *Config, materializeLegacyLocale boo
 			}
 			return nil
 		}
+		var sizeErr *TeamConfigSizeError
+		if errors.As(err, &sizeErr) {
+			return err
+		}
 		return fmt.Errorf("read configuration file %s: %w", configPath, err)
 	}
 
@@ -689,7 +694,7 @@ func applyTeamJSONFile(repoRoot string, cfg *Config, materializeLegacyLocale boo
 	if err := normalizeAutomationConfig(cfg); err != nil {
 		return fmt.Errorf("team automation configuration is invalid %s: %w", configPath, err)
 	}
-	if materializeLegacyLocale {
+	if materializeLegacyLocale && !EvaluateGenerationGuard(cfg, buildinfo.Version).Blocked() {
 		// Locale resolution can run before the scan lock. Bind this upgrade to
 		// the bytes it read so it cannot overwrite a concurrent policy edit.
 		digest := sha256.Sum256(data)
@@ -846,6 +851,10 @@ func loadBaseSnapshot(repoRoot string) (*Config, string, error) {
 	path := FilePath(repoRoot)
 	data, err := readTeamConfigFile(path)
 	if err != nil {
+		var sizeErr *TeamConfigSizeError
+		if errors.As(err, &sizeErr) {
+			return nil, "", err
+		}
 		return nil, "", fmt.Errorf("read configuration file %s: %w", path, err)
 	}
 	cfg := DefaultConfig()
@@ -1153,20 +1162,23 @@ func saveToPath(
 	if err := checkGenerationGuardBeforeConfigWrite(targetPath, cfg); err != nil {
 		return err
 	}
+	data, err := marshalBase(cfg)
+	if err != nil {
+		var sizeErr *TeamConfigSizeError
+		if errors.As(err, &sizeErr) {
+			return err
+		}
+		return fmt.Errorf(
+			"配置序列化失败: %w",
+			err,
+		)
+	}
 	if err := os.MkdirAll(
 		dirPath(repoRoot),
 		0o755,
 	); err != nil {
 		return fmt.Errorf(
 			"创建 .aoci 目录失败: %w",
-			err,
-		)
-	}
-
-	data, err := marshalBase(cfg)
-	if err != nil {
-		return fmt.Errorf(
-			"配置序列化失败: %w",
 			err,
 		)
 	}

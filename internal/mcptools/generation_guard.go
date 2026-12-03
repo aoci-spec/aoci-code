@@ -97,19 +97,16 @@ func generationGuardFail(check config.GenerationCheck) *Fail {
 
 // handleGenerationGuardMaintain mirrors handleLegacyReadOnlyMaintain for
 // aoci_maintain when blocked by min_aoci_version, performing zero writes
-// (not even to the Ledger).
+// (not even to the Ledger) while returning the same receipt shape (Volumes v2
+// or Legacy v1) as ordinary stopped maintain responses.
 func handleGenerationGuardMaintain(root, mcpServiceVersion string, check config.GenerationCheck) *mcp.CallToolResult {
 	start := time.Now()
-	indexText := ""
-	if repository, fail := loadRepoCtx(root); fail == nil {
-		indexText = repository.text
-	}
 	msg := formatMCPGenerationGuardMessage(check)
 	return textResult(renderAutoResult(autoResult{
 		Version: 1,
 		Status:  autoStatusStopped,
 		Aligned: false,
-		Receipt: newCognitionReceipt(root, mcpServiceVersion, indexText, cognitionScopeRepositoryFull),
+		Receipt: currentWriteCognitionReceipt(root, mcpServiceVersion),
 		Metrics: autoMetrics{DeterministicMs: elapsedMilliseconds(start), AOCIToolCalls: 1},
 		Findings: machineFindings{genericMachineFinding(
 			machinecontract.StatusRepositoryGenerationUnsupported,

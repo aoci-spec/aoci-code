@@ -341,3 +341,54 @@ func TestFoldKeyMatchesEqualFold(
 		}
 	}
 }
+
+func TestRejectDuplicateKeysDepthLimit(t *testing.T) {
+	t.Run("rejects_1_5m_nested_arrays_quickly", func(t *testing.T) {
+		const depth = 1_500_000
+		payload := make([]byte, 0, depth*2)
+		for i := 0; i < depth; i++ {
+			payload = append(payload, '[')
+		}
+		for i := 0; i < depth; i++ {
+			payload = append(payload, ']')
+		}
+		for _, fn := range []func([]byte) error{RejectDuplicateKeys, RejectDuplicateKeysFold} {
+			err := fn(payload)
+			if !errors.Is(err, ErrMaxDepthExceeded) {
+				t.Fatalf("expected ErrMaxDepthExceeded for %d-deep array, got %v", depth, err)
+			}
+		}
+	})
+
+	t.Run("rejects_10001_nested_arrays_and_objects", func(t *testing.T) {
+		arr := []byte(strings.Repeat("[", MaxNestingDepth+1) + strings.Repeat("]", MaxNestingDepth+1))
+		obj := []byte(strings.Repeat(`{"a":`, MaxNestingDepth+1) + `1` + strings.Repeat(`}`, MaxNestingDepth+1))
+		for _, payload := range [][]byte{arr, obj} {
+			if err := RejectDuplicateKeys(payload); !errors.Is(err, ErrMaxDepthExceeded) {
+				t.Fatalf("RejectDuplicateKeys expected ErrMaxDepthExceeded, got %v", err)
+			}
+			if err := RejectDuplicateKeysFold(payload); !errors.Is(err, ErrMaxDepthExceeded) {
+				t.Fatalf("RejectDuplicateKeysFold expected ErrMaxDepthExceeded, got %v", err)
+			}
+		}
+	})
+
+	t.Run("allows_10000_nested_and_detects_duplicate_at_limit", func(t *testing.T) {
+		arr := []byte(strings.Repeat("[", MaxNestingDepth) + strings.Repeat("]", MaxNestingDepth))
+		if err := RejectDuplicateKeys(arr); err != nil {
+			t.Fatalf("depth %d valid array must pass RejectDuplicateKeys, got %v", MaxNestingDepth, err)
+		}
+		if err := RejectDuplicateKeysFold(arr); err != nil {
+			t.Fatalf("depth %d valid array must pass RejectDuplicateKeysFold, got %v", MaxNestingDepth, err)
+		}
+		obj := []byte(strings.Repeat(`{"a":`, MaxNestingDepth-1) + `{"k":1,"K":2}` + strings.Repeat(`}`, MaxNestingDepth-1))
+		if err := RejectDuplicateKeys(obj); err != nil {
+			t.Fatalf("depth %d object without exact dup must pass RejectDuplicateKeys, got %v", MaxNestingDepth, err)
+		}
+		var dup *DuplicateKeyError
+		err := RejectDuplicateKeysFold(obj)
+		if !errors.As(err, &dup) || !strings.HasSuffix(dup.Path, ".K") || !strings.HasSuffix(dup.Conflicts, ".k") {
+			t.Fatalf("depth %d case collision must be reported, got %v", MaxNestingDepth, err)
+		}
+	})
+}

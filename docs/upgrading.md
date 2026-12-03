@@ -266,7 +266,17 @@ nested object-typed configuration struct (`ai`, `overview_delivery`,
 `cognition_budget.whole_index`) so a slightly older binary does not strip a
 newer release's team configuration keys on an unrelated write. Unrecognized keys
 do not enter any policy, scope, budget, or overview identity, and configurations
-without them keep the exact bytes written by prior releases.
+without them keep the exact bytes written by prior releases. When an explicit
+known edit removes or clears an optional parent object (for example
+`aoci config set automation_mode manual`/`legacy` clearing `automation`, or a
+locale switch clearing `locale_migration`), unknown keys nested inside that
+removed object are deleted with it rather than retaining an empty object.
+
+Team configuration validation is stricter on both reads and writes:
+`.aoci/config.json` rejects duplicate keys and case-colliding keys at any
+nesting level, rejects payloads exceeding 4 MiB (never writing a file that cannot
+be read back), and detects the `locale` key case-insensitively to match Go
+struct decoding.
 
 Future releases may also set an optional top-level `min_aoci_version` string
 (for example `"0.3.0"` or `"v0.2.0-rc10"`) in `.aoci/config.json` when a
@@ -279,9 +289,13 @@ malformed values fail closed), every mutating and transaction-recovery CLI
 command and every write-capable MCP tool stops before modifying any file and
 reports `repository_generation_unsupported` along with the required version, the
 running version, absolute-path upgrade guidance, and links to `docs/install.md`
-and this guide. Read-only commands (`status`, `verify`, `doctor`) and read-only
-MCP tools (`aoci_overview`, etc.) continue to work while surfacing a low-version
-notice, and `aoci doctor` reports an error-level finding with its standard
-non-zero exit code.
+and this guide. Read-only commands (`status`, `verify`, `doctor`, `config get`,
+`config list`, `scope show`, `index header show`) and read-only MCP tools
+(`aoci_overview`, etc.) continue to work without backfilling legacy `locale`
+while surfacing a low-version notice, and `aoci doctor` reports an error-level
+finding with its standard non-zero exit code. Known limitation: CLI write
+commands evaluate `min_aoci_version` once before taking repository locks (direct
+team-config saves re-check before replacing `.aoci/config.json`), rather than
+re-checking inside every CLI command's lock hold.
 
 Do not regenerate `aoci.txt`, delete `.aoci`, or force a Baseline update merely because the executable changed. If a future version requires persistent-data migration, its release notes must state the schema boundary, automatic and manual steps, rollback constraints, and tests. In the absence of such notes, treat an unexplained migration request as a stop condition.

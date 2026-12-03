@@ -35,6 +35,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
+	"github.com/aoci-spec/aoci-code/internal/jsonstrict"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/textassets"
 	"github.com/spf13/cobra"
@@ -799,6 +800,17 @@ func localizedCLIErrorMessage(err error, code int) string {
 		if !errors.As(err, &exitErr) || exitErr.MachineCode == "" || exitErr.MachineCode == machinecontract.ErrorCodeIndexLockTimeout {
 			return formatCLILockTimeoutMessage(err)
 		}
+	}
+	var dupErr *jsonstrict.DuplicateKeyError
+	if errors.As(err, &dupErr) {
+		if dupErr.Conflicts != "" {
+			return cliMessage("config.error.duplicate_key_fold", dupErr.Path, dupErr.Conflicts)
+		}
+		return cliMessage("config.error.duplicate_key", dupErr.Path)
+	}
+	var sizeErr *config.TeamConfigSizeError
+	if errors.As(err, &sizeErr) {
+		return cliMessage("config.error.too_large", sizeErr.Actual, sizeErr.Limit)
 	}
 	message := err.Error()
 	if exit, ok := err.(*ExitError); ok && exit.Msg != "" && exit.renderedLocale == textassets.ActiveLocale() {

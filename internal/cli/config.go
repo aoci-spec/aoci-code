@@ -39,7 +39,7 @@ func init() {
 			}
 			cfg, err := config.Load(root)
 			if err != nil {
-				return &ExitError{Code: ExitConfig, Msg: err.Error()}
+				return &ExitError{Code: ExitConfig, Msg: err.Error(), Err: err}
 			}
 			if flagJSON {
 				return writePlannerJSON(cmd, cfg)
@@ -64,7 +64,7 @@ func init() {
 			}
 			cfg, err := config.Load(root)
 			if err != nil {
-				return &ExitError{Code: ExitConfig, Msg: err.Error()}
+				return &ExitError{Code: ExitConfig, Msg: err.Error(), Err: err}
 			}
 
 			value, ok := configValue(cfg, args[0], flagJSON)
@@ -97,7 +97,7 @@ func init() {
 			}
 			cfg, err := config.LoadBase(root)
 			if err != nil {
-				return &ExitError{Code: ExitConfig, Msg: err.Error()}
+				return &ExitError{Code: ExitConfig, Msg: err.Error(), Err: err}
 			}
 
 			key, value := args[0], args[1]

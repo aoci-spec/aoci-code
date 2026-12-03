@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,8 +11,10 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
+	"github.com/aoci-spec/aoci-code/internal/jsonstrict"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/managedscope"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 func TestMarshalBaseAndSaveWithoutUnknownKeysMatchLegacyJSONByteForByte(t *testing.T) {
@@ -579,6 +582,121 @@ func TestTeamConfigRejectsMaliciousInputsAndLeavesLocalBehaviorUnchanged(t *test
 		}
 		if !strings.Contains(string(localBytes), `"local_custom": 123`) {
 			t.Fatalf("SaveLocal must preserve existing local unknown keys:\n%s", localBytes)
+		}
+	})
+
+	t.Run("deep_nesting_rejected_quickly_and_valid_depth_preserved", func(t *testing.T) {
+		for _, depth := range []int{jsonstrict.MaxNestingDepth + 1, 1_500_000} {
+			root := t.TempDir()
+			_ = os.MkdirAll(filepath.Join(root, DirName), 0o755)
+			payload := make([]byte, 0, depth*2+64)
+			payload = append(payload, `{"locale":"en-US","deep":`...)
+			for i := 0; i < depth; i++ {
+				payload = append(payload, '[')
+			}
+			for i := 0; i < depth; i++ {
+				payload = append(payload, ']')
+			}
+			payload = append(payload, '}')
+			_ = os.WriteFile(FilePath(root), payload, 0o644)
+			if _, err := LoadBase(root); err == nil {
+				t.Fatalf("depth %d nested unknown value must be rejected", depth)
+			}
+		}
+
+		// Valid nesting within the 10000 limit still round-trips verbatim.
+		root := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(root, DirName), 0o755)
+		const safeDepth = 256
+		val := strings.Repeat("[", safeDepth) + strings.Repeat("]", safeDepth)
+		_ = os.WriteFile(FilePath(root), []byte(`{"locale":"en-US","deep":`+val+`}`+"\n"), 0o644)
+		cfg, err := LoadBase(root)
+		if err != nil {
+			t.Fatalf("valid %d-deep config must load: %v", safeDepth, err)
+		}
+		out, err := MarshalBase(cfg)
+		if err != nil {
+			t.Fatalf("MarshalBase failed: %v", err)
+		}
+		if !strings.Contains(string(out), `"deep": `+val) {
+			t.Fatalf("valid %d-deep unknown value was not preserved", safeDepth)
+		}
+	})
+
+	t.Run("write_side_size_limit_refuses_with_zero_writes", func(t *testing.T) {
+		root := t.TempDir()
+		cfg := DefaultConfig()
+		cfg.unknownObjectFields = map[string]map[string]json.RawMessage{
+			"": {"huge": json.RawMessage(`"` + strings.Repeat("x", maxTeamConfigBytes) + `"`)},
+		}
+		var sizeErr *TeamConfigSizeError
+		if _, err := MarshalBase(cfg); !errors.As(err, &sizeErr) {
+			t.Fatalf("MarshalBase must reject >4 MiB payload with TeamConfigSizeError, got %v", err)
+		}
+		if err := Save(root, cfg); !errors.As(err, &sizeErr) {
+			t.Fatalf("Save must reject >4 MiB payload with TeamConfigSizeError, got %v", err)
+		}
+		if _, statErr := os.Stat(FilePath(root)); !os.IsNotExist(statErr) {
+			t.Fatalf("oversized Save must perform zero writes, stat err=%v", statErr)
+		}
+		// Existing config.json must stay untouched when Save exceeds 4 MiB.
+		if err := Save(root, DefaultConfig()); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(FilePath(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Save(root, cfg); !errors.As(err, &sizeErr) {
+			t.Fatalf("oversized overwrite must fail with TeamConfigSizeError, got %v", err)
+		}
+		after, err := os.ReadFile(FilePath(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatal("oversized Save modified existing config.json")
+		}
+	})
+
+	t.Run("localized_errors_explain_duplicate_keys_and_4mib_limit", func(t *testing.T) {
+		prev := textassets.ActiveLocale()
+		t.Cleanup(func() { textassets.SetActiveLocale(prev) })
+
+		for _, tc := range []struct {
+			locale     string
+			wantDup    string
+			wantFold   string
+			wantTooBig string
+		}{
+			{textassets.DefaultLocale, "duplicate key", "differing only in case", "4 MiB"},
+			{textassets.LegacyLocale, "重复键", "仅大小写不同", "超过 4 MiB"},
+		} {
+			textassets.SetActiveLocale(tc.locale)
+
+			rootDup := t.TempDir()
+			_ = os.MkdirAll(filepath.Join(rootDup, DirName), 0o755)
+			_ = os.WriteFile(FilePath(rootDup), []byte(`{"locale":"en-US","ai":{"k":1,"k":2}}`), 0o644)
+			_, err := LoadReadOnly(rootDup)
+			if err == nil || !strings.Contains(err.Error(), tc.wantDup) || !strings.Contains(err.Error(), "ai.k") {
+				t.Fatalf("locale=%s exact dup error missing %q/path: %v", tc.locale, tc.wantDup, err)
+			}
+
+			rootFold := t.TempDir()
+			_ = os.MkdirAll(filepath.Join(rootFold, DirName), 0o755)
+			_ = os.WriteFile(FilePath(rootFold), []byte(`{"locale":"en-US","ai":{"foo":1,"FOO":2}}`), 0o644)
+			_, err = LoadReadOnly(rootFold)
+			if err == nil || !strings.Contains(err.Error(), tc.wantDup) || !strings.Contains(err.Error(), tc.wantFold) || !strings.Contains(err.Error(), "ai.FOO") {
+				t.Fatalf("locale=%s fold dup error missing %q/%q/path: %v", tc.locale, tc.wantDup, tc.wantFold, err)
+			}
+
+			rootBig := t.TempDir()
+			_ = os.MkdirAll(filepath.Join(rootBig, DirName), 0o755)
+			_ = os.WriteFile(FilePath(rootBig), []byte(`{"locale":"en-US","blob":"`+strings.Repeat("a", maxTeamConfigBytes+16)+`"}`), 0o644)
+			_, err = LoadReadOnly(rootBig)
+			if err == nil || !strings.Contains(err.Error(), tc.wantTooBig) {
+				t.Fatalf("locale=%s oversize error missing %q: %v", tc.locale, tc.wantTooBig, err)
+			}
 		}
 	})
 }

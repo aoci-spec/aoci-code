@@ -64,6 +64,12 @@ func FuzzRejectDuplicateKeys(f *testing.F) {
 		err := RejectDuplicateKeys(data)
 		var duplicate *DuplicateKeyError
 		if err != nil {
+			if errors.Is(err, ErrMaxDepthExceeded) {
+				if json.Valid(data) {
+					t.Fatalf("valid JSON was rejected for max depth: %v", err)
+				}
+				return
+			}
 			if !errors.As(err, &duplicate) {
 				t.Fatalf("unexpected error type %T: %v", err, err)
 			}
@@ -116,6 +122,12 @@ func FuzzRejectDuplicateKeysFold(f *testing.F) {
 		err := RejectDuplicateKeysFold(data)
 		var duplicate *DuplicateKeyError
 		if err != nil {
+			if errors.Is(err, ErrMaxDepthExceeded) {
+				if json.Valid(data) {
+					t.Fatalf("valid JSON was rejected for max depth: %v", err)
+				}
+				return
+			}
 			if !errors.As(err, &duplicate) {
 				t.Fatalf("unexpected error type %T: %v", err, err)
 			}

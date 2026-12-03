@@ -12,15 +12,25 @@ All notable public changes to AOCI-CODE will be documented in this file.
   `locale_migration`, `managed_scope`, `managed_scope.approval_thresholds`,
   `cognition_budget`, `cognition_budget.whole_index`) across `Save`,
   `MarshalBase`, `config set`, and CAS transactions, while leaving existing
-  configurations without unknown keys byte-identical. Optional team-owned
-  `min_aoci_version` (never written by 0.2.0, excluded from all identities;
-  behavior is unchanged when absent) stops every mutating and
-  transaction-recovery CLI command and write-capable MCP tool with
-  `repository_generation_unsupported` and zero writes when the running binary
-  (including `git describe` development builds compared by base tag, or
-  unparseable version strings) does not satisfy the required release or when
-  the value is malformed. Read-only entry points (`aoci_overview`, `status`,
-  `verify`, `doctor`) continue to work and surface the low-version notice;
+  configurations without unknown keys byte-identical. When an explicit known
+  edit removes or clears an optional parent object (such as
+  `aoci config set automation_mode manual`/`legacy` clearing `automation`, or a
+  locale switch clearing `locale_migration`), unknown keys nested inside that
+  removed object are deleted with it rather than retaining an empty object.
+  Team configuration parsing and saving now strictly reject duplicate keys and
+  case-colliding keys at any nesting level, JSON nesting deeper than 10000
+  levels, and payloads exceeding 4 MiB (on both read and write, with zero
+  writes on refusal), and detect the `locale` key case-insensitively to match
+  struct decoding. Optional team-owned `min_aoci_version` (never written by
+  0.2.0, excluded from all identities; behavior is unchanged when absent) stops
+  every mutating and transaction-recovery CLI command and write-capable MCP
+  tool with `repository_generation_unsupported` and zero writes when the
+  running binary (including `git describe` development builds compared by base
+  tag, or unparseable version strings) does not satisfy the required release or
+  when the value is malformed. Read-only entry points (`aoci_overview`,
+  `status`, `verify`, `doctor`, `config get/list`, `scope show`,
+  `index header show`) continue to work (skipping legacy `locale`
+  materialization when blocked) and surface the low-version notice;
   `aoci doctor` reports an error-level finding with absolute-path upgrade
   guidance and exits non-zero.
 - When a guarded filesystem operation inside `AtomicWriteCAS` fails (resolving
