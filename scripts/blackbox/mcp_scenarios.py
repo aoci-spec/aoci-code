@@ -930,21 +930,30 @@ def group_c():
                 recovered = True; break
             time.sleep(8.0 if lock_window else 0.3)
         al, v = fixture_aligned(fx)
-        if not (al and recovered):
-            wedged.append(f"it{it}: aligned={al}")
+        strays = sorted(
+            name for name in os.listdir(fx)
+            if name.startswith(".aoci-tmp-") or ".aoci-cas." in name
+        )
+        if not (al and recovered) or strays:
+            wedged.append(f"it{it}: aligned={al} strays={strays}")
             break
     record(g, "C2.kill-during-apply-x6", "PASS" if not wedged else "FAIL",
-           "all iterations recovered to aligned via public surfaces" if not wedged else "; ".join(wedged))
+           "all iterations recovered to aligned with no root strays" if not wedged else "; ".join(wedged))
 
-    # C3: crash-left atomic staging files (.aoci-tmp-*) must be hard-excluded by
-    # Safe Inventory (never reported as missing/unbaselined or candidates), and
-    # recovery during the next aoci_update_entry must delete the proven
-    # target-bound staging file while leaving an untagged file untouched.
+    # C3: crash-left atomic staging and CAS exchange files must be hard-excluded
+    # by Safe Inventory (never reported as missing/unbaselined or candidates),
+    # and recovery during the next aoci_update_entry must delete a content-proven
+    # target-bound staging file while leaving unrelated content and untagged
+    # files untouched.
     code_tag = hashlib.sha256(b"aoci.code.txt").hexdigest()[:12]
     bound_tmp = os.path.join(fx, f".aoci-tmp-{code_tag}-987654321")
+    unrelated_bound_tmp = os.path.join(fx, f".aoci-tmp-{code_tag}-222333")
     untagged_tmp = os.path.join(fx, ".aoci-tmp-123456789")
+    dummy_sha = "0" * 64
     with open(bound_tmp, "w", encoding="utf-8") as f:
-        f.write("#AOCI-CODE-VOLUME: 1\n")
+        json.dump({"target": "aoci.code.txt", "expected_sha256": dummy_sha, "new_sha256": dummy_sha}, f)
+    with open(unrelated_bound_tmp, "w", encoding="utf-8") as f:
+        f.write("unrelated user bytes\n")
     with open(untagged_tmp, "w", encoding="utf-8") as f:
         f.write("untagged leftover\n")
     s3 = None
@@ -955,14 +964,20 @@ def group_c():
         cands_before = [c.get("path", "") for c in (m3.get("candidates") or [])]
         _, ex_b_out, _, _ = cli(fx, "--json", "scope", "explain", os.path.basename(bound_tmp))
         _, ex_u_out, _, _ = cli(fx, "--json", "scope", "explain", os.path.basename(untagged_tmp))
+        _, ex_i_out, _, _ = cli(fx, "--json", "scope", "explain", "aoci.code.txt.aoci-cas.intent")
+        _, ex_c_out, _, _ = cli(fx, "--json", "scope", "explain", "aoci.code.txt.aoci-cas-conflict.abcdef123456.1")
         ex_b = ex_b_out if isinstance(ex_b_out, dict) else {}
         ex_u = ex_u_out if isinstance(ex_u_out, dict) else {}
+        ex_i = ex_i_out if isinstance(ex_i_out, dict) else {}
+        ex_c = ex_c_out if isinstance(ex_c_out, dict) else {}
         excluded_ok = (
             al_before
             and m3.get("aligned") is True
             and not any(".aoci-tmp-" in p for p in cands_before)
             and ex_b.get("role") == "exclude" and ex_b.get("safety_status") == "runtime"
             and ex_u.get("role") == "exclude" and ex_u.get("safety_status") == "runtime"
+            and ex_i.get("role") == "exclude" and ex_i.get("safety_status") == "runtime"
+            and ex_c.get("role") == "index"
         )
         # Add a new source file and author it via aoci_update_entry so aoci.code.txt
         # is written through AtomicWriteCAS and settles its target-bound staging file.
@@ -975,19 +990,28 @@ def group_c():
         s3 = None
         al_after, _ = fixture_aligned(fx)
         bound_cleaned = not os.path.exists(bound_tmp)
+        unrelated_preserved = os.path.exists(unrelated_bound_tmp)
         untagged_preserved = os.path.exists(untagged_tmp)
-        c3_ok = excluded_ok and r4.get("status") == "applied" and al_after and bound_cleaned and untagged_preserved
+        c3_ok = (
+            excluded_ok
+            and r4.get("status") == "applied"
+            and al_after
+            and bound_cleaned
+            and unrelated_preserved
+            and untagged_preserved
+        )
         record(
             g,
             "C3.atomic-tmp-leftover-ignored-and-cleaned",
             "PASS" if c3_ok else "FAIL",
             f"excluded={excluded_ok} applied={r4.get('status')} aligned={al_after} "
-            f"bound_cleaned={bound_cleaned} untagged_preserved={untagged_preserved}",
+            f"bound_cleaned={bound_cleaned} unrelated_preserved={unrelated_preserved} "
+            f"untagged_preserved={untagged_preserved}",
         )
     finally:
         if s3 is not None:
             s3.close()
-        for stray in (bound_tmp, untagged_tmp):
+        for stray in (bound_tmp, unrelated_bound_tmp, untagged_tmp):
             if os.path.exists(stray):
                 os.remove(stray)
 

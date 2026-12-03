@@ -694,7 +694,7 @@ func traverseContainer(root string, opt WalkOptions, collapsible func(dir string
 			return nil
 		}
 		if entry.IsDir() {
-			if category != "" {
+			if category != "" && !IsAOCIAtomicArtifactPath(rel) {
 				result.pruned = append(result.pruned, SafeInventoryExclusion{PathSummary: rel, Category: category, RuleSource: source})
 				return filepath.SkipDir
 			}
@@ -956,7 +956,7 @@ func BuiltInSafetyCategory(rel string, rules string) (category, source string) {
 	if strings.Contains(lower, "/mysql/data/") || strings.Contains(lower, "/postgres/data/") || strings.Contains(lower, "/postgresql/data/") || strings.Contains(lower, "/redis/data/") {
 		return SafetyRuntime, "builtin_database_runtime"
 	}
-	if isAOCIAtomicStagingBase(base) {
+	if IsAOCIAtomicArtifactPath(rel) {
 		return SafetyRuntime, "builtin_aoci_runtime"
 	}
 	if sensitiveBase(base, rules) {
@@ -975,15 +975,38 @@ func BuiltInSafetyCategory(rel string, rules string) (category, source string) {
 	return "", ""
 }
 
-// isAOCIAtomicStagingBase matches only the exact temporary staging names
-// produced by internal/fs/atomic.go so a crash-left staging file never enters
-// Managed Scope candidates or drift without bumping safeInventoryRulesIdentity:
+// IsAOCIAtomicArtifactPath reports whether rel names a file (not a trailing-slash
+// directory) whose exact lowercase base name is one of AOCI's reserved atomic
+// staging or CAS exchange filenames at any directory depth:
 //   - .aoci-tmp-<digits>[.bak]
-//   - .aoci-tmp-<12hex>-<digits>[.bak]
+//   - .aoci-tmp-<12 lowercase hex>-<digits>[.bak]
 //   - .aoci-create-<digits>
-func isAOCIAtomicStagingBase(base string) bool {
-	if strings.HasPrefix(base, ".aoci-tmp-") {
-		rest := strings.TrimSuffix(base[len(".aoci-tmp-"):], ".bak")
+//   - <name>.aoci-cas.intent
+//   - <name>.aoci-cas.swap
+//   - <name>.aoci-cas.swap.capture
+//   - <name>.aoci-cas.swap.exchange-backup
+//
+// Rollback conflict quarantines (<name>.aoci-cas-conflict.*) are intentionally
+// not matched so they stay visible for human decision.
+func IsAOCIAtomicArtifactPath(rel string) bool {
+	trimmed := strings.TrimSpace(rel)
+	if trimmed == "" || strings.HasSuffix(trimmed, "/") || strings.HasSuffix(trimmed, "\\") {
+		return false
+	}
+	clean, ok := safeRelativePath(trimmed)
+	if !ok {
+		return false
+	}
+	rawBase := clean
+	if i := strings.LastIndex(clean, "/"); i >= 0 {
+		rawBase = clean[i+1:]
+	}
+	return isAOCIAtomicArtifactBase(rawBase)
+}
+
+func isAOCIAtomicArtifactBase(rawBase string) bool {
+	if strings.HasPrefix(rawBase, ".aoci-tmp-") {
+		rest := strings.TrimSuffix(rawBase[len(".aoci-tmp-"):], ".bak")
 		if isAllASCIIDigits(rest) {
 			return true
 		}
@@ -992,8 +1015,18 @@ func isAOCIAtomicStagingBase(base string) bool {
 		}
 		return false
 	}
-	if strings.HasPrefix(base, ".aoci-create-") {
-		return isAllASCIIDigits(base[len(".aoci-create-"):])
+	if strings.HasPrefix(rawBase, ".aoci-create-") {
+		return isAllASCIIDigits(rawBase[len(".aoci-create-"):])
+	}
+	for _, suffix := range []string{
+		".aoci-cas.intent",
+		".aoci-cas.swap",
+		".aoci-cas.swap.capture",
+		".aoci-cas.swap.exchange-backup",
+	} {
+		if len(rawBase) > len(suffix) && strings.HasSuffix(rawBase, suffix) {
+			return true
+		}
 	}
 	return false
 }

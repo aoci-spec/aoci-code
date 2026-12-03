@@ -172,3 +172,83 @@ func TestMaintainWithOnlyOrphansAsksForRemovalsInTheBatch(t *testing.T) {
 		t.Fatalf("removals alone did not close the orphans: %#v", closed)
 	}
 }
+
+// Locks that pre-existing Entries whose paths match AOCI reserved atomic
+// staging or CAS exchange filenames (e.g. authored by an older binary after a
+// crash, or for a tracked file of that shape) surface as Orphans on upgrade,
+// align in one removal batch with zero manual edits, and clear their
+// index-role records from .aoci/baseline.json.
+func TestUpgradePhantomStagingEntryBecomesOrphanAndClearsBaselineOnRemoval(t *testing.T) {
+	root := buildHeldSourcesVolumeRepo(t, true)
+	session := connectMCPClient(t, root)
+	maintain := maintainVolumeResult(t, root)
+	arguments := codeBatchArguments(wireCodePlan(maintain))
+	arguments["removals"] = []map[string]any{{"path": "gone.go"}}
+	if applied := applyVolumeBatch(t, session, arguments); applied.Status != autoStatusApplied || !applied.Aligned {
+		t.Fatalf("fixture did not reach aligned: %#v", applied)
+	}
+
+	strayBase := ".aoci-tmp-2806959385"
+	casIntentBase := "aoci.code.txt.aoci-cas.intent"
+	stray := "pkg/" + strayBase
+	casIntent := "pkg/" + casIntentBase
+	for _, rel := range []string{stray, casIntent} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), []byte("#AOCI-CODE-VOLUME: 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	codePath := filepath.Join(root, "aoci.code.txt")
+	text, err := os.ReadFile(codePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extraLines := strayBase + "[CD5T]: F:Phantom staging entry authored by older binary | R:- | A:- | S:-\n" +
+		casIntentBase + "[CD5T]: F:Phantom CAS intent entry | R:- | A:- | S:-\n"
+	updatedCode := string(text) + extraLines
+	if err := os.WriteFile(codePath, []byte(updatedCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state, _, err := baseline.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codeFP, err := baseline.HashFile(codePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Files["aoci.code.txt"] = asManagedIndexFingerprint(state, codeFP)
+	for _, rel := range []string{stray, casIntent} {
+		fp, fpErr := baseline.HashFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if fpErr != nil {
+			t.Fatal(fpErr)
+		}
+		state.Files[rel] = asManagedIndexFingerprint(state, fp)
+	}
+	if err := baseline.Save(root, state); err != nil {
+		t.Fatal(err)
+	}
+
+	again := maintainVolumeResult(t, root)
+	if again.Status != autoStatusRepairRequired || again.NextAction != machinecontract.MaintainActionRemoveOrphansInBatch {
+		t.Fatalf("expected remove_orphans_in_update_batch, got status=%s next=%s orphans=%v", again.Status, again.NextAction, again.OrphanRemovals)
+	}
+	closed := applyVolumeBatch(t, session, map[string]any{
+		"removals": []map[string]any{{"path": "code:" + stray}, {"path": "code:" + casIntent}},
+	})
+	if closed.Status != autoStatusApplied || !closed.Aligned || closed.Applied != 2 {
+		t.Fatalf("removal-only batch must align: %#v", closed)
+	}
+	afterCode := volumeFileText(t, root, "aoci.code.txt")
+	if strings.Contains(afterCode, strayBase+"[") || strings.Contains(afterCode, casIntentBase+"[") {
+		t.Fatalf("phantom entries survived in aoci.code.txt")
+	}
+	afterState, _, err := baseline.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{stray, casIntent} {
+		if _, residual := afterState.Files[rel]; residual {
+			t.Fatalf("residual Baseline record remained for removed orphan %q", rel)
+		}
+	}
+}

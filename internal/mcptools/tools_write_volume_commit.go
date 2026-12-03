@@ -1715,6 +1715,21 @@ func advanceCognitionVolumeBaseline(root string, state *baseline.Baseline, plan 
 		}
 		baseline.UpdateOne(state, rel, asManagedIndexFingerprint(state, fingerprint))
 	}
+	volumePathSet := make(map[string]bool, len(plan.volumePlan.volumePaths))
+	for _, rel := range plan.volumePlan.volumePaths {
+		volumePathSet[rel] = true
+	}
+	for _, item := range plan.normalizedItems {
+		if !item.remove || item.rel == "" || volumePathSet[item.rel] {
+			continue
+		}
+		if _, updated := plan.volumePlan.sourceFingerprints[item.rel]; updated {
+			continue
+		}
+		if before, exists := state.Files[item.rel]; exists && baseline.EffectiveRole(before) == machinecontract.ScopeRoleIndex {
+			baseline.RemoveOne(state, item.rel)
+		}
+	}
 	for _, rel := range plan.volumePlan.volumePaths {
 		expectedSHA, volumeID, ok := expectedBaselineVolumeFingerprint(plan.volumePlan, rel)
 		if !ok {

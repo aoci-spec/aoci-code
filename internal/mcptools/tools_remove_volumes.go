@@ -164,6 +164,14 @@ func planVolumeRemoveEntry(root, objectRef string, _ bool) (*removePlan, *Fail) 
 	}
 	postFingerprint := asManagedIndexFingerprint(loaded.bl, baseline.HashBytes(asset.Descriptor.Path, []byte(newText)))
 	baseline.UpdateOne(loaded.bl, asset.Descriptor.Path, postFingerprint)
+	if volumeID == cognition.ScopeCode && ownershipFinding == nil {
+		rel := strings.TrimPrefix(objectRef, "code:")
+		if rel != "" && rel != asset.Descriptor.Path {
+			if before, exists := loaded.bl.Files[rel]; exists && baseline.EffectiveRole(before) == machinecontract.ScopeRoleIndex {
+				baseline.RemoveOne(loaded.bl, rel)
+			}
+		}
+	}
 	if volumeID == cognition.ScopeDatabase {
 		if err := baseline.RemoveDatabaseCognitionBinding(loaded.bl, objectRef); err != nil {
 			return nil, &Fail{Code: errWriteConflict, Msg: "remove_database_binding_required"}

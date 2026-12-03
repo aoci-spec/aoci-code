@@ -4,28 +4,34 @@
 // Flow: write a temporary file in the target's directory, fsync, close, rename over the target.
 // Design note: rename is atomic only when source and target share a filesystem, and the target's own directory
 // is the only hard guarantee: the hooks installer writes files outside the repository such as ~/.claude, where a fixed tmp directory would fail with EXDEV across filesystems.
-// The temporary name carries the .aoci-tmp- prefix so it can be recognized and cleaned up.
+// Temporary files use `.aoci-tmp-<digits>` (plain AtomicWrite), `.aoci-tmp-<12hex>-<digits>` (target-bound AtomicWriteCAS), or `.aoci-create-<digits>` (AtomicCreateCAS) so Safe Inventory excludes them as runtime artifacts.
 //
 // Windows semantics: Go's os.Rename uses MOVEFILE_REPLACE_EXISTING on Windows and normally overwrites an
 // existing target; when the overwrite fails, the fallback renames the target to a same-directory backup and
 // retries, restoring the backup if the retry fails, so the old bytes are destroyed at no step (PR #7); it is never the default path.
 //
-// Failure semantics: any failing step cleans up the temporary file and leaves the original as it was, so a
-// process killed mid-write leaves no half-written fact source.
+// Failure semantics: any in-process error cleans up the temporary file and leaves the original as it was, so a
+// process killed mid-write leaves no half-written target. A hard kill (SIGKILL or power loss) before the rename
+// can still leave a staging file on disk: AtomicWriteCAS recovery removes content-proven target-bound staging files
+// on a best-effort basis once no exchange remains pending, and Safe Inventory excludes AOCI staging names so any
+// remaining untagged staging file never enters managed candidates and may be removed manually.
 // Durability trade-off (recorded): the parent directory is not fsynced; in an extreme power loss the rename may
 // revert to the old file, but both states are complete (consistency is intact), which buys a simple write path, a standard trade-off.
 package fs
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,9 +53,19 @@ var ErrAtomicCreateConflict = errors.New("原子创建preimage CAS冲突")
 var ErrAtomicCreateUnavailable = errors.New("原子创建CAS不可用")
 
 type atomicCASIntent struct {
+	Target         string `json:"target,omitempty"`
 	ExpectedSHA256 string `json:"expected_sha256"`
 	NewSHA256      string `json:"new_sha256"`
 }
+
+const maxAtomicCASIntentBytes = 4096
+
+var (
+	atomicCASStagingSweepMu sync.Mutex
+	atomicCASStagingSwept   = map[string]bool{}
+)
+
+var removeAtomicCASStagingFile = os.Remove
 
 var beforeAtomicCASExchange = func(string) {}
 
@@ -290,6 +306,7 @@ func AtomicWriteCAS(targetPath string, data []byte, expectedSHA256 string) error
 	targetPerm := targetInfo.Mode().Perm()
 	newDigest := sha256.Sum256(data)
 	intent := atomicCASIntent{
+		Target:         filepath.Base(absTarget),
 		ExpectedSHA256: expectedSHA256,
 		NewSHA256:      hex.EncodeToString(newDigest[:]),
 	}
@@ -362,12 +379,13 @@ func RecoverAtomicWriteCAS(targetPath string) error {
 }
 
 // SettlePendingAtomicWriteCAS runs RecoverAtomicWriteCAS only when a cut
-// exchange left its intent, swap, or a proven target-bound staging file beside
-// targetPath, so the common case takes no lock. Every resume, rollback, or
-// status that judges a formal asset's bytes against a preimage and a postimage
-// calls it first: judging the target alone let a resume see the postimage, skip
-// the write that would have cleaned up, and leave the intent blocking Overview
-// for good (audit G1-02).
+// exchange left its intent or swap beside targetPath, or on the once-per-process
+// startup sweep for targetPath when a target-bound staging file is present, so
+// steady-state calls take neither a lock nor a directory listing. Every resume,
+// rollback, or status that judges a formal asset's bytes against a preimage and
+// a postimage calls it first: judging the target alone let a resume see the
+// postimage, skip the write that would have cleaned up, and leave the intent
+// blocking Overview for good (audit G1-02).
 func SettlePendingAtomicWriteCAS(targetPath string) error {
 	for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
 		if _, err := os.Lstat(targetPath + suffix); err == nil {
@@ -376,13 +394,17 @@ func SettlePendingAtomicWriteCAS(targetPath string) error {
 			return err
 		}
 	}
-	hasStaging, err := hasAtomicCASStagingFiles(targetPath)
+	absTarget, err := filepath.Abs(targetPath)
 	if err != nil {
-		return err
+		return nil
 	}
-	if hasStaging {
-		return RecoverAtomicWriteCAS(targetPath)
+	if wasAtomicCASStagingSwept(absTarget) {
+		return nil
 	}
+	if hasAtomicCASStagingFilesBestEffort(absTarget) {
+		return RecoverAtomicWriteCAS(absTarget)
+	}
+	markAtomicCASStagingSwept(absTarget)
 	return nil
 }
 
@@ -470,7 +492,11 @@ func recoverAtomicCAS(targetPath, swapPath, intentPath string) error {
 		if _, swapErr := os.Lstat(swapPath); swapErr == nil {
 			return fmt.Errorf("%w: 发现无恢复意图的交换资产 %s", ErrAtomicCASRecovery, swapPath)
 		}
-		return cleanupAtomicCASStaging(targetPath)
+		if !wasAtomicCASStagingSwept(targetPath) {
+			cleanupAtomicCASStagingBestEffort(targetPath, nil)
+			markAtomicCASStagingSwept(targetPath)
+		}
+		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("%w: 读取恢复意图失败: %v", ErrAtomicCASRecovery, err)
@@ -490,7 +516,9 @@ func recoverAtomicCAS(targetPath, swapPath, intentPath string) error {
 			if err := removeAtomicCASIntent(intentPath); err != nil {
 				return err
 			}
-			return cleanupAtomicCASStaging(targetPath)
+			cleanupAtomicCASStagingBestEffort(targetPath, &intent)
+			markAtomicCASStagingSwept(targetPath)
+			return nil
 		}
 		return fmt.Errorf("%w: canonical与交换资产同时缺失", ErrAtomicCASRecovery)
 	}
@@ -503,20 +531,26 @@ func recoverAtomicCAS(targetPath, swapPath, intentPath string) error {
 		if err := cleanupAtomicCAS(swapPath, intentPath); err != nil {
 			return err
 		}
-		return cleanupAtomicCASStaging(targetPath)
+		cleanupAtomicCASStagingBestEffort(targetPath, &intent)
+		markAtomicCASStagingSwept(targetPath)
+		return nil
 	case swapSHA == intent.ExpectedSHA256:
 		// The swap captured the expected preimage and the formal write is complete; an external update of target
 		// after that is a new fact written afterwards and must not be overwritten with the old version.
 		if err := cleanupAtomicCAS(swapPath, intentPath); err != nil {
 			return err
 		}
-		return cleanupAtomicCASStaging(targetPath)
+		cleanupAtomicCASStagingBestEffort(targetPath, &intent)
+		markAtomicCASStagingSwept(targetPath)
+		return nil
 	case targetSHA == intent.NewSHA256:
 		// The swap captured an unplanned version and the process exited before the rollback.
 		if err := rollbackAtomicCAS(targetPath, swapPath, intentPath, intent.NewSHA256); err != nil {
 			return err
 		}
-		return cleanupAtomicCASStaging(targetPath)
+		cleanupAtomicCASStagingBestEffort(targetPath, &intent)
+		markAtomicCASStagingSwept(targetPath)
+		return nil
 	default:
 		return fmt.Errorf("%w: target与swap均含计划外版本，保留现场", ErrAtomicCASRecovery)
 	}
@@ -620,44 +654,151 @@ func isAtomicCASStagingName(name, targetPath string) bool {
 	return isAllASCIIDigits(name[len(prefix):])
 }
 
-func hasAtomicCASStagingFiles(targetPath string) (bool, error) {
-	absTarget, err := filepath.Abs(targetPath)
-	if err != nil {
-		return false, err
+func wasAtomicCASStagingSwept(absTarget string) bool {
+	atomicCASStagingSweepMu.Lock()
+	defer atomicCASStagingSweepMu.Unlock()
+	return atomicCASStagingSwept[absTarget]
+}
+
+func markAtomicCASStagingSwept(absTarget string) {
+	atomicCASStagingSweepMu.Lock()
+	atomicCASStagingSwept[absTarget] = true
+	atomicCASStagingSweepMu.Unlock()
+}
+
+func resetAtomicCASStagingSweepForTest(targetPath string) {
+	atomicCASStagingSweepMu.Lock()
+	defer atomicCASStagingSweepMu.Unlock()
+	if targetPath == "" {
+		atomicCASStagingSwept = map[string]bool{}
+		return
 	}
+	if abs, err := filepath.Abs(targetPath); err == nil {
+		delete(atomicCASStagingSwept, abs)
+	}
+	delete(atomicCASStagingSwept, targetPath)
+}
+
+func hasAtomicCASStagingFilesBestEffort(absTarget string) bool {
 	entries, err := os.ReadDir(filepath.Dir(absTarget))
 	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
+		return false
 	}
 	for _, entry := range entries {
 		if isAtomicCASStagingName(entry.Name(), absTarget) {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
-// cleanupAtomicCASStaging removes target-bound CAS staging temp files left in
-// targetPath's directory by a process killed before rename. Callers must hold
-// targetPath's CAS lock and have already settled any pending exchange. Only
-// regular non-symlink files matching the exact target-bound shape are removed;
-// untagged or foreign files are never touched.
-func cleanupAtomicCASStaging(targetPath string) error {
+// isProvenCASIntentBytes checks whether data strictly decodes to a JSON object
+// written by AtomicWriteCAS for targetBase: exact keys {"target",
+// "expected_sha256", "new_sha256"}, no duplicate keys, no trailing bytes,
+// target matching targetBase, and valid 64-hex SHA-256 digests.
+func isProvenCASIntentBytes(data []byte, targetBase string) bool {
+	if len(data) == 0 || len(data) > maxAtomicCASIntentBytes {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return false
+	}
+	fields := make(map[string]string, 3)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return false
+		}
+		if _, dup := fields[key]; dup {
+			return false
+		}
+		valTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		val, ok := valTok.(string)
+		if !ok {
+			return false
+		}
+		fields[key] = val
+	}
+	endTok, err := dec.Token()
+	if err != nil || endTok != json.Delim('}') {
+		return false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return false
+	}
+	if len(fields) != 3 {
+		return false
+	}
+	target, okT := fields["target"]
+	expected, okE := fields["expected_sha256"]
+	next, okN := fields["new_sha256"]
+	if !okT || !okE || !okN {
+		return false
+	}
+	return target == targetBase &&
+		len(expected) == 64 && isAllLowerHex(expected) &&
+		len(next) == 64 && isAllLowerHex(next)
+}
+
+func isProvenAtomicCASStagingFile(full string, info os.FileInfo, targetBase string, settledIntent *atomicCASIntent) bool {
+	// (a) Empty staging file left before bytes were flushed.
+	if info.Size() == 0 {
+		return true
+	}
+	// (b) Strict CAS intent JSON bound to this target.
+	if info.Size() <= maxAtomicCASIntentBytes {
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return false
+		}
+		if isProvenCASIntentBytes(data, targetBase) {
+			return true
+		}
+		if settledIntent != nil {
+			sum := sha256.Sum256(data)
+			digest := hex.EncodeToString(sum[:])
+			return (settledIntent.NewSHA256 != "" && digest == settledIntent.NewSHA256) ||
+				(settledIntent.ExpectedSHA256 != "" && digest == settledIntent.ExpectedSHA256)
+		}
+		return false
+	}
+	// (c) Large staged payload matching the settled pending intent's digest.
+	if settledIntent == nil {
+		return false
+	}
+	digest, err := atomicFileSHA256(full)
+	if err != nil {
+		return false
+	}
+	return (settledIntent.NewSHA256 != "" && digest == settledIntent.NewSHA256) ||
+		(settledIntent.ExpectedSHA256 != "" && digest == settledIntent.ExpectedSHA256)
+}
+
+// cleanupAtomicCASStagingBestEffort removes content-proven target-bound CAS
+// staging files left in targetPath's directory by a killed writer. Callers must
+// hold targetPath's CAS lock and have already settled any pending exchange.
+// Cleanup is strictly best-effort: ReadDir, stat, read, and remove errors never
+// fail the surrounding write or settlement.
+func cleanupAtomicCASStagingBestEffort(targetPath string, settledIntent *atomicCASIntent) {
 	absTarget, err := filepath.Abs(targetPath)
 	if err != nil {
-		return err
+		return
 	}
 	dir := filepath.Dir(absTarget)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+		return
 	}
+	targetBase := filepath.Base(absTarget)
 	for _, entry := range entries {
 		if !isAtomicCASStagingName(entry.Name(), absTarget) {
 			continue
@@ -665,19 +806,16 @@ func cleanupAtomicCASStaging(targetPath string) error {
 		full := filepath.Join(dir, entry.Name())
 		info, statErr := os.Lstat(full)
 		if statErr != nil {
-			if os.IsNotExist(statErr) {
-				continue
-			}
-			return statErr
+			continue
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			continue
 		}
-		if rmErr := os.Remove(full); rmErr != nil && !os.IsNotExist(rmErr) {
-			return rmErr
+		if !isProvenAtomicCASStagingFile(full, info, targetBase, settledIntent) {
+			continue
 		}
+		_ = removeAtomicCASStagingFile(full)
 	}
-	return nil
 }
 
 func stageAtomicWrite(targetPath string, data []byte, requestedPerm *os.FileMode, renameFallbackOS string) error {

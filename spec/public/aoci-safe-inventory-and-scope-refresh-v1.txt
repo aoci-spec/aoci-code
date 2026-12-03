@@ -84,11 +84,25 @@ credentials, runtime state, dependency trees and framework caches whose names
 never denote source (`node_modules`, `__pycache__`, `.next`, `.nuxt`,
 `.output`, `.cache`), log/PID/socket files by suffix, database data
 files/directories, PM2 and `pids` state, AOCI Draft/transaction/Evidence/Ledger
-runtime content, the `.codegraph`
+runtime content, AOCI's own reserved atomic staging and CAS exchange filenames
+(exact lowercase regular files at any directory depth: `.aoci-tmp-<digits>`,
+`.aoci-tmp-<digits>.bak`, `.aoci-tmp-<12 lowercase hex>-<digits>`,
+`.aoci-tmp-<12 lowercase hex>-<digits>.bak`, `.aoci-create-<digits>`,
+`<name>.aoci-cas.intent`, `<name>.aoci-cas.swap`,
+`<name>.aoci-cas.swap.capture`, and `<name>.aoci-cas.swap.exchange-backup`,
+while rollback conflict quarantines `<name>.aoci-cas-conflict.*` remain
+visible), the `.codegraph`
 tool runtime, platform temporary files, binary databases, and named
 third-party distribution output. Empty `.gitkeep` repository placeholders are
 generated artifacts. `.env.example`-style templates are not secret variants.
 `package-lock.json` is not a built-in secret or runtime exclusion.
+Because those AOCI atomic staging and CAS exchange filenames are reserved
+runtime names, any pre-existing index Entry whose path matches one (whether
+authored for an older binary's crash leftover or for a user-tracked file of
+that exact shape) is not silently skipped during drift detection: it surfaces
+as an Orphan and is proposed for removal through the normal batch-removal
+workflow (`remove_orphans_in_update_batch` or `aoci_remove_entry`), which also
+clears its index-role Baseline record.
 
 The built-in secret-name rule has two rule sets, selected by the team
 configuration key `sensitive_name_rules`. `v1` is the original set: `.env`
