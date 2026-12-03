@@ -879,6 +879,7 @@ func handleMCPUpdateBatchReviewed(
 		// refused before any write. Check restoration blockers BEFORE applying
 		// concurrent conflict guidance so finding safe_repair_action and
 		// next_action agree on restoration instead of contradicting each other.
+		afterBatchWriteFailUnlocked(root)
 		var nextCommands []string
 		restoreBlocked := false
 		if status == autoStatusStopped && !fail.FormalWritesStarted && fail.GlobalStop == nil {
