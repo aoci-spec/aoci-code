@@ -20,6 +20,10 @@ All notable public changes to AOCI-CODE will be documented in this file.
   continuation is rejected, and `overview_capacity_stop` now includes the
   triggering `failed_estimated_tokens` threshold in its existing `result`
   summary without bumping Ledger schema v9 (#235).
+- Single-response non-empty incremental Overview deliveries
+  (`delivery_mode=delta`) now report `full_text_included: false` to match
+  empty and chunked delta responses, since only changed and added objects are
+  sent (#243).
 
 ## v0.2.0-rc9
 

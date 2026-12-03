@@ -494,8 +494,9 @@ proceeds as for an ordinary complete request:
 Delivery. The delta is the comparison of the current canonical object
 sequence with the base's: an object whose canonical-line digest differs is
 changed, an identity absent from the base is added, an identity absent from
-the current sequence is removed. The response answers `delivery_mode=delta`,
-or `chunked_delta` under the same Chunk formation, Receipt, cursor, and
+the current sequence is removed. The response answers `delivery_mode=delta`
+(with `full_text_included=false`, since only changed and added objects are
+carried), or `chunked_delta` under the same Chunk formation, Receipt, cursor, and
 `chunk_tokens` rules as `chunked_full`, and its body is framed by the same
 start and end markers. The body holds the Root and Meta bytes only when
 their digest differs from the base's, and then, Volume by Volume in the

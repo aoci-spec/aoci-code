@@ -449,7 +449,7 @@ func renderOverviewDelivery(ctx overviewRenderContext, input overviewIn, chunkTo
 		if ctx.Delta != nil {
 			facts.DeliveryMode = overviewDeliveryDelta
 		}
-		facts.FullTextIncluded = true
+		facts.FullTextIncluded = ctx.Delta == nil
 		metadata := renderOverviewMetadata(
 			ctx, challenge, facts, framed, attestation, false, false,
 			cognitionStateV2Requested(input),
