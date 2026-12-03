@@ -18,7 +18,7 @@ func TestDoctorWarnsOnVolumesIntegrationDriftAndEscapesAndQuotes(t *testing.T) {
 	t.Cleanup(func() { textassets.SetActiveLocale(previousLocale) })
 
 	parent := t.TempDir()
-	root := filepath.Join(parent, "repo with spaces")
+	root := filepath.Join(parent, "repo's dir")
 	if err := os.MkdirAll(filepath.Join(root, "pkg"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -54,11 +54,11 @@ func TestDoctorWarnsOnVolumesIntegrationDriftAndEscapesAndQuotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, ".mcp.json"),
-		[]byte("{\"mcpServers\":{\"aoci\":{\"command\":\"/opt/old\\u001b[31m/aoci\",\"args\":[\"mcp\"]}}}\n"), 0o644); err != nil {
+		[]byte("{\"mcpServers\":{\"aoci\":{\"command\":\"/opt/old\\u001b[31m\\u202e/aoci\",\"args\":[\"mcp\"]}}}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, ".pi", "mcp.json"),
-		[]byte(`{"mcpServers":{"aoci":{"command":"/opt/old-pi/aoci","args":["mcp"]}}}`+"\n"), 0o644); err != nil {
+		[]byte(`{"mcpServers":{"aoci":{"command":"aoci","args":["mcp"]}}}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, ".codex", "config.toml"),
@@ -69,13 +69,14 @@ func TestDoctorWarnsOnVolumesIntegrationDriftAndEscapesAndQuotes(t *testing.T) {
 		[]byte(`{"$schema":"https://opencode.ai/config.json","mcp":{"aoci":{"type":"local","command":["/opt/old-oc/aoci","mcp"],"enabled":true}}}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// 2) Stale AGENTS.md managed block.
+	// 2) AGENTS.md managed block with missing end marker (S7b).
 	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"),
-		[]byte("<!-- aoci:begin -->\nOutdated block\n<!-- aoci:end -->\n"), 0o644); err != nil {
+		[]byte("<!-- aoci:begin -->\nOutdated block missing end marker\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// 3) Legacy root AGENTS.md.backup.* leftover.
-	if err := os.WriteFile(filepath.Join(root, "AGENTS.md.backup.20261203_104206.deadbeef"), []byte("old"), 0o644); err != nil {
+	// 3) Legacy root AGENTS.md.backup.* leftover with control & bidi chars (D21 + S7d).
+	badBackup := "AGENTS.md.backup.\x1b[31m\u202e20261203"
+	if err := os.WriteFile(filepath.Join(root, badBackup), []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -94,14 +95,17 @@ func TestDoctorWarnsOnVolumesIntegrationDriftAndEscapesAndQuotes(t *testing.T) {
 		t.Fatal("expected non-empty normalized current binary path")
 	}
 
-	quotedRoot := "'" + root + "'"
+	// M2 + D19: printed init remedy must use shell-quoted absolute currentBin and single-quote-escaped root.
+	wantInitCmd := quoteShellArg(currentBin) + " --repo " + quoteShellArg(root) + " init"
+	wantEscapedRootSeg := `repo'"'"'s dir`
 	for _, tc := range []struct {
-		locale  string
-		summary string
-		update  string
+		locale   string
+		summary  string
+		update   string
+		relative string
 	}{
-		{textassets.DefaultLocale, "warning(s) require attention", "update the aoci server's command in"},
-		{textassets.LegacyLocale, "项警告需要留意", "aoci 服务的 command 更新为"},
+		{textassets.DefaultLocale, "warning(s) require attention", "update the aoci server's command in", "is not an absolute path; the host resolves it via its own PATH"},
+		{textassets.LegacyLocale, "项警告需要留意", "aoci 服务的 command 更新为", "不是绝对路径，宿主会按它自己的 PATH 解析"},
 	} {
 		cfgMap["locale"] = tc.locale
 		b, err := json.MarshalIndent(cfgMap, "", "  ")
@@ -119,11 +123,14 @@ func TestDoctorWarnsOnVolumesIntegrationDriftAndEscapesAndQuotes(t *testing.T) {
 			t.Fatalf("doctor (%s) with warnings should exit 0, got %d:\n%s\n%s", tc.locale, code, out.String(), errs.String())
 		}
 		got := out.String()
-		if strings.Contains(got, "\x1b") {
-			t.Fatalf("doctor (%s) leaked raw ESC control byte:\n%q", tc.locale, got)
+		if strings.Contains(got, "\x1b") || strings.Contains(got, "\u202e") {
+			t.Fatalf("doctor (%s) leaked raw ESC or bidi U+202E control byte:\n%q", tc.locale, got)
 		}
 		if strings.Contains(got, "init --agent") {
 			t.Fatalf("doctor (%s) must not recommend init --agent (which skips existing aoci entries):\n%s", tc.locale, got)
+		}
+		if strings.Contains(got, " aoci --repo ") {
+			t.Fatalf("M2: doctor (%s) must not print bare 'aoci --repo' remedy:\n%s", tc.locale, got)
 		}
 		for _, want := range []string{
 			"[!]",
@@ -133,15 +140,39 @@ func TestDoctorWarnsOnVolumesIntegrationDriftAndEscapesAndQuotes(t *testing.T) {
 			"opencode.json",
 			"--version",
 			tc.update,
+			tc.relative,
 			currentBin,
-			"aoci --repo " + quotedRoot + " init",
-			"AGENTS.md.backup.20261203_104206.deadbeef",
+			wantInitCmd,
+			wantEscapedRootSeg,
+			`AGENTS.md.backup.\x1b[31m\u202e20261203`,
 			tc.summary,
 		} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("doctor (%s) output missing %q:\n%s", tc.locale, want, got)
 			}
 		}
+	}
+
+	// S7c: dropping sensitive_name_rules triggers cheap read-only scope policy alignment warning pointing to aoci verify.
+	origSensitive := cfgMap["sensitive_name_rules"]
+	delete(cfgMap, "sensitive_name_rules")
+	mutated, _ := json.MarshalIndent(cfgMap, "", "  ")
+	if err := os.WriteFile(cfgPath, append(mutated, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "doctor"}, &out, &errs); code != ExitOK {
+		t.Fatalf("doctor with policy drift failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	if !strings.Contains(out.String(), "aoci verify") || !strings.Contains(out.String(), "Baseline") {
+		t.Fatalf("S7c: doctor must warn on config/Baseline policy identity mismatch and point to aoci verify:\n%s", out.String())
+	}
+	// Restore sensitive_name_rules.
+	cfgMap["sensitive_name_rules"] = origSensitive
+	restored, _ := json.MarshalIndent(cfgMap, "", "  ")
+	if err := os.WriteFile(cfgPath, append(restored, '\n'), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	// Follow every piece of printed guidance and verify every warning clears on re-running doctor:
@@ -162,14 +193,14 @@ func TestDoctorWarnsOnVolumesIntegrationDriftAndEscapesAndQuotes(t *testing.T) {
 		[]byte(`{"$schema":"https://opencode.ai/config.json","mcp":{"aoci":{"type":"local","command":["`+currentBin+`","mcp"],"enabled":true}}}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// 2) Run the printed init command to refresh the AGENTS.md managed block.
+	// 2) Run ONE init to refresh AGENTS.md even with missing end marker (S7b).
 	out.Reset()
 	errs.Reset()
 	if code := executeCLI([]string{"--repo", root, "init"}, &out, &errs); code != ExitOK {
 		t.Fatalf("remediation init failed (%d): %s %s", code, out.String(), errs.String())
 	}
 	// 3) Remove the legacy root-level AGENTS.md.backup.* file.
-	if err := os.Remove(filepath.Join(root, "AGENTS.md.backup.20261203_104206.deadbeef")); err != nil {
+	if err := os.Remove(filepath.Join(root, badBackup)); err != nil {
 		t.Fatal(err)
 	}
 

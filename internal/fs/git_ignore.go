@@ -86,7 +86,7 @@ func EscapeControlChars(text string) string {
 }
 
 func lineBreakingControl(r rune) bool {
-	return r != '\t' && unicode.IsControl(r)
+	return r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r))
 }
 
 func asExitError(err error, target **exec.ExitError) bool {

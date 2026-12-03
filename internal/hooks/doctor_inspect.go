@@ -20,6 +20,25 @@ type HostBinaryBinding struct {
 	ConfigRel         string
 	ConfiguredCommand string
 	MatchesCurrent    bool
+	IsRelative        bool
+	NonRegularFile    bool
+}
+
+// readRegularNoSymlink checks path via os.Lstat before reading so symlinks are
+// never followed and non-regular files (such as FIFOs) never hang Doctor.
+func readRegularNoSymlink(fullPath string) (data []byte, nonRegular bool, err error) {
+	info, statErr := os.Lstat(fullPath)
+	if statErr != nil {
+		return nil, false, statErr
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, true, nil
+	}
+	raw, readErr := os.ReadFile(fullPath)
+	if readErr != nil {
+		return nil, false, readErr
+	}
+	return raw, false, nil
 }
 
 // currentExecutablePath lets tests inject a deterministic executable path
@@ -41,22 +60,31 @@ func InspectHostBinaryBindings(root string) ([]HostBinaryBinding, string) {
 		host      string
 		agent     string
 		configRel string
-		extract   func(string) (string, bool)
+		parse     func([]byte) (string, bool)
 	}
 	probes := []probe{
-		{host: "Claude/Qoder MCP", agent: "claude", configRel: ".mcp.json", extract: func(r string) (string, bool) {
-			return extractMCPServersCommand(r, ".mcp.json")
-		}},
-		{host: "Pi MCP", agent: "pi", configRel: ".pi/mcp.json", extract: func(r string) (string, bool) {
-			return extractMCPServersCommand(r, ".pi/mcp.json")
-		}},
-		{host: "Codex MCP", agent: "codex", configRel: ".codex/config.toml", extract: extractCodexMCPCommand},
-		{host: "OpenCode MCP", agent: "opencode", configRel: "opencode.json", extract: extractOpenCodeMCPCommand},
+		{host: "Claude/Qoder MCP", agent: "claude", configRel: ".mcp.json", parse: parseMCPServersCommand},
+		{host: "Pi MCP", agent: "pi", configRel: ".pi/mcp.json", parse: parseMCPServersCommand},
+		{host: "Codex MCP", agent: "codex", configRel: ".codex/config.toml", parse: parseCodexMCPCommand},
+		{host: "OpenCode MCP", agent: "opencode", configRel: "opencode.json", parse: parseOpenCodeMCPCommand},
 	}
 
 	var bindings []HostBinaryBinding
 	for _, item := range probes {
-		cmd, ok := item.extract(root)
+		data, nonRegular, readErr := readRegularNoSymlink(filepath.Join(root, filepath.FromSlash(item.configRel)))
+		if readErr != nil {
+			continue
+		}
+		if nonRegular {
+			bindings = append(bindings, HostBinaryBinding{
+				Host:           item.host,
+				Agent:          item.agent,
+				ConfigRel:      item.configRel,
+				NonRegularFile: true,
+			})
+			continue
+		}
+		cmd, ok := item.parse(data)
 		if !ok || strings.TrimSpace(cmd) == "" {
 			continue
 		}
@@ -70,9 +98,25 @@ func InspectHostBinaryBindings(root string) ([]HostBinaryBinding, string) {
 			ConfigRel:         item.configRel,
 			ConfiguredCommand: cmd,
 			MatchesCurrent:    matches,
+			IsRelative:        !isAbsoluteCommandPath(cmd),
 		})
 	}
 	return bindings, normCurrent
+}
+
+func isAbsoluteCommandPath(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false
+	}
+	if filepath.IsAbs(filepath.FromSlash(trimmed)) || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, `\\`) {
+		return true
+	}
+	if len(trimmed) >= 3 && ((trimmed[0] >= 'A' && trimmed[0] <= 'Z') || (trimmed[0] >= 'a' && trimmed[0] <= 'z')) &&
+		trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/') {
+		return true
+	}
+	return false
 }
 
 // isAOCIBinaryCommand restricts host-binary comparison to commands whose
@@ -119,11 +163,7 @@ func executableIdentitiesMatch(normCurrent string, currentInfo os.FileInfo, conf
 	return normCurrent == normCandidate
 }
 
-func extractMCPServersCommand(root, relativePath string) (string, bool) {
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relativePath)))
-	if err != nil {
-		return "", false
-	}
+func parseMCPServersCommand(data []byte) (string, bool) {
 	var doc struct {
 		MCPServers map[string]struct {
 			Command string `json:"command"`
@@ -139,11 +179,7 @@ func extractMCPServersCommand(root, relativePath string) (string, bool) {
 	return strings.TrimSpace(server.Command), true
 }
 
-func extractCodexMCPCommand(root string) (string, bool) {
-	data, err := os.ReadFile(filepath.Join(root, ".codex", "config.toml"))
-	if err != nil {
-		return "", false
-	}
+func parseCodexMCPCommand(data []byte) (string, bool) {
 	text := strings.TrimPrefix(string(data), codexUTF8BOM)
 	inAOCITable := false
 	for _, raw := range strings.Split(text, "\n") {
@@ -209,11 +245,7 @@ func parseTOMLStringScalar(raw string) (string, bool) {
 	}
 }
 
-func extractOpenCodeMCPCommand(root string) (string, bool) {
-	data, err := os.ReadFile(filepath.Join(root, "opencode.json"))
-	if err != nil {
-		return "", false
-	}
+func parseOpenCodeMCPCommand(data []byte) (string, bool) {
 	var doc struct {
 		MCP map[string]struct {
 			Command any `json:"command"`
@@ -243,12 +275,15 @@ func extractOpenCodeMCPCommand(root string) (string, bool) {
 // managed block and whether that block matches the current rendered template
 // (normalizing CRLF to LF). Strictly read-only.
 func AgentsBlockMatchesCurrentTemplate(root string) (present bool, matches bool, err error) {
-	data, readErr := os.ReadFile(filepath.Join(root, "AGENTS.md"))
+	data, nonRegular, readErr := readRegularNoSymlink(filepath.Join(root, "AGENTS.md"))
 	if readErr != nil {
 		if os.IsNotExist(readErr) {
 			return false, false, nil
 		}
 		return false, false, readErr
+	}
+	if nonRegular {
+		return false, false, nil
 	}
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 	bi := strings.Index(text, agentsBegin)

@@ -137,7 +137,13 @@ func TestPathIgnoredByGitEscapesControlCharsInRuleSource(t *testing.T) {
 }
 
 func TestEscapeControlChars(t *testing.T) {
-	for in, want := range map[string]string{"plain.go": "plain.go", "a\nb\rc\x01": `a\nb\rc\x01`, "tab\there": "tab\there", "名\u0085": `名\u0085`} {
+	for in, want := range map[string]string{
+		"plain.go":         "plain.go",
+		"a\nb\rc\x01":      `a\nb\rc\x01`,
+		"tab\there":        "tab\there",
+		"名\u0085":          `名\u0085`,
+		"bidi\u202e\u2066": `bidi\u202e\u2066`,
+	} {
 		if got := EscapeControlChars(in); got != want {
 			t.Errorf("EscapeControlChars(%q) = %q, want %q", in, got, want)
 		}

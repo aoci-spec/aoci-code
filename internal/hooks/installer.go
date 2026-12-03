@@ -262,10 +262,16 @@ func EnsureAgentsBlockWithBackup(root string) (string, string, error) {
 
 	text := string(data)
 	bi := strings.Index(text, agentsBegin)
-	ei := strings.Index(text, agentsEnd)
-	if bi >= 0 && ei > bi {
-		// Replace the whole block (the outside is kept as it is)
-		newText := text[:bi] + block + text[ei+len(agentsEnd):]
+	if bi >= 0 {
+		var newText string
+		if relEnd := strings.Index(text[bi:], agentsEnd); relEnd >= 0 {
+			// Replace the whole block (the outside is kept as it is)
+			newText = text[:bi] + block + text[bi+relEnd+len(agentsEnd):]
+		} else {
+			// Missing end marker: repair the unterminated managed block in one
+			// run while preserving every byte before the begin marker.
+			newText = text[:bi] + block + "\n"
+		}
 		if newText == text {
 			return hookMessage("hook.agents_current"), "", nil
 		}

@@ -1133,6 +1133,12 @@ func safeRelativePath(value string) (string, bool) {
 // tried generated-v4 failed 80 checks). A built-in change is drift the next
 // Maintain surfaces as Missing or Orphan Entries, never a policy edit the
 // operator must re-approve; the tokens change only with the inventory version.
+// SafeInventoryRulesIdentity returns the deterministic hash of the inventory
+// filtering and rule-set options without walking the repository tree.
+func SafeInventoryRulesIdentity(opt WalkOptions) string {
+	return safeInventoryRulesIdentity(opt)
+}
+
 func safeInventoryRulesIdentity(opt WalkOptions) string {
 	// "sensitive-v1" is the rc22 spelling: an absent sensitive_name_rules keeps it.
 	values := []string{SafeInventoryVersion, "sensitive-" + NormalizeSensitiveNameRules(opt.SensitiveNameRules), "runtime-v1", "generated-v3", fmt.Sprint(opt.IncludeIgnoredCandidates)}

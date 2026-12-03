@@ -29,10 +29,13 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/hooks"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/internal/managedscope"
+	"github.com/aoci-spec/aoci-code/internal/managedstate"
 	"github.com/spf13/cobra"
 )
 
@@ -213,7 +216,7 @@ func newDoctorCmd() *cobra.Command {
 			}
 
 			// baseline existence (the second return value bool = whether it was found)
-			_, blExists, blErr := baseline.Load(root)
+			blState, blExists, blErr := baseline.Load(root)
 			switch {
 			case blErr != nil:
 				rep.line(stateFail, cliMessage("doctor.label.baseline"), cliMessage("doctor.baseline_read_failed", blErr))
@@ -221,6 +224,11 @@ func newDoctorCmd() *cobra.Command {
 				rep.line(stateFail, cliMessage("doctor.label.baseline"), cliMessage("doctor.baseline_missing"))
 			default:
 				rep.line(statePass, cliMessage("doctor.label.baseline"), cliMessage("doctor.baseline_exists"))
+			}
+
+			// Cheap read-only policy alignment check (config + Baseline only; no tree walk).
+			if cfgErr == nil && blErr == nil && blExists && blState != nil && blState.ManagedScope != nil {
+				checkScopePolicyAlignment(rep, root, cfg, blState)
 			}
 
 			// Drift: not computed here, pointing at verify (staying lightweight)
@@ -321,6 +329,32 @@ func previewPaths(paths []string, limit int) string {
 	return strings.Join(paths[:limit], ", ") + ", ..."
 }
 
+// checkScopePolicyAlignment compares the configured desired Managed Scope and
+// budget policy identities against the active Baseline record without walking
+// the repository tree.
+func checkScopePolicyAlignment(rep *doctorReport, root string, cfg *config.Config, blState *baseline.Baseline) {
+	curationExclude, err := managedstate.CurationExclusions(root, cfg, blState)
+	if err != nil {
+		return
+	}
+	desiredPolicy, err := managedscope.DesiredPolicyIdentity(cfg.EffectiveManagedScope(), managedscope.BuildOptions{
+		WalkOptions:     cfg.WalkOptions(),
+		CurationExclude: curationExclude,
+	})
+	if err != nil {
+		return
+	}
+	desiredBudget, err := cognitionbudget.Identity(cfg.EffectiveCognitionBudget())
+	if err != nil {
+		return
+	}
+	policyAligned := blState.ManagedScope.PolicyIdentity == desiredPolicy
+	budgetAligned := blState.ManagedScope.BudgetPolicyIdentity == "" || blState.ManagedScope.BudgetPolicyIdentity == desiredBudget
+	if !policyAligned || !budgetAligned {
+		rep.line(stateWarn, cliMessage("doctor.label.scope_policy_alignment"), cliMessage("doctor.scope_policy_mismatch"))
+	}
+}
+
 // checkVolumesIntegrationDrift runs read-only checks on Volumes v1 host
 // integration files without ever executing any configured command:
 //   - host MCP binary path vs normalized current os.Executable();
@@ -329,12 +363,23 @@ func previewPaths(paths []string, limit int) string {
 func checkVolumesIntegrationDrift(rep *doctorReport, root string) {
 	bindings, currentBin := hooks.InspectHostBinaryBindings(root)
 	safeCurrent := afs.EscapeControlChars(currentBin)
+	initCmd := formatDoctorInitCommand(currentBin, root)
 	for _, b := range bindings {
+		safeConfigRel := afs.EscapeControlChars(b.ConfigRel)
+		if b.NonRegularFile {
+			rep.line(stateWarn, cliMessage("doctor.label.host_binary_mismatch", safeConfigRel),
+				cliMessage("doctor.host_config_non_regular", safeConfigRel))
+			continue
+		}
 		if b.MatchesCurrent {
 			continue
 		}
 		safeConfigured := afs.EscapeControlChars(b.ConfiguredCommand)
-		safeConfigRel := afs.EscapeControlChars(b.ConfigRel)
+		if b.IsRelative {
+			rep.line(stateWarn, cliMessage("doctor.label.host_binary_mismatch", safeConfigRel),
+				cliMessage("doctor.host_binary_relative", safeConfigured, safeConfigRel, safeCurrent))
+			continue
+		}
 		versionProbe := quoteShellArg(safeConfigured) + " --version"
 		rep.line(stateWarn, cliMessage("doctor.label.host_binary_mismatch", safeConfigRel),
 			cliMessage("doctor.host_binary_mismatch", safeConfigured, safeCurrent, versionProbe, safeConfigRel, safeCurrent))
@@ -342,7 +387,7 @@ func checkVolumesIntegrationDrift(rep *doctorReport, root string) {
 
 	if present, matches, err := hooks.AgentsBlockMatchesCurrentTemplate(root); err == nil && present && !matches {
 		rep.line(stateWarn, cliMessage("doctor.label.agents_block_drift"),
-			cliMessage("doctor.agents_block_drift", formatDoctorInitCommand(root)))
+			cliMessage("doctor.agents_block_drift", initCmd))
 	}
 
 	if backups := hooks.LegacyRootAgentsBackups(root); len(backups) > 0 {
@@ -351,12 +396,16 @@ func checkVolumesIntegrationDrift(rep *doctorReport, root string) {
 			escaped = append(escaped, afs.EscapeControlChars(name))
 		}
 		rep.line(stateWarn, cliMessage("doctor.label.legacy_agents_backups"),
-			cliMessage("doctor.legacy_agents_backups", len(escaped), previewPaths(escaped, 5), formatDoctorInitCommand(root)))
+			cliMessage("doctor.legacy_agents_backups", len(escaped), previewPaths(escaped, 5), initCmd))
 	}
 }
 
-func formatDoctorInitCommand(root string) string {
-	return "aoci --repo " + quoteShellArg(afs.EscapeControlChars(root)) + " init"
+func formatDoctorInitCommand(currentBin, root string) string {
+	bin := "aoci"
+	if trimmed := strings.TrimSpace(currentBin); trimmed != "" {
+		bin = quoteShellArg(afs.EscapeControlChars(trimmed))
+	}
+	return bin + " --repo " + quoteShellArg(afs.EscapeControlChars(root)) + " init"
 }
 
 func quoteShellArg(value string) string {
