@@ -39,7 +39,6 @@
 package config
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -251,6 +250,11 @@ type Config struct {
 	CodeCognitionParallelBatches int `json:"code_cognition_parallel_batches,omitempty"`
 
 	AI AIConfig `json:"ai"`
+
+	// unknownTopLevel preserves unrecognized top-level keys from .aoci/config.json
+	// across LoadBase/Save/MarshalBase/CAS round trips. It is unexported so
+	// encoding/json.Marshal(cfg) never leaks unknown keys into any identity.
+	unknownTopLevel map[string]json.RawMessage
 }
 
 // LocaleMigration is a resumable, deterministic receipt for a full-locale
@@ -620,7 +624,7 @@ func applyFallbacks(cfg *Config) {
 // rewrites aoci.txt or any other governance asset.
 func applyTeamJSONFile(repoRoot string, cfg *Config, materializeLegacyLocale bool) error {
 	configPath := FilePath(repoRoot)
-	data, err := os.ReadFile(configPath)
+	data, err := readTeamConfigFile(configPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// A repository that already has the historical default index but no
@@ -652,24 +656,12 @@ func applyTeamJSONFile(repoRoot string, cfg *Config, materializeLegacyLocale boo
 		return fmt.Errorf("read configuration file %s: %w", configPath, err)
 	}
 
-	var fields map[string]json.RawMessage
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	if err := decoder.Decode(&fields); err != nil {
-		return fmt.Errorf(
-			"configuration JSON is invalid %s (check the file): %w",
-			configPath,
-			err,
-		)
-	}
-	if err := json.Unmarshal(data, cfg); err != nil {
-		return fmt.Errorf(
-			"configuration JSON is invalid %s (check the file): %w",
-			configPath,
-			err,
-		)
+	hasLocale, err := decodeTeamConfigBytes(configPath, data, cfg)
+	if err != nil {
+		return err
 	}
 
-	if _, exists := fields["locale"]; exists {
+	if hasLocale {
 		return validateLocale(cfg.Locale)
 	}
 
@@ -834,22 +826,20 @@ func removeGovernanceMigrationPaths(paths []string) []string {
 
 func loadBaseSnapshot(repoRoot string) (*Config, string, error) {
 	path := FilePath(repoRoot)
-	data, err := os.ReadFile(path)
+	data, err := readTeamConfigFile(path)
 	if err != nil {
 		return nil, "", fmt.Errorf("read configuration file %s: %w", path, err)
 	}
 	cfg := DefaultConfig()
-	if err := json.Unmarshal(data, cfg); err != nil {
-		return nil, "", fmt.Errorf("configuration JSON is invalid %s: %w", path, err)
+	hasLocale, err := decodeTeamConfigBytes(path, data, cfg)
+	if err != nil {
+		return nil, "", err
 	}
 	// A file written before the Locale field is a zh-CN project, as Load
 	// reads it; a CAS save from here wrote the en-US default into it (audit
 	// G4-03).
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(data, &fields) == nil {
-		if _, exists := fields["locale"]; !exists {
-			cfg.Locale = textassets.LegacyLocale
-		}
+	if !hasLocale {
+		cfg.Locale = textassets.LegacyLocale
 	}
 	applyFallbacks(cfg)
 	if err := normalizeAutomationConfig(cfg); err != nil {
@@ -937,11 +927,7 @@ func MarshalBase(cfg *Config) ([]byte, error) {
 	if err := normalizeForSave(cfg); err != nil {
 		return nil, err
 	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("configuration serialization failed: %w", err)
-	}
-	return append(data, '\n'), nil
+	return marshalBase(cfg)
 }
 
 // Save writes the team-layer config.json.
@@ -1156,22 +1142,13 @@ func saveToPath(
 		)
 	}
 
-	data, err := json.MarshalIndent(
-		cfg,
-		"",
-		"  ",
-	)
+	data, err := marshalBase(cfg)
 	if err != nil {
 		return fmt.Errorf(
 			"配置序列化失败: %w",
 			err,
 		)
 	}
-
-	data = append(
-		data,
-		'\n',
-	)
 
 	if err := fs.AtomicWrite(
 		targetPath,
@@ -1187,11 +1164,10 @@ func saveToPath(
 }
 
 func saveToPathCAS(targetPath string, cfg *Config, expectedSHA256 string) error {
-	data, err := json.MarshalIndent(cfg, "", "  ")
+	data, err := marshalBase(cfg)
 	if err != nil {
-		return fmt.Errorf("configuration serialization failed: %w", err)
+		return err
 	}
-	data = append(data, '\n')
 	if err := fs.AtomicWriteCAS(targetPath, data, expectedSHA256); err != nil {
 		return fmt.Errorf("write configuration file with CAS: %w", err)
 	}
