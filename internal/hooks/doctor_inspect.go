@@ -271,41 +271,69 @@ func parseOpenCodeMCPCommand(data []byte) (string, bool) {
 	return "", false
 }
 
-// AgentsBlockMatchesCurrentTemplate reports whether AGENTS.md contains an AOCI
-// managed block and whether that block matches the current rendered template
-// (normalizing CRLF to LF). Strictly read-only.
-func AgentsBlockMatchesCurrentTemplate(root string) (present bool, matches bool, err error) {
+// AgentsBlockStatus describes the read-only state of the AOCI managed block
+// inside root/AGENTS.md.
+type AgentsBlockStatus int
+
+const (
+	AgentsBlockAbsent AgentsBlockStatus = iota
+	AgentsBlockCurrent
+	AgentsBlockDrifted
+	AgentsBlockMissingEndMarker
+)
+
+// InspectAgentsBlock reports the read-only state of the AOCI managed block in
+// root/AGENTS.md without modifying any file.
+func InspectAgentsBlock(root string) (AgentsBlockStatus, error) {
 	data, nonRegular, readErr := readRegularNoSymlink(filepath.Join(root, "AGENTS.md"))
 	if readErr != nil {
 		if os.IsNotExist(readErr) {
-			return false, false, nil
+			return AgentsBlockAbsent, nil
 		}
-		return false, false, readErr
+		return AgentsBlockAbsent, readErr
 	}
 	if nonRegular {
-		return false, false, nil
+		return AgentsBlockAbsent, nil
 	}
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 	bi := strings.Index(text, agentsBegin)
 	if bi < 0 {
-		return false, false, nil
+		return AgentsBlockAbsent, nil
 	}
 	ei := strings.Index(text[bi:], agentsEnd)
 	if ei < 0 {
-		return true, false, nil
+		return AgentsBlockMissingEndMarker, nil
 	}
 	actualBlock := text[bi : bi+ei+len(agentsEnd)]
 
 	tpl, loadErr := loadAgentsTemplate()
 	if loadErr != nil {
-		return true, false, loadErr
+		return AgentsBlockDrifted, loadErr
 	}
 	rendered, renderErr := RenderTemplate("AGENTS.md.tmpl", tpl, NewTplData(root))
 	if renderErr != nil {
-		return true, false, renderErr
+		return AgentsBlockDrifted, renderErr
 	}
 	expectedBlock := strings.TrimRight(strings.ReplaceAll(rendered, "\r\n", "\n"), "\n")
-	return true, actualBlock == expectedBlock, nil
+	if actualBlock == expectedBlock {
+		return AgentsBlockCurrent, nil
+	}
+	return AgentsBlockDrifted, nil
+}
+
+// AgentsBlockMatchesCurrentTemplate reports whether AGENTS.md contains an AOCI
+// managed block and whether that block matches the current rendered template
+// (normalizing CRLF to LF). Strictly read-only.
+func AgentsBlockMatchesCurrentTemplate(root string) (present bool, matches bool, err error) {
+	status, inspectErr := InspectAgentsBlock(root)
+	switch status {
+	case AgentsBlockAbsent:
+		return false, false, inspectErr
+	case AgentsBlockCurrent:
+		return true, true, inspectErr
+	default:
+		return true, false, inspectErr
+	}
 }
 
 // LegacyRootAgentsBackups lists any legacy root-level AGENTS.md.backup.* files

@@ -838,10 +838,13 @@ func formatCLILockTimeoutMessage(err error) string {
 			return cliMessage("cli.lock_timeout.unobservable_holder", timeoutText, timeoutErr.HolderPID)
 		}
 		if timeoutErr.HolderOverStale && timeoutErr.HolderAgeMinutes > 0 {
-			if timeoutErr.HolderPID > 0 {
+			if timeoutErr.HolderIdentityMatched && timeoutErr.HolderPID > 0 {
 				return cliMessage("cli.lock_timeout.live_holder_long", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
 			}
-			return cliMessage("cli.lock_timeout.live_long", timeoutText, timeoutErr.HolderAgeMinutes)
+			if timeoutErr.HolderPID > 0 {
+				return cliMessage("cli.lock_timeout.unverified_holder_long", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
+			}
+			return cliMessage("cli.lock_timeout.unverified_long", timeoutText, timeoutErr.HolderAgeMinutes)
 		}
 		if timeoutErr.HolderPID > 0 && timeoutErr.HolderCreatedAt != "" {
 			return cliMessage("cli.lock_timeout.live_holder", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderCreatedAt)
@@ -870,10 +873,13 @@ func formatCLILockTimeoutHint(err error) string {
 			}
 			return cliMessage("cli.lock_timeout.hint.unobservable")
 		case timeoutErr.HolderOverStale && timeoutErr.HolderAgeMinutes > 0:
-			if timeoutErr.HolderPID > 0 {
+			if timeoutErr.HolderIdentityMatched && timeoutErr.HolderPID > 0 {
 				return cliMessage("cli.lock_timeout.hint.live_long", timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
 			}
-			return cliMessage("cli.lock_timeout.hint.live_long_generic", timeoutErr.HolderAgeMinutes)
+			if timeoutErr.HolderPID > 0 {
+				return cliMessage("cli.lock_timeout.hint.unverified_long", timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
+			}
+			return cliMessage("cli.lock_timeout.hint.unverified_long_generic", timeoutErr.HolderAgeMinutes)
 		}
 	}
 	return cliMessage("cli.lock_timeout.hint.live")

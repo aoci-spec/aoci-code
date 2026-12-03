@@ -69,6 +69,7 @@ const (
 	writeConflictLockTimeoutDeadOwner         writeConflictKind = "concurrent_lock_timeout_dead_owner"
 	writeConflictLockTimeoutUnobservableOwner writeConflictKind = "concurrent_lock_timeout_unobservable_owner"
 	writeConflictLockTimeoutLongLive          writeConflictKind = "concurrent_lock_timeout_long_live"
+	writeConflictLockTimeoutLongUnverified    writeConflictKind = "concurrent_lock_timeout_long_unverified"
 	writeConflictLockTimeoutStaleDir          writeConflictKind = "lock_timeout_stale_dir"
 )
 

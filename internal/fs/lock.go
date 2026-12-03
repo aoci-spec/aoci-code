@@ -54,6 +54,7 @@ type LockTimeoutError struct {
 	HolderDead            bool
 	HolderUnobservable    bool
 	HolderOverStale       bool
+	HolderIdentityMatched bool
 	HolderAgeMinutes      int
 	StaleRemainingSeconds int
 	StaleDirNoCAS         bool
@@ -63,33 +64,36 @@ func (e *LockTimeoutError) Unwrap() error { return ErrLockTimeout }
 
 func (e *LockTimeoutError) Error() string {
 	if e.StaleDirNoCAS {
-		return fmt.Sprintf("%s: stale directory lock lacks portable atomic CAS: %s", ErrLockTimeout, e.LockPath)
+		return fmt.Sprintf("%s: directory lock lacks portable atomic CAS: %s", ErrLockTimeout, e.LockPath)
 	}
 	if e.HolderDead {
 		switch {
 		case e.HolderPID > 0 && e.StaleRemainingSeconds > 0:
-			return fmt.Sprintf("%s (%s): %s holder pid=%d exited; automatic reclaim in ~%ds", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderPID, e.StaleRemainingSeconds)
+			return fmt.Sprintf("%s (%s): %s original holder pid=%d exited (PID reused); stale reclaim in ~%ds", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderPID, e.StaleRemainingSeconds)
 		case e.HolderPID > 0:
-			return fmt.Sprintf("%s (%s): %s holder pid=%d exited; awaiting stale reclaim", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderPID)
+			return fmt.Sprintf("%s (%s): %s original holder pid=%d exited (PID reused); awaiting stale reclaim", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderPID)
 		default:
-			return fmt.Sprintf("%s (%s): %s holder exited; awaiting stale reclaim", ErrLockTimeout, e.Timeout, e.LockPath)
+			return fmt.Sprintf("%s (%s): %s original holder exited; awaiting stale reclaim", ErrLockTimeout, e.Timeout, e.LockPath)
 		}
 	}
 	if e.HolderUnobservable {
 		switch {
 		case e.HolderPID > 0 && e.StaleRemainingSeconds > 0:
-			return fmt.Sprintf("%s (%s): %s cannot observe holder pid=%d; stale reclaim in ~%ds", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderPID, e.StaleRemainingSeconds)
+			return fmt.Sprintf("%s (%s): %s pid=%d is not running in this process's view (exited or in another container/namespace); stale reclaim in ~%ds", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderPID, e.StaleRemainingSeconds)
 		case e.HolderPID > 0:
-			return fmt.Sprintf("%s (%s): %s cannot observe holder pid=%d; awaiting stale reclaim", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderPID)
+			return fmt.Sprintf("%s (%s): %s pid=%d is not running in this process's view (exited or in another container/namespace); awaiting stale reclaim", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderPID)
 		default:
-			return fmt.Sprintf("%s (%s): %s cannot observe holder process; awaiting stale reclaim", ErrLockTimeout, e.Timeout, e.LockPath)
+			return fmt.Sprintf("%s (%s): %s holder is not running in this process's view; awaiting stale reclaim", ErrLockTimeout, e.Timeout, e.LockPath)
 		}
 	}
 	if e.HolderOverStale && e.HolderAgeMinutes > 0 {
-		if e.HolderPID > 0 {
+		if e.HolderIdentityMatched && e.HolderPID > 0 {
 			return fmt.Sprintf("%s (%s): %s pid=%d has held the lock for %d minutes and is still running", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderPID, e.HolderAgeMinutes)
 		}
-		return fmt.Sprintf("%s (%s): %s held for %d minutes and still running", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderAgeMinutes)
+		if e.HolderPID > 0 {
+			return fmt.Sprintf("%s (%s): %s pid=%d has held the lock for %d minutes; holder identity could not be verified", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderPID, e.HolderAgeMinutes)
+		}
+		return fmt.Sprintf("%s (%s): %s held for %d minutes; holder identity could not be verified", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderAgeMinutes)
 	}
 	switch {
 	case e.HolderPID > 0 && e.HolderCreatedAt != "":
@@ -162,8 +166,6 @@ type lockContent struct {
 	CreatedAt string `json:"created_at"`
 	// ProcessIdentity binds the operating system's process start identity so PID reuse is not mistaken for the original owner being alive.
 	ProcessIdentity string `json:"process_identity,omitempty"`
-	// PIDNamespace records the Linux PID namespace inode so a waiter in another PID namespace never mistakes a foreign PID for a dead local process.
-	PIDNamespace string `json:"pid_namespace,omitempty"`
 }
 
 // Lock is a held lock handle. Release it after use (defer is recommended); a forgotten release is backed by stale takeover.
@@ -177,8 +179,6 @@ type Lock struct {
 // lockProcessIdentity lets tests simulate an exited, a live, or a reused PID deterministically. Production
 // implementations come from the platform files; when it cannot be confirmed, known=false must be returned and the caller takes the no-takeover direction.
 var lockProcessIdentity = processIdentity
-var lockPIDNamespace = currentPIDNamespace
-var lockProcReadable = procReadable
 var writePreparedLockOwner = AtomicWrite
 var afterLockOwnerRead = func() {}
 
@@ -219,7 +219,7 @@ func acquireLockWith(lockPath string, timeout, stale time.Duration) (*Lock, erro
 		if observeErr != nil {
 			return nil, observeErr
 		}
-		liveness := lockOwnerLive
+		liveness := lockOwnerLiveUnverified
 		var age time.Duration
 		if stable {
 			age = time.Since(st.ModTime())
@@ -247,14 +247,27 @@ func acquireLockWith(lockPath string, timeout, stale time.Duration) (*Lock, erro
 			holderPID, holderCreatedAt, createdTime := parseLockOwnerDiagnostic(observedOwner)
 			holderDead := liveness == lockOwnerDead
 			holderUnobservable := liveness == lockOwnerUnobservable
+			// Directory locks never auto-reclaim because no portable atomic rename CAS
+			// exists for directories; never promise automatic reclaim for a directory lock.
+			if st != nil && st.IsDir() && (holderDead || holderUnobservable || len(observedOwner) == 0) {
+				return nil, &LockTimeoutError{
+					Timeout:         timeout,
+					LockPath:        lockPath,
+					HolderPID:       holderPID,
+					HolderCreatedAt: holderCreatedAt,
+					StaleDirNoCAS:   true,
+				}
+			}
 			remaining := 0
 			if holderDead || holderUnobservable {
 				remaining = staleRemainingSeconds(createdTime, stale)
 			}
 			holderOverStale := false
+			holderIdentityMatched := false
 			holderAgeMinutes := 0
-			if liveness == lockOwnerLive && age >= stale {
+			if (liveness == lockOwnerLiveVerified || liveness == lockOwnerLiveUnverified) && age >= stale {
 				holderOverStale = true
+				holderIdentityMatched = liveness == lockOwnerLiveVerified
 				holderAgeMinutes = int(age / time.Minute)
 				if holderAgeMinutes < 1 {
 					holderAgeMinutes = 1
@@ -268,6 +281,7 @@ func acquireLockWith(lockPath string, timeout, stale time.Duration) (*Lock, erro
 				HolderDead:            holderDead,
 				HolderUnobservable:    holderUnobservable,
 				HolderOverStale:       holderOverStale,
+				HolderIdentityMatched: holderIdentityMatched,
 				HolderAgeMinutes:      holderAgeMinutes,
 				StaleRemainingSeconds: remaining,
 			}
@@ -357,7 +371,8 @@ func observeLockOwner(lockPath string) ([]byte, os.FileInfo, bool, error) {
 type lockOwnerLiveness int
 
 const (
-	lockOwnerLive lockOwnerLiveness = iota
+	lockOwnerLiveVerified lockOwnerLiveness = iota
+	lockOwnerLiveUnverified
 	lockOwnerDead
 	lockOwnerUnobservable
 )
@@ -365,28 +380,27 @@ const (
 func observeOwnerLiveness(ownerData []byte) lockOwnerLiveness {
 	var owner lockContent
 	if json.Unmarshal(ownerData, &owner) != nil || owner.PID <= 0 {
-		return lockOwnerLive
-	}
-	callerNS := lockPIDNamespace()
-	if owner.PIDNamespace != "" && callerNS != "" && owner.PIDNamespace != callerNS {
-		return lockOwnerUnobservable
-	}
-	if !lockProcReadable() {
-		return lockOwnerUnobservable
+		return lockOwnerLiveUnverified
 	}
 	identity, alive, known := lockProcessIdentity(owner.PID)
 	if !known {
-		return lockOwnerLive
+		return lockOwnerLiveUnverified
 	}
 	if !alive {
-		return lockOwnerDead
+		// Reclaim semantics match b87c207: !alive && known (ESRCH, missing
+		// /proc/<pid>/stat, or zombie) is reclaimable once past stale, while
+		// diagnostics stay honest without asserting whether the PID exited or
+		// lives in another container/PID namespace.
+		return lockOwnerUnobservable
 	}
 	if owner.ProcessIdentity != "" && identity != "" &&
-		identitiesComparable(owner.ProcessIdentity, identity) &&
-		owner.ProcessIdentity != identity {
-		return lockOwnerDead
+		identitiesComparable(owner.ProcessIdentity, identity) {
+		if owner.ProcessIdentity != identity {
+			return lockOwnerDead
+		}
+		return lockOwnerLiveVerified
 	}
-	return lockOwnerLive
+	return lockOwnerLiveUnverified
 }
 
 // tryCreateLock prepares the complete identity first, then publishes the canonical lock atomically with a hard link.
@@ -400,7 +414,6 @@ func tryCreateLock(lockPath, token string) (bool, error) {
 		Token:           token,
 		CreatedAt:       time.Now().UTC().Format(time.RFC3339),
 		ProcessIdentity: processIdentityValue,
-		PIDNamespace:    lockPIDNamespace(),
 	})
 	if merr != nil {
 		return false, fmt.Errorf("序列化锁内容失败: %w", merr)

@@ -138,14 +138,29 @@ func TestPathIgnoredByGitEscapesControlCharsInRuleSource(t *testing.T) {
 
 func TestEscapeControlChars(t *testing.T) {
 	for in, want := range map[string]string{
-		"plain.go":         "plain.go",
-		"a\nb\rc\x01":      `a\nb\rc\x01`,
-		"tab\there":        "tab\there",
-		"名\u0085":          `名\u0085`,
-		"bidi\u202e\u2066": `bidi\u202e\u2066`,
+		"plain.go":                     "plain.go",
+		"a\nb\rc\x01":                  `a\nb\rc\x01`,
+		"tab\there":                    "tab\there",
+		"名\u0085":                      `名\u0085`,
+		"zwnj\u200c\u200d\u00ad\ufeff": "zwnj\u200c\u200d\u00ad\ufeff",
+		"bidi\u202e\u2066":             "bidi\u202e\u2066",
 	} {
 		if got := EscapeControlChars(in); got != want {
 			t.Errorf("EscapeControlChars(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestEscapeTerminalDisplay(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain.go":                     "plain.go",
+		"a\nb\rc\x1b[31m":              `a\nb\rc\x1b[31m`,
+		"tab\there":                    "tab\there",
+		"bidi\u202a\u202e\u2066\u2069": `bidi\u202a\u202e\u2066\u2069`,
+		"keep\u200c\u200d\u00ad\ufeff": "keep\u200c\u200d\u00ad\ufeff",
+	} {
+		if got := EscapeTerminalDisplay(in); got != want {
+			t.Errorf("EscapeTerminalDisplay(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

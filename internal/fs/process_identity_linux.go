@@ -10,27 +10,30 @@ import (
 	"syscall"
 )
 
+// signalZero and procStatPath are production syscall/path seams; tests may
+// override them to verify missing-/proc and EPERM+hidepid behavior directly on
+// the production processIdentity logic without changing production behavior.
+var (
+	signalZero   = func(pid int) error { return syscall.Kill(pid, 0) }
+	procStatPath = func(pid int) string { return fmt.Sprintf("/proc/%d/stat", pid) }
+)
+
 // processIdentity binds the PID to the process start tick from /proc stat, which detects PID reuse.
+// Its reclaim semantics match b87c207: ESRCH or a missing /proc/<pid>/stat entry returns
+// (alive=false, known=true), while unreadable-but-present stat returns (alive=true, known=false).
 func processIdentity(pid int) (string, bool, bool) {
-	err := syscall.Kill(pid, 0)
+	err := signalZero(pid)
 	switch {
 	case errors.Is(err, syscall.ESRCH):
 		return "", false, true
 	case err != nil && !errors.Is(err, syscall.EPERM):
 		return "", false, false
 	}
-	data, readErr := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	data, readErr := os.ReadFile(procStatPath(pid))
+	if os.IsNotExist(readErr) {
+		return "", false, true
+	}
 	if readErr != nil {
-		// If /proc is unavailable (empty tmpfs, chroot) or kill returned EPERM
-		// (hidepid hides another user's /proc/<pid>/stat with ENOENT), we cannot
-		// prove the holder exited. Even when kill succeeded earlier, confirm
-		// ESRCH before asserting death.
-		if !procReadable() || errors.Is(err, syscall.EPERM) {
-			return "", true, false
-		}
-		if os.IsNotExist(readErr) && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-			return "", false, true
-		}
 		return "", true, false
 	}
 	closing := strings.LastIndexByte(string(data), ')')
@@ -48,17 +51,4 @@ func processIdentity(pid int) (string, bool, bool) {
 		return fields[19], false, true
 	}
 	return fields[19], true, true
-}
-
-func currentPIDNamespace() string {
-	target, err := os.Readlink("/proc/self/ns/pid")
-	if err != nil {
-		return ""
-	}
-	return target
-}
-
-func procReadable() bool {
-	_, err := os.Stat("/proc/self/stat")
-	return err == nil
 }

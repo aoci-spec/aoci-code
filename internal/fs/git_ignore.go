@@ -86,7 +86,35 @@ func EscapeControlChars(text string) string {
 }
 
 func lineBreakingControl(r rune) bool {
-	return r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r))
+	return r != '\t' && unicode.IsControl(r)
+}
+
+// EscapeTerminalDisplay renders control characters and Unicode bidirectional
+// override/isolate controls (U+202A-U+202E, U+2066-U+2069) as Go escapes for
+// human-readable terminal diagnostics, while leaving benign Unicode format
+// characters such as ZWNJ (U+200C), ZWJ (U+200D), soft hyphen (U+00AD), and
+// BOM (U+FEFF) intact. Never apply this to copy-pasteable shell arguments.
+func EscapeTerminalDisplay(text string) string {
+	if strings.IndexFunc(text, terminalControlOrBidi) < 0 {
+		return text
+	}
+	var out strings.Builder
+	for _, r := range text {
+		if terminalControlOrBidi(r) {
+			quoted := strconv.QuoteRune(r)
+			out.WriteString(quoted[1 : len(quoted)-1])
+			continue
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
+func terminalControlOrBidi(r rune) bool {
+	if lineBreakingControl(r) {
+		return true
+	}
+	return (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
 }
 
 func asExitError(err error, target **exec.ExitError) bool {

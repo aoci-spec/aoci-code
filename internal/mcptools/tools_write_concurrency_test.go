@@ -155,7 +155,7 @@ func TestDeadOwnerLockTimeoutGuidanceDistinguishesExitedHolderInBothLocales(t *t
 				t.Fatalf("dead owner hint must mention remaining wait and aoci_maintain, got %q", failWait.Hint)
 			}
 			if locale == textassets.DefaultLocale {
-				if !strings.Contains(failWait.Msg, "no longer exists") || strings.Contains(failWait.Hint, "Another process is writing") {
+				if !strings.Contains(failWait.Msg, "exited") || strings.Contains(failWait.Hint, "Another process is writing") {
 					t.Fatalf("en-US dead owner wording must distinguish exited holder: msg=%q hint=%q", failWait.Msg, failWait.Hint)
 				}
 			} else {
@@ -393,24 +393,28 @@ func TestUnobservableLongLiveAndLockTimeoutStoppedGuidance(t *testing.T) {
 				t.Fatalf("A17: dead-holder next_action must include wait seconds 37, got %q", deadNext)
 			}
 
-			// S3: unobservable holder must never assert holder exited/no longer exists.
+			// S3: unobservable/not-visible holder uses honest view wording (exited OR another container/namespace).
 			unobsFail := lockTimeoutFail(&afs.LockTimeoutError{Timeout: 10 * time.Second, HolderPID: 103, HolderUnobservable: true, StaleRemainingSeconds: 44})
 			if unobsFail.ConflictKind != writeConflictLockTimeoutUnobservableOwner {
 				t.Fatalf("S3: expected writeConflictLockTimeoutUnobservableOwner, got %q", unobsFail.ConflictKind)
 			}
 			unobsFindings := []cognition.RepairFinding{genericMachineFinding(errWriteConflict, unobsFail.Msg)}
 			unobsNext := applyStoppedConflictGuidance(unobsFail, unobsFindings, "default")
-			for _, text := range []string{unobsFail.Msg, unobsFail.Hint, unobsNext, unobsFindings[0].SafeRepairAction} {
-				if strings.Contains(text, "no longer exists") || strings.Contains(text, "already exited") || strings.Contains(text, "已退出") {
-					t.Fatalf("S3: unobservable holder text must NOT assert death: %q", text)
+			if locale == textassets.DefaultLocale {
+				if !strings.Contains(unobsFail.Msg, "not running in this process's view") || !strings.Contains(unobsFail.Msg, "another container/PID namespace") {
+					t.Fatalf("S3: en-US not-visible holder must use honest view wording: %q", unobsFail.Msg)
+				}
+			} else {
+				if !strings.Contains(unobsFail.Msg, "在本进程视野里") || !strings.Contains(unobsFail.Msg, "另一个容器/命名空间") {
+					t.Fatalf("S3: zh-CN not-visible holder must use honest view wording: %q", unobsFail.Msg)
 				}
 			}
 			if !strings.Contains(unobsFail.Msg, "pid=103") || !strings.Contains(unobsNext, "44") {
 				t.Fatalf("S3: unobservable holder missing pid or remaining seconds: msg=%q next=%q", unobsFail.Msg, unobsNext)
 			}
 
-			// S4: live holder over stale threshold escalates with minutes & terminate guidance.
-			longFail := lockTimeoutFail(&afs.LockTimeoutError{Timeout: 10 * time.Second, HolderPID: 104, HolderOverStale: true, HolderAgeMinutes: 12})
+			// S4: verified live holder over stale threshold escalates with minutes & terminate guidance.
+			longFail := lockTimeoutFail(&afs.LockTimeoutError{Timeout: 10 * time.Second, HolderPID: 104, HolderOverStale: true, HolderIdentityMatched: true, HolderAgeMinutes: 12})
 			if longFail.ConflictKind != writeConflictLockTimeoutLongLive {
 				t.Fatalf("S4: expected writeConflictLockTimeoutLongLive, got %q", longFail.ConflictKind)
 			}
@@ -424,6 +428,19 @@ func TestUnobservableLongLiveAndLockTimeoutStoppedGuidance(t *testing.T) {
 			}
 			if locale == textassets.LegacyLocale && !strings.Contains(longNext, "结束该进程") {
 				t.Fatalf("S4: zh-CN long-live next_action must mention 结束该进程: %q", longNext)
+			}
+
+			// Unverified long-held holder must NOT assert still running or terminate.
+			unverifiedFail := lockTimeoutFail(&afs.LockTimeoutError{Timeout: 10 * time.Second, HolderPID: 105, HolderOverStale: true, HolderIdentityMatched: false, HolderAgeMinutes: 9})
+			if unverifiedFail.ConflictKind != writeConflictLockTimeoutLongUnverified {
+				t.Fatalf("expected writeConflictLockTimeoutLongUnverified, got %q", unverifiedFail.ConflictKind)
+			}
+			unverifiedFindings := []cognition.RepairFinding{genericMachineFinding(errWriteConflict, unverifiedFail.Msg)}
+			unverifiedNext := applyStoppedConflictGuidance(unverifiedFail, unverifiedFindings, "default")
+			for _, text := range []string{unverifiedFail.Msg, unverifiedFail.Hint, unverifiedNext, unverifiedFindings[0].SafeRepairAction} {
+				if strings.Contains(text, "still running") || strings.Contains(text, "terminate") || strings.Contains(text, "仍在运行") || strings.Contains(text, "结束该进程") {
+					t.Fatalf("unverified long-held holder must not assert running or terminate: %q", text)
+				}
 			}
 		})
 	}
@@ -713,4 +730,91 @@ func normalizeAndBatchKey(items []normalizedAtomicItem) (string, error) {
 		return "", err
 	}
 	return atomicBatchKey(norm), nil
+}
+
+// Kills N21: validateVolumePlanPrewrite source drift immediately before write
+// must classify as writeConflictPlanStale so applyStoppedConflictGuidance points
+// to no-argument aoci_maintain rather than generic conservative stop.
+func TestPrewriteSourceChangeClassifiesAsPlanStale(t *testing.T) {
+	root := buildLargeCodeCandidateRepo(t, 1)
+	plan := &cognitionVolumeBatchPlan{
+		sourceFingerprints: map[string]baseline.Fingerprint{
+			"pkg/f001.go": {SHA256: strings.Repeat("0", 64)},
+		},
+	}
+	fail := validateVolumePlanPrewrite(root, plan)
+	if fail == nil || fail.Code != errWriteConflict || fail.ConflictKind != writeConflictPlanStale {
+		t.Fatalf("N21: prewrite source conflict must carry writeConflictPlanStale, got %#v", fail)
+	}
+	findings := []cognition.RepairFinding{genericMachineFinding(fail.Code, fail.Msg)}
+	next := applyStoppedConflictGuidance(fail, findings, "default")
+	if !strings.Contains(next, "aoci_maintain") || !strings.Contains(findings[0].SafeRepairAction, "aoci_maintain") {
+		t.Fatalf("N21: prewrite source conflict must guide aoci_maintain, got next=%q action=%q", next, findings[0].SafeRepairAction)
+	}
+}
+
+// Must-Fix 2: Verify real aoci_maintain lock timeout returns MCP tool error
+// (isError=true, "[write_conflict] ... Next step: ..."), NOT JSON status=stopped,
+// and verify every stale-conflict token named in spec/public/aoci-cognition-volumes-v1.txt
+// actually appears in the corresponding real code/output.
+func TestMaintainLockTimeoutReturnsMCPToolErrorAndSpecTokensMatchReality(t *testing.T) {
+	// 1. Real aoci_maintain under held lock returns isError=true tool error (130 files triggers multi-batch parallel plan lock).
+	root := buildManyFileVolumesRepo(t, 130)
+	plantStaleDirectoryLock(t, root)
+
+	session := connectMCPClient(t, root)
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "aoci_maintain",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("CallTool transport error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("Must-Fix 2: aoci_maintain lock timeout must return isError=true tool error, got IsError=false content=%+v", res.Content)
+	}
+	var text strings.Builder
+	for _, block := range res.Content {
+		if tb, ok := block.(*mcp.TextContent); ok {
+			text.WriteString(tb.Text)
+		}
+	}
+	body := text.String()
+	if !strings.Contains(body, "[write_conflict]") || (!strings.Contains(body, "Next step:") && !strings.Contains(body, "建议:")) {
+		t.Fatalf("Must-Fix 2: aoci_maintain lock timeout tool error must carry [write_conflict] and Next step:, got:\n%s", body)
+	}
+	if strings.Contains(body, `"status":"stopped"`) {
+		t.Fatalf("Must-Fix 2: aoci_maintain lock timeout is a tool error, not a JSON stopped envelope:\n%s", body)
+	}
+
+	// 2. Verify every machine token listed in spec/public/aoci-cognition-volumes-v1.txt
+	// for stale concurrency conflicts and restore blockers is emitted by real code.
+	for _, tc := range []struct {
+		token string
+		got   string
+	}{
+		{"code_candidate_plan_stale", codebatch.ErrPlanStale.Error()},
+		{"code_candidate_volume_preimage_stale", codebatch.ErrVolumePreimageStale.Error()},
+		{"restore_formal_assets_from_one_commit", machinecontract.MaintainActionRestoreFormalAssets},
+	} {
+		if tc.got != tc.token {
+			t.Fatalf("spec token %q drifted from code constant %q", tc.token, tc.got)
+		}
+	}
+	// Verify database/code stale receipt & volume tokens appear in production commit/receipt code.
+	for _, pair := range [][2]string{
+		{"tools_write_volume_commit.go", "code_candidate_receipt_stale"},
+		{"tools_write_volume_commit.go", "database_candidate_volume_stale"},
+		{"tools_write_volume_commit.go", "database_candidate_volume_preimage_stale"},
+		{"tools_write_volume_commit.go", "database_candidate_receipt_stale"},
+		{"../dbcognition/receipt.go", "database_candidate_evidence_stale"},
+	} {
+		raw, err := os.ReadFile(pair[0])
+		if err != nil {
+			t.Fatalf("read %s: %v", pair[0], err)
+		}
+		if !strings.Contains(string(raw), `"`+pair[1]+`"`) {
+			t.Fatalf("spec token %q not found in %s", pair[1], pair[0])
+		}
+	}
 }

@@ -126,7 +126,7 @@ func TestCLILockTimeoutEnvelopeDistinguishesLiveAndDeadOwners(t *testing.T) {
 			if !strings.Contains(deadEnv.Message, "pid=54321") || !strings.Contains(deadEnv.Message, "42") {
 				t.Fatalf("dead CLI message missing pid or remaining seconds: %q", deadEnv.Message)
 			}
-			if locale == textassets.DefaultLocale && !strings.Contains(deadEnv.Message, "no longer exists") {
+			if locale == textassets.DefaultLocale && !strings.Contains(deadEnv.Message, "exited") {
 				t.Fatalf("en-US dead CLI message must state holder exited: %q", deadEnv.Message)
 			}
 			if locale == textassets.LegacyLocale && !strings.Contains(deadEnv.Message, "已退出") {
@@ -142,16 +142,17 @@ func TestCLILockTimeoutEnvelopeDistinguishesLiveAndDeadOwners(t *testing.T) {
 				t.Fatalf("ExitError wrapping ErrLockTimeout without MachineCode must classify as %q, got %q", machinecontract.ErrorCodeIndexLockTimeout, gotCode)
 			}
 
-			// A34: Stale directory lock uses stale_dir wording pointing to .aoci/lock.
+			// A34: Stale directory lock uses stale_dir wording pointing to .aoci/lock and never promises auto-reclaim.
 			staleDirMsg := formatCLILockTimeoutMessage(&afs.LockTimeoutError{StaleDirNoCAS: true, LockPath: "/repo/.aoci/lock"})
 			if !strings.Contains(staleDirMsg, ".aoci/lock") {
 				t.Fatalf("stale-dir CLI message must point to .aoci/lock, got %q", staleDirMsg)
 			}
-			if strings.Contains(staleDirMsg, "Another session is writing") || strings.Contains(staleDirMsg, "另一会话正在写入") {
-				t.Fatalf("stale-dir CLI message must not claim normal concurrency: %q", staleDirMsg)
+			if strings.Contains(staleDirMsg, "Another session is writing") || strings.Contains(staleDirMsg, "另一会话正在写入") ||
+				strings.Contains(staleDirMsg, "Wait for automatic") || strings.Contains(staleDirMsg, "等待自动回收") {
+				t.Fatalf("stale-dir CLI message must not claim normal concurrency or auto-reclaim: %q", staleDirMsg)
 			}
 
-			// S3: Unobservable holder must not assert death.
+			// S3: Not-visible holder (ESRCH or hidden/unreadable /proc) uses honest view wording without asserting sole death or liveness.
 			unobsErr := &afs.LockTimeoutError{
 				Timeout:               10 * time.Second,
 				LockPath:              "/repo/.aoci/lock",
@@ -163,17 +164,21 @@ func TestCLILockTimeoutEnvelopeDistinguishesLiveAndDeadOwners(t *testing.T) {
 			if !strings.Contains(unobsMsg, "pid=77") || !strings.Contains(unobsMsg, "48") {
 				t.Fatalf("unobservable CLI message missing pid/seconds: %q", unobsMsg)
 			}
-			if strings.Contains(unobsMsg, "no longer exists") || strings.Contains(unobsMsg, "已退出") {
-				t.Fatalf("unobservable CLI message must not assert death: %q", unobsMsg)
+			if locale == textassets.DefaultLocale && (!strings.Contains(unobsMsg, "not running in this process's view") || !strings.Contains(unobsMsg, "another container/PID namespace")) {
+				t.Fatalf("en-US unobservable CLI message must use honest container/namespace wording: %q", unobsMsg)
+			}
+			if locale == textassets.LegacyLocale && (!strings.Contains(unobsMsg, "在本进程视野里") || !strings.Contains(unobsMsg, "另一个容器/命名空间")) {
+				t.Fatalf("zh-CN unobservable CLI message must use honest container/namespace wording: %q", unobsMsg)
 			}
 
-			// S4: Live holder over stale threshold escalates with minutes and terminate guidance.
+			// S4: Verified live holder over stale threshold escalates with minutes and terminate guidance.
 			longErr := &afs.LockTimeoutError{
-				Timeout:          10 * time.Second,
-				LockPath:         "/repo/.aoci/lock",
-				HolderPID:        88,
-				HolderOverStale:  true,
-				HolderAgeMinutes: 10,
+				Timeout:               10 * time.Second,
+				LockPath:              "/repo/.aoci/lock",
+				HolderPID:             88,
+				HolderOverStale:       true,
+				HolderIdentityMatched: true,
+				HolderAgeMinutes:      10,
 			}
 			longMsg := formatCLILockTimeoutMessage(longErr)
 			if !strings.Contains(longMsg, "pid=88") || !strings.Contains(longMsg, "10") {
@@ -186,8 +191,26 @@ func TestCLILockTimeoutEnvelopeDistinguishesLiveAndDeadOwners(t *testing.T) {
 				t.Fatalf("zh-CN long-live CLI message must mention 结束该进程: %q", longMsg)
 			}
 
+			// Unverified long-held holder (no recorded identity or unparseable owner) must NOT claim "still running" or "terminate".
+			unverifiedLongErr := &afs.LockTimeoutError{
+				Timeout:               10 * time.Second,
+				LockPath:              "/repo/.aoci/lock",
+				HolderPID:             89,
+				HolderOverStale:       true,
+				HolderIdentityMatched: false,
+				HolderAgeMinutes:      7,
+			}
+			unverifiedLongMsg := formatCLILockTimeoutMessage(unverifiedLongErr)
+			if strings.Contains(unverifiedLongMsg, "still running") || strings.Contains(unverifiedLongMsg, "terminate") ||
+				strings.Contains(unverifiedLongMsg, "仍在运行") || strings.Contains(unverifiedLongMsg, "结束该进程") {
+				t.Fatalf("unverified long-held holder must not assert still running or terminate: %q", unverifiedLongMsg)
+			}
+			if !strings.Contains(unverifiedLongMsg, ".aoci/lock") || !strings.Contains(unverifiedLongMsg, "7") {
+				t.Fatalf("unverified long-held holder must mention minutes and .aoci/lock: %q", unverifiedLongMsg)
+			}
+
 			// CLI hint for update-entry/remove-entry must never tell CLI users to call aoci_maintain.
-			for _, candidate := range []error{liveErr.Err, unobsErr, longErr, &afs.LockTimeoutError{StaleDirNoCAS: true}} {
+			for _, candidate := range []error{liveErr.Err, unobsErr, longErr, unverifiedLongErr, &afs.LockTimeoutError{StaleDirNoCAS: true}} {
 				hint := formatCLILockTimeoutHint(candidate)
 				if strings.Contains(hint, "aoci_maintain") {
 					t.Fatalf("CLI lock timeout hint must not tell CLI user to call aoci_maintain: %q", hint)
@@ -281,5 +304,28 @@ func TestCLILockTimeoutLocalizationOnConfigInitUpdateRemove(t *testing.T) {
 	warn := advanceInitBaseline(root, nil)
 	if strings.Contains(warn, "index_lock_timeout") || !strings.Contains(warn, ".aoci/lock") {
 		t.Fatalf("init lock warning in zh-CN must be localized without raw English: %q", warn)
+	}
+
+	// scope activate under held lock continues returning exit 2, error_code=managed_scope_invalid,
+	// and message containing managed_scope_lock_failed (Must-Fix 2 spec contract).
+	_ = os.RemoveAll(filepath.Join(root, ".aoci", "lock"))
+	stdout.Reset()
+	stderr.Reset()
+	if rc := executeCLI([]string{"--repo", root, "--quiet", "scope", "budget", "set", "--target-tokens", "60000"}, &stdout, &stderr); rc != ExitOK {
+		t.Fatalf("scope budget set failed rc=%d: %s %s", rc, stdout.String(), stderr.String())
+	}
+	plantStaleDir(t, root)
+	stdout.Reset()
+	stderr.Reset()
+	rc = executeCLI([]string{"--repo", root, "--json", "scope", "activate"}, &stdout, &stderr)
+	if rc != ExitInvalid {
+		t.Fatalf("scope activate under lock must exit %d, got %d (out=%q err=%q)", ExitInvalid, rc, stdout.String(), stderr.String())
+	}
+	var scopeEnv cliJSONErrorEnvelope
+	if err := json.Unmarshal(stdout.Bytes(), &scopeEnv); err != nil {
+		t.Fatalf("invalid scope activate json: %v (%s)", err, stdout.String())
+	}
+	if scopeEnv.ErrorCode != "managed_scope_invalid" || !strings.Contains(scopeEnv.Message, "managed_scope_lock_failed") {
+		t.Fatalf("scope activate lock timeout must report managed_scope_invalid / managed_scope_lock_failed, got %+v", scopeEnv)
 	}
 }

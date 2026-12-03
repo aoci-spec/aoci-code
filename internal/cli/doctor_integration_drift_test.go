@@ -69,9 +69,10 @@ func TestDoctorWarnsOnVolumesIntegrationDriftAndEscapesAndQuotes(t *testing.T) {
 		[]byte(`{"$schema":"https://opencode.ai/config.json","mcp":{"aoci":{"type":"local","command":["/opt/old-oc/aoci","mcp"],"enabled":true}}}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// 2) AGENTS.md managed block with missing end marker (S7b).
+	// 2) AGENTS.md managed block with missing end marker + user notes below (Must-Fix 4).
+	userNotesBelow := "\n## User Notes Below\nKeep these exact bytes.\n"
 	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"),
-		[]byte("<!-- aoci:begin -->\nOutdated block missing end marker\n"), 0o644); err != nil {
+		[]byte("<!-- aoci:begin -->\nOutdated block missing end marker\n"+userNotesBelow), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// 3) Legacy root AGENTS.md.backup.* leftover with control & bidi chars (D21 + S7d).
@@ -153,20 +154,21 @@ func TestDoctorWarnsOnVolumesIntegrationDriftAndEscapesAndQuotes(t *testing.T) {
 		}
 	}
 
-	// S7c: dropping sensitive_name_rules triggers cheap read-only scope policy alignment warning pointing to aoci verify.
+	// S7c: dropping sensitive_name_rules triggers cheap read-only scope policy alignment warning pointing to quoted absolute verify command.
 	origSensitive := cfgMap["sensitive_name_rules"]
 	delete(cfgMap, "sensitive_name_rules")
 	mutated, _ := json.MarshalIndent(cfgMap, "", "  ")
 	if err := os.WriteFile(cfgPath, append(mutated, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	wantVerifyCmd := quoteShellArg(currentBin) + " --repo " + quoteShellArg(root) + " verify"
 	out.Reset()
 	errs.Reset()
 	if code := executeCLI([]string{"--repo", root, "doctor"}, &out, &errs); code != ExitOK {
 		t.Fatalf("doctor with policy drift failed (%d): %s %s", code, out.String(), errs.String())
 	}
-	if !strings.Contains(out.String(), "aoci verify") || !strings.Contains(out.String(), "Baseline") {
-		t.Fatalf("S7c: doctor must warn on config/Baseline policy identity mismatch and point to aoci verify:\n%s", out.String())
+	if !strings.Contains(out.String(), wantVerifyCmd) || !strings.Contains(out.String(), "Baseline") {
+		t.Fatalf("S7c: doctor must warn on config/Baseline policy identity mismatch and point to %q:\n%s", wantVerifyCmd, out.String())
 	}
 	// Restore sensitive_name_rules.
 	cfgMap["sensitive_name_rules"] = origSensitive
@@ -193,11 +195,22 @@ func TestDoctorWarnsOnVolumesIntegrationDriftAndEscapesAndQuotes(t *testing.T) {
 		[]byte(`{"$schema":"https://opencode.ai/config.json","mcp":{"aoci":{"type":"local","command":["`+currentBin+`","mcp"],"enabled":true}}}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// 2) Run ONE init to refresh AGENTS.md even with missing end marker (S7b).
+	// 2) Follow doctor's missing-end-marker guidance: add <!-- aoci:end --> before userNotesBelow, then run init.
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"),
+		[]byte("<!-- aoci:begin -->\nOutdated block missing end marker\n<!-- aoci:end -->\n"+userNotesBelow), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	out.Reset()
 	errs.Reset()
 	if code := executeCLI([]string{"--repo", root, "init"}, &out, &errs); code != ExitOK {
 		t.Fatalf("remediation init failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	agentsAfter, err := os.ReadFile(filepath.Join(root, "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(agentsAfter), "\n"+userNotesBelow) {
+		t.Fatalf("Must-Fix 4: user notes outside markers must survive byte-for-byte after remediation:\n%s", agentsAfter)
 	}
 	// 3) Remove the legacy root-level AGENTS.md.backup.* file.
 	if err := os.Remove(filepath.Join(root, badBackup)); err != nil {

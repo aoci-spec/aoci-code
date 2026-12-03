@@ -267,10 +267,13 @@ func formatLockTimeoutMessage(lockErr error) string {
 			return writeMessage("entry.batch.lock_timeout_unobservable_holder", timeoutText, timeoutErr.HolderPID)
 		}
 		if timeoutErr.HolderOverStale && timeoutErr.HolderAgeMinutes > 0 {
-			if timeoutErr.HolderPID > 0 {
+			if timeoutErr.HolderIdentityMatched && timeoutErr.HolderPID > 0 {
 				return writeMessage("entry.batch.lock_timeout_holder_long", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
 			}
-			return writeMessage("entry.batch.lock_timeout_long", timeoutText, timeoutErr.HolderAgeMinutes)
+			if timeoutErr.HolderPID > 0 {
+				return writeMessage("entry.batch.lock_timeout_holder_long_unverified", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
+			}
+			return writeMessage("entry.batch.lock_timeout_long_unverified", timeoutText, timeoutErr.HolderAgeMinutes)
 		}
 		if timeoutErr.HolderPID > 0 && timeoutErr.HolderCreatedAt != "" {
 			return writeMessage("entry.batch.lock_timeout_holder", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderCreatedAt)
@@ -315,12 +318,17 @@ func lockTimeoutFail(lockErr error) *Fail {
 				hint = writeMessage("entry.batch.hint.lock_timeout_unobservable")
 			}
 		case timeoutErr.HolderOverStale && timeoutErr.HolderAgeMinutes > 0:
-			kind = writeConflictLockTimeoutLongLive
 			ageMinutes = timeoutErr.HolderAgeMinutes
-			if holderPID > 0 {
+			if timeoutErr.HolderIdentityMatched && holderPID > 0 {
+				kind = writeConflictLockTimeoutLongLive
 				hint = writeMessage("entry.batch.hint.lock_timeout_long", holderPID, ageMinutes)
 			} else {
-				hint = writeMessage("entry.batch.hint.lock_timeout_long_generic", ageMinutes)
+				kind = writeConflictLockTimeoutLongUnverified
+				if holderPID > 0 {
+					hint = writeMessage("entry.batch.hint.lock_timeout_long_unverified", holderPID, ageMinutes)
+				} else {
+					hint = writeMessage("entry.batch.hint.lock_timeout_long_unverified_generic", ageMinutes)
+				}
 			}
 		}
 	}

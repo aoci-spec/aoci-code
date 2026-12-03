@@ -1085,16 +1085,16 @@ def group_d(bigfx=None):
         and rD.get("applied") == 0
         and fD.get("code") == "write_conflict"
         and f"pid={dead_pid}" in msgD
-        and "no longer exists" in msgD
+        and "not running in this process's view" in msgD
         and rem_sec > 0
         and "non-localized diagnostic" not in msgD
-        and "already exited" in nxtD
+        and "not running in this process's view" in nxtD
         and "aoci_maintain" in nxtD
         and "aoci_maintain" in actD
         and scan_rc == 10
         and scan_json.get("error_code") == "index_lock_timeout"
         and f"pid={dead_pid}" in (scan_json.get("message") or "")
-        and "no longer exists" in (scan_json.get("message") or "")
+        and "not running in this process's view" in (scan_json.get("message") or "")
         and rL2.get("status") == "applied"
         and alL
     )

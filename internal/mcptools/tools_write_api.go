@@ -1191,6 +1191,13 @@ func applyStoppedConflictGuidance(fail *Fail, findings []cognition.RepairFinding
 			nextAction = writeMessage("entry.batch.next_action.concurrent_lock_timeout_long_generic", fail.LockAgeMinutes)
 		}
 		action = writeMessage("entry.batch.action.concurrent_lock_timeout_long")
+	case writeConflictLockTimeoutLongUnverified:
+		if fail.LockHolderPID > 0 {
+			nextAction = writeMessage("entry.batch.next_action.concurrent_lock_timeout_long_unverified", fail.LockHolderPID, fail.LockAgeMinutes)
+		} else {
+			nextAction = writeMessage("entry.batch.next_action.concurrent_lock_timeout_long_unverified_generic", fail.LockAgeMinutes)
+		}
+		action = writeMessage("entry.batch.action.concurrent_lock_timeout_long_unverified")
 	case writeConflictLockTimeoutStaleDir:
 		nextAction = writeMessage("entry.batch.next_action.lock_timeout_stale_dir")
 		action = writeMessage("entry.batch.action.lock_timeout_stale_dir")

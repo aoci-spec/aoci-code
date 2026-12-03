@@ -227,8 +227,16 @@ func newDoctorCmd() *cobra.Command {
 			}
 
 			// Cheap read-only policy alignment check (config + Baseline only; no tree walk).
+			var bindings []hooks.HostBinaryBinding
+			var currentBin string
+			isVolumesV1 := readErr == nil && cognitionSet != nil && cognitionSet.LayoutMode == cognition.LayoutVolumesV1
+			if isVolumesV1 {
+				bindings, currentBin = hooks.InspectHostBinaryBindings(root)
+			} else {
+				_, currentBin = hooks.InspectHostBinaryBindings(root)
+			}
 			if cfgErr == nil && blErr == nil && blExists && blState != nil && blState.ManagedScope != nil {
-				checkScopePolicyAlignment(rep, root, cfg, blState)
+				checkScopePolicyAlignment(rep, root, currentBin, cfg, blState)
 			}
 
 			// Drift: not computed here, pointing at verify (staying lightweight)
@@ -244,16 +252,32 @@ func newDoctorCmd() *cobra.Command {
 				rep.line(stateInfo, cliMessage("doctor.label.detected_agents"), fmt.Sprintf("%v", detected))
 			}
 
-			// The criteria always call hooks.IsXxxInstalled (the single source of truth shared with the installer)
-			markInstalled(rep, cliMessage("doctor.label.agents_block"), hooks.IsAgentsBlockPresent(root))
-			markInstalled(rep, cliMessage("doctor.label.claude_mcp"), hooks.IsClaudeMCPInstalled(root))
-			markInstalled(rep, cliMessage("doctor.label.claude_hook"), hooks.IsClaudeHookInstalled(root))
-			markInstalled(rep, cliMessage("doctor.label.codex_mcp"), hooks.IsCodexMCPInstalled(root))
-			markInstalled(rep, cliMessage("doctor.label.opencode_mcp"), hooks.IsOpenCodeMCPInstalled(root))
-			markInstalled(rep, cliMessage("doctor.label.qoder_mcp"), hooks.IsClaudeMCPInstalled(root))
+			skippedConfigs := make(map[string]bool)
+			for _, b := range bindings {
+				if b.NonRegularFile {
+					skippedConfigs[b.ConfigRel] = true
+				}
+			}
 
-			if readErr == nil && cognitionSet != nil && cognitionSet.LayoutMode == cognition.LayoutVolumesV1 {
-				checkVolumesIntegrationDrift(rep, root)
+			// The criteria always call hooks.IsXxxInstalled (the single source of truth shared with the installer).
+			// When a host config file is skipped because it is a symlink or non-regular file, do not also report it as "not configured".
+			markInstalled(rep, cliMessage("doctor.label.agents_block"), hooks.IsAgentsBlockPresent(root))
+			if !skippedConfigs[".mcp.json"] {
+				markInstalled(rep, cliMessage("doctor.label.claude_mcp"), hooks.IsClaudeMCPInstalled(root))
+			}
+			markInstalled(rep, cliMessage("doctor.label.claude_hook"), hooks.IsClaudeHookInstalled(root))
+			if !skippedConfigs[".codex/config.toml"] {
+				markInstalled(rep, cliMessage("doctor.label.codex_mcp"), hooks.IsCodexMCPInstalled(root))
+			}
+			if !skippedConfigs["opencode.json"] {
+				markInstalled(rep, cliMessage("doctor.label.opencode_mcp"), hooks.IsOpenCodeMCPInstalled(root))
+			}
+			if !skippedConfigs[".mcp.json"] {
+				markInstalled(rep, cliMessage("doctor.label.qoder_mcp"), hooks.IsClaudeMCPInstalled(root))
+			}
+
+			if isVolumesV1 {
+				checkVolumesIntegrationDrift(rep, root, bindings, currentBin)
 			}
 
 			// —— Group four: platform features ——
@@ -332,7 +356,7 @@ func previewPaths(paths []string, limit int) string {
 // checkScopePolicyAlignment compares the configured desired Managed Scope and
 // budget policy identities against the active Baseline record without walking
 // the repository tree.
-func checkScopePolicyAlignment(rep *doctorReport, root string, cfg *config.Config, blState *baseline.Baseline) {
+func checkScopePolicyAlignment(rep *doctorReport, root, currentBin string, cfg *config.Config, blState *baseline.Baseline) {
 	curationExclude, err := managedstate.CurationExclusions(root, cfg, blState)
 	if err != nil {
 		return
@@ -350,50 +374,63 @@ func checkScopePolicyAlignment(rep *doctorReport, root string, cfg *config.Confi
 	}
 	policyAligned := blState.ManagedScope.PolicyIdentity == desiredPolicy
 	budgetAligned := blState.ManagedScope.BudgetPolicyIdentity == "" || blState.ManagedScope.BudgetPolicyIdentity == desiredBudget
-	if !policyAligned || !budgetAligned {
-		rep.line(stateWarn, cliMessage("doctor.label.scope_policy_alignment"), cliMessage("doctor.scope_policy_mismatch"))
+	verifyCmd := formatDoctorVerifyCommand(currentBin, root)
+	switch {
+	case !policyAligned && !budgetAligned:
+		rep.line(stateWarn, cliMessage("doctor.label.scope_policy_alignment"), cliMessage("doctor.scope_policy_and_budget_mismatch", verifyCmd))
+	case !policyAligned:
+		rep.line(stateWarn, cliMessage("doctor.label.scope_policy_alignment"), cliMessage("doctor.scope_policy_mismatch", verifyCmd))
+	case !budgetAligned:
+		rep.line(stateWarn, cliMessage("doctor.label.scope_policy_alignment"), cliMessage("doctor.scope_budget_mismatch", verifyCmd))
 	}
 }
 
 // checkVolumesIntegrationDrift runs read-only checks on Volumes v1 host
 // integration files without ever executing any configured command:
 //   - host MCP binary path vs normalized current os.Executable();
-//   - AGENTS.md managed block text vs current rendered template;
+//   - AGENTS.md managed block text vs current rendered template (and missing end marker);
 //   - legacy root-level AGENTS.md.backup.* files left by older releases.
-func checkVolumesIntegrationDrift(rep *doctorReport, root string) {
-	bindings, currentBin := hooks.InspectHostBinaryBindings(root)
-	safeCurrent := afs.EscapeControlChars(currentBin)
+func checkVolumesIntegrationDrift(rep *doctorReport, root string, bindings []hooks.HostBinaryBinding, currentBin string) {
+	safeCurrent := afs.EscapeTerminalDisplay(currentBin)
 	initCmd := formatDoctorInitCommand(currentBin, root)
 	for _, b := range bindings {
-		safeConfigRel := afs.EscapeControlChars(b.ConfigRel)
+		safeConfigRel := afs.EscapeTerminalDisplay(b.ConfigRel)
 		if b.NonRegularFile {
+			agentInitCmd := initCmd + " --agent " + b.Agent
 			rep.line(stateWarn, cliMessage("doctor.label.host_binary_mismatch", safeConfigRel),
-				cliMessage("doctor.host_config_non_regular", safeConfigRel))
+				cliMessage("doctor.host_config_non_regular", safeConfigRel, safeConfigRel, agentInitCmd))
 			continue
 		}
 		if b.MatchesCurrent {
 			continue
 		}
-		safeConfigured := afs.EscapeControlChars(b.ConfiguredCommand)
+		safeConfigured := afs.EscapeTerminalDisplay(b.ConfiguredCommand)
 		if b.IsRelative {
 			rep.line(stateWarn, cliMessage("doctor.label.host_binary_mismatch", safeConfigRel),
 				cliMessage("doctor.host_binary_relative", safeConfigured, safeConfigRel, safeCurrent))
 			continue
 		}
+		// Escape terminal control and bidi overrides in untrusted configured commands while keeping benign Unicode (ZWNJ/ZWJ/SHY/BOM) intact.
 		versionProbe := quoteShellArg(safeConfigured) + " --version"
 		rep.line(stateWarn, cliMessage("doctor.label.host_binary_mismatch", safeConfigRel),
 			cliMessage("doctor.host_binary_mismatch", safeConfigured, safeCurrent, versionProbe, safeConfigRel, safeCurrent))
 	}
 
-	if present, matches, err := hooks.AgentsBlockMatchesCurrentTemplate(root); err == nil && present && !matches {
-		rep.line(stateWarn, cliMessage("doctor.label.agents_block_drift"),
-			cliMessage("doctor.agents_block_drift", initCmd))
+	if status, err := hooks.InspectAgentsBlock(root); err == nil {
+		switch status {
+		case hooks.AgentsBlockDrifted:
+			rep.line(stateWarn, cliMessage("doctor.label.agents_block_drift"),
+				cliMessage("doctor.agents_block_drift", initCmd))
+		case hooks.AgentsBlockMissingEndMarker:
+			rep.line(stateWarn, cliMessage("doctor.label.agents_block_drift"),
+				cliMessage("doctor.agents_block_missing_end_marker", initCmd))
+		}
 	}
 
 	if backups := hooks.LegacyRootAgentsBackups(root); len(backups) > 0 {
 		escaped := make([]string, 0, len(backups))
 		for _, name := range backups {
-			escaped = append(escaped, afs.EscapeControlChars(name))
+			escaped = append(escaped, afs.EscapeTerminalDisplay(name))
 		}
 		rep.line(stateWarn, cliMessage("doctor.label.legacy_agents_backups"),
 			cliMessage("doctor.legacy_agents_backups", len(escaped), previewPaths(escaped, 5), initCmd))
@@ -403,9 +440,17 @@ func checkVolumesIntegrationDrift(rep *doctorReport, root string) {
 func formatDoctorInitCommand(currentBin, root string) string {
 	bin := "aoci"
 	if trimmed := strings.TrimSpace(currentBin); trimmed != "" {
-		bin = quoteShellArg(afs.EscapeControlChars(trimmed))
+		bin = quoteShellArg(trimmed)
 	}
-	return bin + " --repo " + quoteShellArg(afs.EscapeControlChars(root)) + " init"
+	return bin + " --repo " + quoteShellArg(root) + " init"
+}
+
+func formatDoctorVerifyCommand(currentBin, root string) string {
+	bin := "aoci"
+	if trimmed := strings.TrimSpace(currentBin); trimmed != "" {
+		bin = quoteShellArg(trimmed)
+	}
+	return bin + " --repo " + quoteShellArg(root) + " verify"
 }
 
 func quoteShellArg(value string) string {

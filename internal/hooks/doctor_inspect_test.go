@@ -257,31 +257,70 @@ func TestDoctorInspectTrackDMutationsAndS7Defenses(t *testing.T) {
 		}
 	})
 
-	// D08 + S7b: missing end marker reads as drift and one EnsureAgentsBlock repairs it completely.
-	t.Run("D08_S7b_missing_end_marker_repaired_in_one_run", func(t *testing.T) {
+	// N46: Windows drive-letter paths (both slash styles) must be recognized as absolute, never relative.
+	t.Run("N46_windows_drive_paths_not_relative", func(t *testing.T) {
+		for _, winCmd := range []string{`C:\tools\aoci.exe`, `D:/bin/aoci.exe`, `\\server\share\aoci.exe`} {
+			if !isAbsoluteCommandPath(winCmd) {
+				t.Fatalf("N46: expected %q to be recognized as absolute", winCmd)
+			}
+		}
 		root := t.TempDir()
-		prefix := "# Project Rules\n\nKeep me.\n\n"
-		if err := os.WriteFile(filepath.Join(root, "AGENTS.md"),
-			[]byte(prefix+"<!-- aoci:begin -->\nTruncated managed block without end marker\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, ".mcp.json"),
+			[]byte(`{"mcpServers":{"aoci":{"command":"C:/tools/aoci.exe","args":["mcp"]}}}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		present, matches, err := AgentsBlockMatchesCurrentTemplate(root)
-		if err != nil || !present || matches {
-			t.Fatalf("D08: missing end marker must report present=true, matches=false, got present=%v matches=%v err=%v", present, matches, err)
+		bindings, _ := InspectHostBinaryBindings(root)
+		if len(bindings) != 1 || bindings[0].IsRelative {
+			t.Fatalf("N46: Windows drive path must set IsRelative=false, got %+v", bindings)
 		}
+	})
+
+	// Must-Fix 4 (D08): missing end marker is reported as AgentsBlockMissingEndMarker;
+	// EnsureAgentsBlock MUST NOT delete user text after <!-- aoci:begin -->; after the
+	// user adds <!-- aoci:end --> and runs EnsureAgentsBlock, the block matches and user
+	// text outside the markers survives byte-for-byte.
+	t.Run("D08_missing_end_marker_preserves_user_text_and_clears_after_user_fix", func(t *testing.T) {
+		root := t.TempDir()
+		prefix := "# Project Rules\n\nKeep prefix.\n\n"
+		userNotes := "\n## User Notes Below\nMust survive byte-for-byte!\n"
+		initial := prefix + "<!-- aoci:begin -->\nOutdated block without end marker\n" + userNotes
+		if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(initial), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		status, err := InspectAgentsBlock(root)
+		if err != nil || status != AgentsBlockMissingEndMarker {
+			t.Fatalf("D08: missing end marker must report AgentsBlockMissingEndMarker, got status=%v err=%v", status, err)
+		}
+		// Running EnsureAgentsBlock before the user adds <!-- aoci:end --> must NOT delete userNotes.
 		if _, err := EnsureAgentsBlock(root); err != nil {
-			t.Fatalf("S7b: single EnsureAgentsBlock repair failed: %v", err)
+			t.Fatalf("EnsureAgentsBlock failed: %v", err)
 		}
-		present, matches, err = AgentsBlockMatchesCurrentTemplate(root)
-		if err != nil || !present || !matches {
-			t.Fatalf("S7b: one EnsureAgentsBlock must repair missing end marker completely: present=%v matches=%v err=%v", present, matches, err)
-		}
-		after, err := os.ReadFile(filepath.Join(root, "AGENTS.md"))
+		afterNoEnd, err := os.ReadFile(filepath.Join(root, "AGENTS.md"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasPrefix(string(after), prefix) || strings.Count(string(after), agentsBegin) != 1 || strings.Count(string(after), agentsEnd) != 1 {
-			t.Fatalf("S7b: repaired AGENTS.md must preserve prefix and hold exactly one managed block:\n%s", after)
+		if !strings.Contains(string(afterNoEnd), userNotes) || !strings.HasPrefix(string(afterNoEnd), prefix) {
+			t.Fatalf("Must-Fix 4: init deleted user text when end marker was missing:\n%s", afterNoEnd)
+		}
+
+		// Now follow doctor's instruction: restore file, add <!-- aoci:end --> before userNotes, run EnsureAgentsBlock.
+		repairedByUser := prefix + "<!-- aoci:begin -->\nOutdated block\n<!-- aoci:end -->\n" + userNotes
+		if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(repairedByUser), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EnsureAgentsBlock(root); err != nil {
+			t.Fatalf("EnsureAgentsBlock after user fix failed: %v", err)
+		}
+		status, err = InspectAgentsBlock(root)
+		if err != nil || status != AgentsBlockCurrent {
+			t.Fatalf("after adding end marker and running init, status must be AgentsBlockCurrent, got %v err=%v", status, err)
+		}
+		finalBytes, err := os.ReadFile(filepath.Join(root, "AGENTS.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(string(finalBytes), prefix) || !strings.HasSuffix(string(finalBytes), "\n"+userNotes) {
+			t.Fatalf("user text outside markers was not preserved byte-for-byte:\n%s", finalBytes)
 		}
 	})
 
