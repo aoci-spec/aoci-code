@@ -827,3 +827,115 @@ func TestMaintainReceiptlessSettleNeverChangesAnyGuardedAssetBytes(t *testing.T)
 		}
 	}
 }
+
+// Reproduces drv5/window.py: after the under-lock read-only view says the pair
+// is settleable, an external writer overwrites swap before the per-target CAS
+// lock is acquired. Delete-only settlement MUST refuse without modifying the
+// guarded asset, Maintain MUST answer stopped + close_pending_recovery, and
+// ZERO maintain_settle_atomic_exchange Ledger events may be written (kills T10).
+func TestMaintainSettleWindowRaceNeverReplacesTargetOrLogsLedger(t *testing.T) {
+	readSettleLedgerOps := func(t *testing.T, root string) []ledger.Event {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(root, ".aoci", "ledger.jsonl"))
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []ledger.Event
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			var ev ledger.Event
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				t.Fatalf("decode ledger: %v", err)
+			}
+			if ev.Op == "maintain_settle_atomic_exchange" {
+				out = append(out, ev)
+			}
+		}
+		return out
+	}
+
+	enableLedger := func(t *testing.T, root string) {
+		t.Helper()
+		cfg, err := config.LoadBase(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.LedgerEnabled = true
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("swap_mutated_between_view_and_cas_lock_leaves_volume_untouched", func(t *testing.T) {
+		root := alignedCodeVolumeRepo(t)
+		enableLedger(t, root)
+		codePath := filepath.Join(root, "aoci.code.txt")
+		cur, err := os.ReadFile(codePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldBytes := []byte("#AOCI-CODE-VOLUME: 1\nold bytes\n")
+		thirdBytes := []byte("#AOCI-CODE-VOLUME: 1\nwritten by someone else during the call\n")
+		writeCASIntentFile(t, codePath, sha256HexBytes(oldBytes), sha256HexBytes(cur))
+		if err := os.WriteFile(codePath+".aoci-cas.swap", oldBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		origHook := beforeMaintainSettleCAS
+		beforeMaintainSettleCAS = func(target string) {
+			if target == codePath {
+				_ = os.WriteFile(codePath+".aoci-cas.swap", thirdBytes, 0o644)
+			}
+		}
+		t.Cleanup(func() { beforeMaintainSettleCAS = origHook })
+
+		res := decodeMaintainResponse(t, callVolumeTool(t, connectMCPClient(t, root), "aoci_maintain", nil))
+		if res.Status != autoStatusStopped || res.Result != volumegovernance.ResultBlocked || res.NextAction != machinecontract.MaintainActionClosePendingRecovery {
+			t.Fatalf("window race must stop with close_pending_recovery, got: %+v", res)
+		}
+		after, err := os.ReadFile(codePath)
+		if err != nil || string(after) != string(cur) {
+			t.Fatalf("window race MUST NOT alter aoci.code.txt bytes! before=%d after=%d", len(cur), len(after))
+		}
+		for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
+			if _, err := os.Lstat(codePath + suffix); err != nil {
+				t.Fatalf("window race must leave %s intact: %v", suffix, err)
+			}
+		}
+		if evs := readSettleLedgerOps(t, root); len(evs) != 0 {
+			t.Fatalf("T10: window race deleted nothing and must emit zero maintain_settle_atomic_exchange ledger rows, got %+v", evs)
+		}
+	})
+
+	t.Run("exchange_disappearing_before_cas_lock_writes_no_ledger_row", func(t *testing.T) {
+		root := alignedCodeVolumeRepo(t)
+		enableLedger(t, root)
+		codePath := filepath.Join(root, "aoci.code.txt")
+		cur, err := os.ReadFile(codePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeCASIntentFile(t, codePath, sha256HexBytes(cur), strings.Repeat("f", 64))
+
+		origHook := beforeMaintainSettleCAS
+		beforeMaintainSettleCAS = func(target string) {
+			if target == codePath {
+				_ = os.Remove(codePath + ".aoci-cas.intent")
+			}
+		}
+		t.Cleanup(func() { beforeMaintainSettleCAS = origHook })
+
+		res := decodeMaintainResponse(t, callVolumeTool(t, connectMCPClient(t, root), "aoci_maintain", nil))
+		if !res.Aligned {
+			t.Fatalf("expected aligned when leftover was already gone before CAS lock: %+v", res)
+		}
+		if evs := readSettleLedgerOps(t, root); len(evs) != 0 {
+			t.Fatalf("T10: zero files removed must emit zero maintain_settle_atomic_exchange ledger rows, got %+v", evs)
+		}
+	})
+}

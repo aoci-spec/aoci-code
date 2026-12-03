@@ -1137,20 +1137,102 @@ def group_c():
             and "restore the asset from Git" not in s9_action
         )
 
-        c4_ok = ro_ok and settled_ok and r4_apply.get("status") == "applied" and al4 and blocked_ok and s9_ok
+        # Hostile exchange artifacts (symlink -> /dev/zero, FIFO intent, oversize
+        # regular swap, oversize intent, directory swap): all four read-only
+        # commands must answer blocked within bounded time and memory without
+        # OOM or hanging, and Maintain must stop without altering formal assets.
+        def cleanup_c4_exchange():
+            for stray in (c4_intent, c4_swap):
+                if os.path.islink(stray) or os.path.isfile(stray) or (os.path.exists(stray) and not os.path.isdir(stray)):
+                    os.remove(stray)
+                elif os.path.isdir(stray):
+                    shutil.rmtree(stray)
+
+        def run_bounded_cli(args):
+            preexec = None
+            try:
+                import resource
+                def _cap():
+                    resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+                preexec = _cap
+            except Exception:
+                preexec = None
+            p = subprocess.run(
+                [BIN, "--repo", fx4] + args,
+                capture_output=True, text=True, timeout=10, preexec_fn=preexec,
+            )
+            return p.returncode, p.stdout, p.stderr
+
+        hostile_shapes = ["oversize_swap", "oversize_intent", "dir_swap"]
+        if os.name == "posix":
+            hostile_shapes = ["symlink_dev_zero", "fifo_intent"] + hostile_shapes
+        hostile_ok = True
+        hostile_detail = []
+        for shape in hostile_shapes:
+            cleanup_c4_exchange()
+            cur_sha = sha_of(os.path.join(fx4, "aoci.code.txt"))
+            if shape == "symlink_dev_zero":
+                with open(c4_intent, "w", encoding="utf-8") as f:
+                    json.dump({"target": "aoci.code.txt", "expected_sha256": hashlib.sha256(b"e").hexdigest(), "new_sha256": cur_sha}, f)
+                os.symlink("/dev/zero", c4_swap)
+            elif shape == "fifo_intent":
+                os.mkfifo(c4_intent)
+            elif shape == "oversize_swap":
+                with open(c4_intent, "w", encoding="utf-8") as f:
+                    json.dump({"target": "aoci.code.txt", "expected_sha256": hashlib.sha256(b"e").hexdigest(), "new_sha256": cur_sha}, f)
+                with open(c4_swap, "wb") as f:
+                    f.truncate(20 << 20)
+            elif shape == "oversize_intent":
+                base_j = json.dumps({"target": "aoci.code.txt", "expected_sha256": cur_sha, "new_sha256": "a" * 64})
+                with open(c4_intent, "w", encoding="utf-8") as f:
+                    f.write((" " * 4096) + base_j)
+            elif shape == "dir_swap":
+                with open(c4_intent, "w", encoding="utf-8") as f:
+                    json.dump({"target": "aoci.code.txt", "expected_sha256": cur_sha, "new_sha256": "a" * 64}, f)
+                os.mkdir(c4_swap)
+            try:
+                rc_v, out_v, err_v = run_bounded_cli(["verify", "--json"])
+                rc_s, out_s, err_s = run_bounded_cli(["status"])
+                rc_c, out_c, err_c = run_bounded_cli(["check", "--json"])
+                rc_g, out_g, err_g = run_bounded_cli(["index", "agent", "guide", "--agent", "claude-code", "--json"])
+                jv = jload(out_v)
+                jc = jload(out_c)
+                jg = jload(out_g)
+                m_h, _, _ = maintain(s4)
+                shape_ok = (
+                    "out of memory" not in (err_v + err_s + err_c + err_g)
+                    and (jv.get("governance") or {}).get("next_required_action") == "blocked"
+                    and rc_s == 0
+                    and jc.get("next_action") == "blocked"
+                    and jg.get("next_action") == "blocked"
+                    and m_h.get("status") == "stopped"
+                    and m_h.get("next_action") == "close_pending_recovery"
+                    and sha_of(os.path.join(fx4, "aoci.code.txt")) == cur_sha
+                )
+            except Exception as exc:
+                shape_ok = False
+                hostile_detail.append(f"{shape}:EXC({exc})")
+            if not shape_ok:
+                hostile_ok = False
+                hostile_detail.append(f"{shape}:FAIL")
+            cleanup_c4_exchange()
+
+        c4_ok = ro_ok and settled_ok and r4_apply.get("status") == "applied" and al4 and blocked_ok and s9_ok and hostile_ok
         record(
             g,
             "C4.receiptless-cas-leftover-settle-and-block",
             "PASS" if c4_ok else "FAIL",
             f"ro={ro_ok} settled={settled_ok} applied={r4_apply.get('status')} "
-            f"aligned={al4} blocked={blocked_ok} s9={s9_ok}",
+            f"aligned={al4} blocked={blocked_ok} s9={s9_ok} hostile={hostile_ok} {','.join(hostile_detail)}",
         )
     finally:
         if s4 is not None:
             s4.close()
         for stray in (c4_intent, c4_swap):
-            if os.path.exists(stray):
+            if os.path.islink(stray) or os.path.isfile(stray) or (os.path.exists(stray) and not os.path.isdir(stray)):
                 os.remove(stray)
+            elif os.path.isdir(stray):
+                shutil.rmtree(stray)
 
 # ================================================================ GROUP D
 def group_d(bigfx=None):

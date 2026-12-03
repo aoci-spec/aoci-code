@@ -2,7 +2,6 @@ package mcptools
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -224,15 +223,9 @@ var acquireMaintainSettleLock = afs.AcquireIndexLock
 // in the window between the lock-free pre-check and index-lock acquisition.
 var beforeMaintainSettleLock = func(string) {}
 
-func countPendingAtomicWriteFiles(full string) int {
-	count := 0
-	for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
-		if _, err := os.Lstat(full + suffix); err == nil {
-			count++
-		}
-	}
-	return count
-}
+// beforeMaintainSettleCAS lets tests mutate an exchange file in the window
+// between the under-lock read-only view and the delete-only CAS lock.
+var beforeMaintainSettleCAS = func(string) {}
 
 func hasSettleableAtomicWriteFiles(root string, paths []string) bool {
 	for _, rel := range paths {
@@ -285,15 +278,9 @@ func settleReceiptlessAtomicExchanges(root string, cfg *config.Config, set *cogn
 		if !isPending || !settleable {
 			continue
 		}
-		before := countPendingAtomicWriteFiles(full)
-		if before == 0 {
-			continue
-		}
-		if settleErr := afs.SettlePendingAtomicWriteCAS(full); settleErr == nil {
-			after := countPendingAtomicWriteFiles(full)
-			if before > after {
-				removedFiles += before - after
-			}
+		beforeMaintainSettleCAS(full)
+		if removed, settleErr := afs.SettlePendingAtomicWriteCASDeleteOnly(full); settleErr == nil && removed > 0 {
+			removedFiles += removed
 		}
 	}
 	if removedFiles > 0 && cfg != nil {

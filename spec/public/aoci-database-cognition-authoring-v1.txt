@@ -49,8 +49,11 @@ present and valid. A marker-only Database Volume is present-empty and may
 receive new table Entries. D1 may add or update multiple table Entries in one
 existing Database Volume.
 
-When the Volume is absent, without accepted Evidence Maintain remains read-only
-and returns snapshot_or_repair_evidence. With accepted Evidence and outstanding
+When the Volume is absent, without accepted Evidence ordinary Maintain modifies
+no formal cognition asset or Baseline (it may delete proven receiptless
+`.aoci-cas.{intent,swap}` exchange leftovers under lock and record a
+`maintain_settle_atomic_exchange` Ledger event without changing any formal
+asset's bytes) and returns snapshot_or_repair_evidence. With accepted Evidence and outstanding
 Code authoring, it issues the Code work first. Once Code governance is ready,
 governance remains unaligned (evidence_required) and the shared next action is
 call_no_argument_aoci_maintain_for_current_machine_batch in auto mode — with no
@@ -71,7 +74,10 @@ record, and returns the first Database authoring batch directly (if Bootstrap
 cannot complete, Maintain stays stopped with the redacted
 database_bootstrap_stopped diagnostic and falls back to
 bootstrap_database_cognition with the manual bootstrap command in
-next_commands). In non-auto modes (review or off) Maintain remains read-only
+next_commands). In non-auto modes (review or off) ordinary Maintain performs no
+Bootstrap and modifies no formal cognition asset or Baseline (aside from
+delete-only cleanup of proven receiptless `.aoci-cas.{intent,swap}` exchange
+leftovers and its `maintain_settle_atomic_exchange` Ledger event, if present)
 and returns bootstrap_database_cognition with its CLI command in next_commands;
 a Legacy layout gets the read-only migration stop. An explicit scope database
 request reads saved Evidence only, stays read-only, and returns the shared

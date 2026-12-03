@@ -2,11 +2,15 @@ package cli
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 // An MCP write receipt left under .aoci/transactions keeps the read-only
@@ -316,6 +320,19 @@ func TestReceiptlessPendingAtomicWriteGuideAndReadOnlySurfaces(t *testing.T) {
 			if !strings.Contains(verifyHumanManual, "index agent guide") {
 				t.Fatalf("unsettleable verify human output must point to index agent guide:\n%s", verifyHumanManual)
 			}
+			// T15: human verify and status must use the dedicated manual next-step sentence,
+			// not the generic receipt recovery sentence.
+			wantManualNext := "cannot be auto-settled"
+			if tc.locale == textassets.LegacyLocale {
+				wantManualNext = "无法自动结清"
+			}
+			if !strings.Contains(verifyHumanManual, wantManualNext) {
+				t.Fatalf("T15: unsettleable verify human output missing manual next step %q:\n%s", wantManualNext, verifyHumanManual)
+			}
+			_, checkHumanManual, _ := run("check")
+			if !strings.Contains(checkHumanManual, wantManualNext) {
+				t.Fatalf("T15: unsettleable check human output missing manual next step %q:\n%s", wantManualNext, checkHumanManual)
+			}
 			_, out, _ = run("check", "--json")
 			checkRep = struct {
 				OK         bool   `json:"ok"`
@@ -326,22 +343,95 @@ func TestReceiptlessPendingAtomicWriteGuideAndReadOnlySurfaces(t *testing.T) {
 			}
 			_, out, _ = run("index", "agent", "guide", "--agent", "claude-code", "--json")
 			guide.Stop = nil
-			if err := json.Unmarshal([]byte(out), &guide); err != nil || guide.Stop == nil {
+			var guideWithInstr struct {
+				Complete     bool     `json:"complete"`
+				NextAction   string   `json:"next_action"`
+				Instructions []string `json:"instructions"`
+				Stop         *struct {
+					AffectedAsset  string `json:"affected_asset"`
+					Field          string `json:"field"`
+					RuleCode       string `json:"rule_code"`
+					Expected       string `json:"expected"`
+					Cause          string `json:"cause"`
+					SafeNextAction string `json:"safe_next_action"`
+				} `json:"stop"`
+			}
+			if err := json.Unmarshal([]byte(out), &guideWithInstr); err != nil || guideWithInstr.Stop == nil {
 				t.Fatalf("unsettleable guide json: %v\n%s", err, out)
 			}
-			if guide.NextAction != "blocked" || guide.Stop.Field != "atomic_exchange" ||
-				guide.Stop.AffectedAsset != "aoci.code.txt.aoci-cas.swap" {
-				t.Fatalf("unsettleable guide must stay blocked with atomic_exchange stop: %+v %+v", guide, guide.Stop)
+			if guideWithInstr.NextAction != "blocked" || guideWithInstr.Stop.Field != "atomic_exchange" ||
+				guideWithInstr.Stop.AffectedAsset != "aoci.code.txt.aoci-cas.swap" {
+				t.Fatalf("unsettleable guide must stay blocked with atomic_exchange stop: %+v %+v", guideWithInstr, guideWithInstr.Stop)
 			}
-			if !strings.Contains(guide.Stop.SafeNextAction, tc.wantInAction) ||
-				strings.Contains(guide.Stop.SafeNextAction, tc.forbidInAction) ||
-				strings.Contains(guide.Stop.SafeNextAction, tc.forbidGitAdvice) ||
-				strings.Contains(guide.Stop.Cause, tc.forbidInCause) {
-				t.Fatalf("unsettleable guide stop wording mismatch: %+v", guide.Stop)
+			// T14: unsettleable Guide wording must use the manual-removal text, not the auto-settle text.
+			wantManualGuide := "cannot settle without changing asset bytes"
+			forbidAutoGuide := "to remove provable exchange files"
+			if tc.locale == textassets.LegacyLocale {
+				wantManualGuide = "不可自动结清"
+				forbidAutoGuide = "删除可证明的交换文件"
+			}
+			if !strings.Contains(guideWithInstr.Stop.SafeNextAction, wantManualGuide) ||
+				strings.Contains(guideWithInstr.Stop.SafeNextAction, forbidAutoGuide) ||
+				!strings.Contains(guideWithInstr.Stop.SafeNextAction, tc.wantInAction) ||
+				strings.Contains(guideWithInstr.Stop.SafeNextAction, tc.forbidInAction) ||
+				strings.Contains(guideWithInstr.Stop.SafeNextAction, tc.forbidGitAdvice) ||
+				strings.Contains(guideWithInstr.Stop.Cause, tc.forbidInCause) {
+				t.Fatalf("T14: unsettleable guide stop wording mismatch: %+v", guideWithInstr.Stop)
 			}
 			if _, err := os.Lstat(swap); err != nil {
 				t.Fatalf("read-only CLI commands must not delete %s: %v", swap, err)
 			}
+
+			// 2b. Mixed state: settleable aoci.txt.aoci-cas.intent + unsettleable aoci.code.txt.aoci-cas.swap.
+			// Overall next_action stays blocked, while Guide distinguishes per-file settleable vs manual wording.
+			rootRaw, err := os.ReadFile(filepath.Join(root, "aoci.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rootSum := sha256.Sum256(rootRaw)
+			rootIntentBytes, _ := json.Marshal(map[string]string{
+				"target":          "aoci.txt",
+				"expected_sha256": hex.EncodeToString(rootSum[:]),
+				"new_sha256":      strings.Repeat("b", 64),
+			})
+			rootIntent := filepath.Join(root, "aoci.txt.aoci-cas.intent")
+			if err := os.WriteFile(rootIntent, rootIntentBytes, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, out, _ = run("index", "agent", "guide", "--agent", "claude-code", "--json")
+			guideWithInstr = struct {
+				Complete     bool     `json:"complete"`
+				NextAction   string   `json:"next_action"`
+				Instructions []string `json:"instructions"`
+				Stop         *struct {
+					AffectedAsset  string `json:"affected_asset"`
+					Field          string `json:"field"`
+					RuleCode       string `json:"rule_code"`
+					Expected       string `json:"expected"`
+					Cause          string `json:"cause"`
+					SafeNextAction string `json:"safe_next_action"`
+				} `json:"stop"`
+			}{}
+			if err := json.Unmarshal([]byte(out), &guideWithInstr); err != nil || guideWithInstr.Stop == nil {
+				t.Fatalf("mixed guide json: %v\n%s", err, out)
+			}
+			if guideWithInstr.NextAction != "blocked" {
+				t.Fatalf("mixed state guide must stay blocked, got %q", guideWithInstr.NextAction)
+			}
+			var sawSettleableRoot, sawManualCode bool
+			for _, line := range guideWithInstr.Instructions {
+				if strings.HasPrefix(line, "aoci.txt.aoci-cas.intent") && strings.Contains(line, forbidAutoGuide) && !strings.Contains(line, wantManualGuide) {
+					sawSettleableRoot = true
+				}
+				if strings.HasPrefix(line, "aoci.code.txt.aoci-cas.swap") && strings.Contains(line, wantManualGuide) && !strings.Contains(line, forbidAutoGuide) {
+					sawManualCode = true
+				}
+			}
+			if !sawSettleableRoot || !sawManualCode {
+				t.Fatalf("mixed-state guide must distinguish settleable vs manual per file: root=%v code=%v instructions=%#v",
+					sawSettleableRoot, sawManualCode, guideWithInstr.Instructions)
+			}
+			_ = os.Remove(rootIntent)
 
 			// 3. Once a real receipt exists under .aoci/transactions, receipt-mode guidance wins.
 			txDir := filepath.Join(root, ".aoci", "transactions")

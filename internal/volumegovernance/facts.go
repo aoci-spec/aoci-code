@@ -371,7 +371,8 @@ type Facts struct {
 	// receiptlessAtomicWriteAllSettleable is true when at least one guarded
 	// asset has pending .aoci-cas.{intent,swap} files and every such asset can
 	// be settled without changing its bytes.
-	receiptlessAtomicWriteAllSettleable bool
+	receiptlessAtomicWriteAllSettleable     bool
+	receiptlessAtomicWriteSettleableTargets map[string]bool
 }
 
 // CodeReadyForDatabaseBootstrap is shared by governance routing and the
@@ -810,6 +811,16 @@ func (facts *Facts) HasOnlySettleableReceiptlessAtomicWritePending() bool {
 	return facts.HasOnlyReceiptlessAtomicWritePending() && facts.receiptlessAtomicWriteAllSettleable
 }
 
+// IsReceiptlessAtomicWriteTargetSettleable reports whether a specific
+// pending_atomic_write finding target (e.g. "aoci.code.txt.aoci-cas.intent")
+// can be settled by ordinary Maintain without modifying its asset's bytes.
+func (facts *Facts) IsReceiptlessAtomicWriteTargetSettleable(target string) bool {
+	if facts == nil || !facts.HasOnlyReceiptlessAtomicWritePending() {
+		return false
+	}
+	return facts.receiptlessAtomicWriteSettleableTargets[target]
+}
+
 // assessPendingAtomicExchanges mirrors transaction_guard.go on the read-only
 // governance surfaces (verify, status, Maintain, Guide): a cut AtomicWriteCAS
 // exchange (.aoci-cas.intent or .aoci-cas.swap beside any formal asset or
@@ -818,16 +829,18 @@ func (facts *Facts) HasOnlySettleableReceiptlessAtomicWritePending() bool {
 func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts) {
 	anyPending := false
 	allSettleable := true
+	settleableTargets := map[string]bool{}
 	for _, rel := range GuardedAtomicWritePaths(set) {
 		full := filepath.Join(root, filepath.FromSlash(rel))
-		relPending := false
+		relTargets := make([]string, 0, 2)
 		for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
 			if _, statErr := os.Lstat(full + suffix); statErr == nil {
-				relPending = true
+				target := rel + suffix
+				relTargets = append(relTargets, target)
 				facts.RecoveryPending = true
 				facts.Findings = append(facts.Findings, Finding{
 					Code:   "recovery_pending",
-					Target: rel + suffix,
+					Target: target,
 					Cause:  "pending_atomic_write",
 				})
 			} else if !os.IsNotExist(statErr) {
@@ -835,14 +848,21 @@ func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts)
 				facts.Findings = append(facts.Findings, Finding{Code: "pending_transaction_state_invalid"})
 			}
 		}
-		if relPending {
+		if len(relTargets) > 0 {
 			anyPending = true
-			if settleable, _ := afs.CanSettleAtomicWriteCASWithoutContentChange(full); !settleable {
+			if settleable, _ := afs.CanSettleAtomicWriteCASWithoutContentChange(full); settleable {
+				for _, target := range relTargets {
+					settleableTargets[target] = true
+				}
+			} else {
 				allSettleable = false
 			}
 		}
 	}
 	facts.receiptlessAtomicWriteAllSettleable = anyPending && allSettleable
+	if len(settleableTargets) > 0 {
+		facts.receiptlessAtomicWriteSettleableTargets = settleableTargets
+	}
 }
 
 // assessRootLocale reports a Root whose #Locale line disagrees with the

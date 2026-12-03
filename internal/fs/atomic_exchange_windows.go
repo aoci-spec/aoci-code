@@ -53,10 +53,14 @@ func exchangeAtomicPaths(first, second string) error {
 
 func normalizeAtomicExchangeArtifacts(swapPath string) error {
 	backup := swapPath + ".exchange-backup"
-	if _, err := os.Lstat(backup); os.IsNotExist(err) {
+	backupInfo, err := os.Lstat(backup)
+	if os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
 		return err
+	}
+	if !backupInfo.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, backup)
 	}
 	if _, err := os.Lstat(swapPath); err == nil {
 		return fmt.Errorf("交换副本与swap同时存在: %s", swapPath)
@@ -88,10 +92,14 @@ func volumeFileSystemName(path string) string {
 // normalizeAtomicExchangeArtifacts would leave as the swap.
 func effectiveAtomicExchangeSwap(swapPath string) (string, error) {
 	backup := swapPath + ".exchange-backup"
-	if _, err := os.Lstat(backup); os.IsNotExist(err) {
+	backupInfo, err := os.Lstat(backup)
+	if os.IsNotExist(err) {
 		return swapPath, nil
 	} else if err != nil {
 		return "", err
+	}
+	if !backupInfo.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, backup)
 	}
 	if _, err := os.Lstat(swapPath); err == nil {
 		return "", fmt.Errorf("交换副本与swap同时存在: %s", swapPath)

@@ -876,6 +876,33 @@ third-party bytes hard-block; rollback never guesses. Receipt or Ledger failure
 after Baseline advancement resumes the same transaction instead of rolling
 back an unproven Baseline.
 
+Unsettled AtomicWriteCAS exchange files (`.aoci-cas.intent` or
+`.aoci-cas.swap`) beside a guarded formal asset (`Root`, `Meta`, declared
+Volumes, or `.aoci/baseline.json`) block Overview delivery and surface on
+shared governance surfaces (`verify`, `check`, `status`, Guide, Maintain) as a
+`recovery_pending` finding with `cause=pending_atomic_write` even when no
+transaction receipt remains under `.aoci/transactions`. Both read-only
+inspection and write-path CAS recovery Lstat exchange artifacts first, refuse
+non-regular files (symlinks, FIFOs, directories, devices) without opening or
+following them, bound intent reads to 4 KiB, and hash regular swap/target files
+with streaming SHA-256 (capped at 16 MiB on read-only and delete-only paths) so
+hostile or oversize exchange artifacts fail closed as `blocked` within bounded
+time and memory. When no receipt is pending under `.aoci/transactions`,
+ordinary Volumes `aoci_maintain` (no arguments, `scope=code`, or `scope=all`;
+never `scope=database`, `intent=cognition_optimization`, `batch_id`, invalid
+arguments, or Legacy layouts) settles provable exchange leftovers under the
+repository index lock using a delete-only CAS primitive: inside each target's
+CAS lock, a single read decides and acts, deleting only proven exchange files
+whose settlement leaves the guarded asset's bytes untouched and refusing any
+branch that would exchange or modify the target. Only when one or more exchange
+files were actually deleted without modifying any guarded asset does Maintain
+record a `maintain_settle_atomic_exchange` Ledger event (recording only
+`paths_count`, never asset paths or contents). When every pending exchange file
+is delete-only settleable, governance routes to ordinary `aoci_maintain`; when
+any pending exchange file is not delete-only settleable, governance stays
+`blocked` and Guide distinguishes per-file Maintain-settleable instructions
+from manual-removal instructions.
+
 Code source_sha256 binds the current source file. The compatible C3 Database
 path uses source_sha256 for the raw Database Volume preimage only. D1 instead
 uses batch_id/candidate_id to bind both the raw Volume preimage and each target

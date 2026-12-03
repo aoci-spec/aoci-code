@@ -114,12 +114,19 @@ func exchangeAtomicPathsByLink(first, second string) error {
 //	    preimage and converges as it would after a completed exchange.
 func normalizeAtomicExchangeArtifacts(swapPath string) error {
 	capture := atomicExchangeCapturePath(swapPath)
-	if _, err := os.Lstat(capture); errors.Is(err, os.ErrNotExist) {
+	captureInfo, err := os.Lstat(capture)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(swapPath); err == nil {
+	if !captureInfo.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, capture)
+	}
+	if swapInfo, err := os.Lstat(swapPath); err == nil {
+		if !swapInfo.Mode().IsRegular() {
+			return fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, swapPath)
+		}
 		return os.Remove(capture)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -132,12 +139,19 @@ func normalizeAtomicExchangeArtifacts(swapPath string) error {
 // only it holds the displaced bytes (rv35: the read-only view missed it).
 func effectiveAtomicExchangeSwap(swapPath string) (string, error) {
 	capture := atomicExchangeCapturePath(swapPath)
-	if _, err := os.Lstat(capture); errors.Is(err, os.ErrNotExist) {
+	captureInfo, err := os.Lstat(capture)
+	if errors.Is(err, os.ErrNotExist) {
 		return swapPath, nil
 	} else if err != nil {
 		return "", err
 	}
-	if _, err := os.Lstat(swapPath); err == nil {
+	if !captureInfo.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, capture)
+	}
+	if swapInfo, err := os.Lstat(swapPath); err == nil {
+		if !swapInfo.Mode().IsRegular() {
+			return "", fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, swapPath)
+		}
 		return swapPath, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
