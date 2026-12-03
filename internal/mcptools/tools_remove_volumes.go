@@ -412,6 +412,10 @@ func validateVolumeRemoveGuards(root string, plan *removePlan, allowTargetPostim
 func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
+		if errors.Is(err, afs.ErrLockTimeout) {
+			return &Fail{Code: errWriteConflict, Msg: formatLockTimeoutMessage(err),
+				Hint: writeMessage("entry.batch.hint.lock_timeout"), ConflictKind: writeConflictLockTimeout}
+		}
 		return &Fail{Code: errWriteConflict, Msg: writeMessage("remove.lock_failed", localeSafeWriteDetail(err.Error()))}
 	}
 	defer lock.Release()

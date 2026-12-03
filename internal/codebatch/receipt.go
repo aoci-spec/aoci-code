@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -145,6 +146,14 @@ func Select(candidates []Candidate, limit int) (ordered, selected []Candidate) {
 	return ordered, selected
 }
 
+// ErrPlanStale and ErrVolumePreimageStale distinguish normal concurrent
+// plan/preimage advancement from third-party corruption by sentinel error
+// rather than string matching.
+var (
+	ErrPlanStale           = errors.New("code_candidate_plan_stale")
+	ErrVolumePreimageStale = errors.New("code_candidate_volume_preimage_stale")
+)
+
 func ValidateSubmission(root, batchID, compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256 string, submissions []Submission, allowPostimage bool) (Receipt, error) {
 	receipt, err := LoadReceipt(root, batchID)
 	if err != nil {
@@ -156,7 +165,7 @@ func ValidateSubmission(root, batchID, compositeIdentity, scopePolicyIdentity, c
 		return Receipt{}, err
 	}
 	if !allowPostimage && !receiptPreimageCurrent(receipt, compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256) {
-		return Receipt{}, fmt.Errorf("code_candidate_plan_stale")
+		return Receipt{}, ErrPlanStale
 	}
 	if err := matchSubmission(root, receipt, submissions); err != nil {
 		return Receipt{}, err
@@ -203,7 +212,7 @@ func matchSubmission(root string, receipt Receipt, submissions []Submission) err
 			normalized = append(normalized, item)
 		}
 		if !receiptSourcesCurrent(root, receipt) {
-			return fmt.Errorf("code_candidate_plan_stale")
+			return ErrPlanStale
 		}
 		issues, used, matched := submissionIssues(receipt, normalized)
 		if !matched {
@@ -239,7 +248,7 @@ func matchSubmission(root string, receipt Receipt, submissions []Submission) err
 	}
 	if len(issues) > 0 {
 		if !receiptSourcesCurrent(root, receipt) {
-			return fmt.Errorf("code_candidate_plan_stale")
+			return ErrPlanStale
 		}
 		return &SubmissionError{Code: "code_candidate_binding_mismatch", Issues: issues}
 	}

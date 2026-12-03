@@ -1106,9 +1106,10 @@ var beforePlanRecordsCheck = func(string) {}
 func maintainLockFailure(lockErr error) *Fail {
 	if errors.Is(lockErr, afs.ErrLockTimeout) {
 		return &Fail{
-			Code: errWriteConflict,
-			Msg:  writeMessage("entry.batch.lock_timeout", localeSafeWriteDetail(lockErr.Error())),
-			Hint: writeMessage("entry.batch.hint.lock_timeout"),
+			Code:         errWriteConflict,
+			Msg:          formatLockTimeoutMessage(lockErr),
+			Hint:         writeMessage("entry.batch.hint.lock_timeout"),
+			ConflictKind: writeConflictLockTimeout,
 		}
 	}
 	return &Fail{

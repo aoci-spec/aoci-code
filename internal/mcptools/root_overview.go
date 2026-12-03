@@ -222,6 +222,10 @@ func applyRootOverview(root, source string, in rootOverviewIn) (written *rootOve
 	}
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
+		if errors.Is(err, afs.ErrLockTimeout) {
+			return nil, recovered, &Fail{Code: errWriteConflict, Msg: formatLockTimeoutMessage(err),
+				Hint: writeMessage("entry.batch.hint.lock_timeout"), ConflictKind: writeConflictLockTimeout}
+		}
 		return nil, recovered, &Fail{Code: errWriteConflict, Msg: "root_overview_lock_failed"}
 	}
 	defer lock.Release()
@@ -359,6 +363,10 @@ func completeRootOverviewRecovery(root, source string) (rootOverviewProgress, *F
 	}
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
+		if errors.Is(err, afs.ErrLockTimeout) {
+			return rootOverviewProgress{}, &Fail{Code: errWriteConflict, Msg: formatLockTimeoutMessage(err),
+				Hint: writeMessage("entry.batch.hint.lock_timeout"), ConflictKind: writeConflictLockTimeout}
+		}
 		return rootOverviewProgress{}, &Fail{Code: errWriteConflict, Msg: "root_overview_lock_failed"}
 	}
 	defer lock.Release()

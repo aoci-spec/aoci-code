@@ -728,15 +728,15 @@ func ValidateParallelSubmission(root, repoRoot, batchID string, ids ParallelIden
 		return Receipt{}, nil, err
 	}
 	if plan == nil || plan.LogicalPlan != receipt.LogicalPlan || !plan.HasSibling(batchID) || receipt.CodeVolumePath != plan.CodeVolumePath {
-		return Receipt{}, nil, fmt.Errorf("code_candidate_plan_stale")
+		return Receipt{}, nil, ErrPlanStale
 	}
 	if !allowPostimage {
 		if !plan.PlanHolds(ids) {
-			return Receipt{}, nil, fmt.Errorf("code_candidate_plan_stale")
+			return Receipt{}, nil, ErrPlanStale
 		}
 		proven, replayErr := ReplayProvesReached(root, repoRoot, plan, ids.CodeVolumeSHA256)
 		if replayErr != nil || !proven {
-			return Receipt{}, nil, fmt.Errorf("code_candidate_volume_preimage_stale")
+			return Receipt{}, nil, ErrVolumePreimageStale
 		}
 	}
 	if AppliedBatchIDs(root, plan)[batchID] && !allowPostimage {

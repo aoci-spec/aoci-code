@@ -968,6 +968,86 @@ def group_d(bigfx=None):
            f"A={rA.get('status')}/{rA.get('applied')} B={b_state}/{rB.get('applied')} aligned={al}")
     sA.close(); sB.close()
 
+    # D4 (#241): two sessions maintain the same drift and submit distinct entries;
+    # the loser must receive normal-concurrency re-maintain guidance, never "resubmit the same complete batch".
+    with open(os.path.join(fx, "pkg", "f007.go"), "a") as f:
+        f.write("\nfunc F007b() int { return 2007 }\n")
+    sA, sB = Session(fx), Session(fx)
+    mA, _, _ = maintain(sA)
+    mB, _, _ = maintain(sB)
+    rA, tA, _ = submit_batch(sA, mA, mutate=lambda es: es[0].update({"new_entry": "f007.go[EG5T]: F:Session A revised fixture unit 7 | R:- | A:- | S:-"}))
+    rB, tB, _ = submit_batch(sB, mB, mutate=lambda es: es[0].update({"new_entry": "f007.go[EG5T]: F:Session B revised fixture unit 7 | R:- | A:- | S:-"}))
+    fB = (rB.get("findings") or [{}])[0]
+    msgB = fB.get("message") or ""
+    actB = fB.get("safe_repair_action") or ""
+    nxtB = rB.get("next_action") or ""
+    mB2, _, _ = maintain(sB)
+    ok_d4 = (
+        rA.get("status") == "applied"
+        and rB.get("status") == "stopped"
+        and rB.get("formal_writes_started") is False
+        and rB.get("applied") == 0
+        and fB.get("code") == "write_conflict"
+        and "code_candidate_plan_stale" in msgB
+        and "aoci_maintain" in nxtB
+        and "Preserve the current state" not in nxtB
+        and "aoci_maintain" in actB
+        and "resubmit the same complete batch" not in actB
+        and mB2.get("aligned") is True
+    )
+    record(g, "D4.concurrent-stale-plan-guidance", "PASS" if ok_d4 else "FAIL",
+           f"status={rB.get('status')} code={fB.get('code')} next={nxtB[:80]} act={actB[:80]} after_aligned={mB2.get('aligned')}")
+    sA.close(); sB.close()
+
+    # D5 (#241): live process holds .aoci/lock past the 10s acquire timeout;
+    # update must stop with write_conflict carrying holder pid/created_at, no non-localized leak, and re-maintain guidance.
+    with open(os.path.join(fx, "pkg", "f008.go"), "a") as f:
+        f.write("\nfunc F008b() int { return 2008 }\n")
+    sL = Session(fx)
+    mL, _, _ = maintain(sL)
+    lock_path = os.path.join(fx, ".aoci", "lock")
+    holder_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        with open(lock_path, "w") as lf:
+            json.dump({"pid": holder.pid, "token": "bb-live-lock", "created_at": holder_ts}, lf)
+        rL, tL, _ = submit_batch(sL, mL)
+    finally:
+        try:
+            os.remove(lock_path)
+        except FileNotFoundError:
+            pass
+        holder.terminate()
+        try:
+            holder.wait(timeout=5)
+        except Exception:
+            holder.kill()
+    fL = (rL.get("findings") or [{}])[0]
+    msgL = fL.get("message") or ""
+    actL = fL.get("safe_repair_action") or ""
+    nxtL = rL.get("next_action") or ""
+    mL2, _, _ = maintain(sL)
+    rL2, _, _ = submit_batch(sL, mL2)
+    alL, _ = fixture_aligned(fx)
+    ok_d5 = (
+        rL.get("status") == "stopped"
+        and rL.get("formal_writes_started") is False
+        and rL.get("applied") == 0
+        and fL.get("code") == "write_conflict"
+        and f"pid={holder.pid}" in msgL
+        and holder_ts in msgL
+        and "non-localized diagnostic" not in msgL
+        and "aoci_maintain" in nxtL
+        and "Preserve the current state" not in nxtL
+        and "aoci_maintain" in actL
+        and "resubmit the same complete batch" not in actL
+        and rL2.get("status") == "applied"
+        and alL
+    )
+    record(g, "D5.live-lock-timeout-guidance", "PASS" if ok_d5 else "FAIL",
+           f"status={rL.get('status')} msg={msgL[:100]} next={nxtL[:60]} act={actL[:60]} recovered={alL}")
+    sL.close()
+
     # D2: REAL index-byte change mid-chain must fail closed (overview_snapshot_changed)
     fx = bigfx or fx
     cli(fx, "config", "set", "overview_delivery.chunk_tokens", "4000")

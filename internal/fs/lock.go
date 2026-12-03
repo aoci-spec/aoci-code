@@ -41,7 +41,51 @@ import (
 )
 
 // ErrLockTimeout is the sentinel for a lock wait that timed out (callers recognize it with errors.Is and map it to write_conflict)
-var ErrLockTimeout = errors.New("获取索引写锁超时")
+var ErrLockTimeout = errors.New("index_lock_timeout")
+
+// LockTimeoutError describes a timed-out index lock wait with the holder
+// diagnostics already present in the lock file.
+type LockTimeoutError struct {
+	Timeout         time.Duration
+	LockPath        string
+	HolderPID       int
+	HolderCreatedAt string
+	StaleDirNoCAS   bool
+}
+
+func (e *LockTimeoutError) Unwrap() error { return ErrLockTimeout }
+
+func (e *LockTimeoutError) Error() string {
+	if e.StaleDirNoCAS {
+		return fmt.Sprintf("%s: stale directory lock lacks portable atomic CAS: %s", ErrLockTimeout, e.LockPath)
+	}
+	switch {
+	case e.HolderPID > 0 && e.HolderCreatedAt != "":
+		return fmt.Sprintf("%s (%s): %s held by pid=%d created_at=%s", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderPID, e.HolderCreatedAt)
+	case e.HolderPID > 0:
+		return fmt.Sprintf("%s (%s): %s held by pid=%d", ErrLockTimeout, e.Timeout, e.LockPath, e.HolderPID)
+	default:
+		return fmt.Sprintf("%s (%s): %s held by another process", ErrLockTimeout, e.Timeout, e.LockPath)
+	}
+}
+
+func parseLockOwnerDiagnostic(ownerData []byte) (int, string) {
+	var owner lockContent
+	if json.Unmarshal(ownerData, &owner) != nil {
+		return 0, ""
+	}
+	pid := owner.PID
+	if pid < 0 {
+		pid = 0
+	}
+	createdAt := ""
+	if owner.CreatedAt != "" {
+		if parsed, err := time.Parse(time.RFC3339, owner.CreatedAt); err == nil {
+			createdAt = parsed.UTC().Format(time.RFC3339)
+		}
+	}
+	return pid, createdAt
+}
 
 const (
 	// DefaultLockTimeout is the total time to wait for the lock; past it the wait gives up with an error, never waiting forever
@@ -144,8 +188,13 @@ func acquireLockWith(lockPath string, timeout, stale time.Duration) (*Lock, erro
 
 		// Timeout judgement
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("%w(%s): %s 正被其他进程持有,稍后重试",
-				ErrLockTimeout, timeout, lockPath)
+			holderPID, holderCreatedAt := parseLockOwnerDiagnostic(observedOwner)
+			return nil, &LockTimeoutError{
+				Timeout:         timeout,
+				LockPath:        lockPath,
+				HolderPID:       holderPID,
+				HolderCreatedAt: holderCreatedAt,
+			}
 		}
 
 		// Back-off wait (with 0 to 25 ms of random jitter so several waiters do not wake together)
@@ -332,11 +381,13 @@ func quarantineStaleLock(
 		// Neither POSIX rename nor Windows MoveFile can express the atomic condition "only while the directory is
 		// still this inode/token". Even a same-generation re-check can be followed by a normal release and a new
 		// generation before the Rename, so the canonical entry stays and the failure is explicit: TOCTOU must not pose as CAS.
-		return false, fmt.Errorf(
-			"%w: 陈旧目录锁缺少可移植的原子代次CAS,拒绝抢占: %s",
-			ErrLockTimeout,
-			lockPath,
-		)
+		holderPID, holderCreatedAt := parseLockOwnerDiagnostic(observedOwner)
+		return false, &LockTimeoutError{
+			LockPath:        lockPath,
+			HolderPID:       holderPID,
+			HolderCreatedAt: holderCreatedAt,
+			StaleDirNoCAS:   true,
+		}
 	}
 	tombstone := staleLockTombstonePath(lockPath, observed, observedOwner)
 	if err := os.Link(lockPath, tombstone); err != nil {

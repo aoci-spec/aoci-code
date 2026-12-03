@@ -56,6 +56,18 @@ const (
 	errInternal                     = "internal" // 兜底
 )
 
+// writeConflictKind classifies machine-known concurrent write conflicts so
+// normal concurrent advancement or lock contention gets re-maintain guidance
+// without string matching, while true third-party byte conflicts keep the
+// conservative stop guidance.
+type writeConflictKind string
+
+const (
+	writeConflictNone        writeConflictKind = ""
+	writeConflictPlanStale   writeConflictKind = "concurrent_plan_stale"
+	writeConflictLockTimeout writeConflictKind = "concurrent_lock_timeout"
+)
+
 // Fail is a classified error (classification code + actionable explanation + next-step suggestion), the structured source of truth for error information,
 // rendered separately by the MCP handler and the CLI caller; cross-package comparisons use the Code string literal
 // (its values are the constants above, a stable contract that appears on the first line of the outward error wording).
@@ -68,6 +80,7 @@ type Fail struct {
 	FormalWritesStarted bool
 	GlobalStop          *GlobalStopFacts
 	CodePlan            *codebatch.Plan
+	ConflictKind        writeConflictKind
 }
 
 // GlobalStopFacts describes an asset-level prerequisite failure that no

@@ -100,7 +100,16 @@ var requiredEntryWriteMessages = map[string][]any{
 	"entry.batch.source_cas_conflict":                       {"path"},
 	"entry.batch.hint.refresh_binding":                      nil,
 	"entry.batch.lock_timeout":                              {"detail"},
+	"entry.batch.lock_timeout_holder":                       {"10s", 1234, "2026-01-01T00:00:00Z"},
+	"entry.batch.lock_timeout_holder_pid":                   {"10s", 1234},
+	"entry.batch.lock_timeout_wait":                         {"10s"},
+	"entry.batch.lock_timeout_stale_dir":                    nil,
+	"entry.batch.lock_timeout_generic":                      nil,
 	"entry.batch.hint.lock_timeout":                         nil,
+	"entry.batch.next_action.concurrent_plan_stale":         nil,
+	"entry.batch.action.concurrent_plan_stale":              nil,
+	"entry.batch.next_action.concurrent_lock_timeout":       nil,
+	"entry.batch.action.concurrent_lock_timeout":            nil,
 	"entry.batch.lock_failed":                               {"detail"},
 	"entry.batch.lock_release_warning":                      {"detail"},
 	"entry.batch.hint.replan":                               nil,
@@ -750,9 +759,9 @@ func handleMCPUpdateBatchReviewed(
 				findings := codeSubmissionRepairFindings(root, submissionErr)
 				fail = &Fail{Code: errCandidateInvalid, Msg: submissionErr.Error(),
 					Findings: findings, Repairable: len(findings) > 0}
-			} else if optimizationErr.Error() == "code_candidate_plan_stale" {
+			} else if errors.Is(optimizationErr, codebatch.ErrPlanStale) {
 				fail = &Fail{Code: errWriteConflict, Msg: localeSafeWriteDetail(optimizationErr.Error()),
-					Hint: writeMessage("entry.batch.hint.replan")}
+					Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			} else {
 				fail = &Fail{Code: errCandidateInvalid, Msg: optimizationErr.Error()}
 			}
@@ -834,6 +843,22 @@ func handleMCPUpdateBatchReviewed(
 			true:  mcpContract(textassets.ContractMaintainActionUpdateRepair),
 			false: mcpContract(textassets.ContractMaintainActionUpdateStopped),
 		}[status == autoStatusRepairRequired]
+		if status == autoStatusStopped {
+			switch fail.ConflictKind {
+			case writeConflictPlanStale:
+				nextAction = writeMessage("entry.batch.next_action.concurrent_plan_stale")
+				action := writeMessage("entry.batch.action.concurrent_plan_stale")
+				for i := range findings {
+					findings[i].SafeRepairAction = action
+				}
+			case writeConflictLockTimeout:
+				nextAction = writeMessage("entry.batch.next_action.concurrent_lock_timeout")
+				action := writeMessage("entry.batch.action.concurrent_lock_timeout")
+				for i := range findings {
+					findings[i].SafeRepairAction = action
+				}
+			}
+		}
 		if status == autoStatusRepairRequired && hasIncompleteBatchFinding(findings) {
 			nextAction = writeMessage("entry.repair.next_action.batch_incomplete")
 		}

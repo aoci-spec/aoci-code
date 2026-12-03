@@ -247,6 +247,26 @@ func planUpdateEntriesAtomicWithBatches(
 	return planCognitionVolumeUpdates(root, loaded, normalized, start, dryRun, explicit)
 }
 
+func formatLockTimeoutMessage(lockErr error) string {
+	var timeoutErr *afs.LockTimeoutError
+	if errors.As(lockErr, &timeoutErr) {
+		if timeoutErr.StaleDirNoCAS {
+			return writeMessage("entry.batch.lock_timeout_stale_dir")
+		}
+		timeoutText := timeoutErr.Timeout.String()
+		if timeoutErr.HolderPID > 0 && timeoutErr.HolderCreatedAt != "" {
+			return writeMessage("entry.batch.lock_timeout_holder", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderCreatedAt)
+		}
+		if timeoutErr.HolderPID > 0 {
+			return writeMessage("entry.batch.lock_timeout_holder_pid", timeoutText, timeoutErr.HolderPID)
+		}
+		if timeoutErr.Timeout > 0 {
+			return writeMessage("entry.batch.lock_timeout_wait", timeoutText)
+		}
+	}
+	return writeMessage("entry.batch.lock_timeout_generic")
+}
+
 // commitAtomicBatch performs one CAS and one AtomicWrite inside one write-lock critical section.
 func commitAtomicBatch(
 	root,
@@ -258,9 +278,10 @@ func commitAtomicBatch(
 	if lockErr != nil {
 		if errors.Is(lockErr, afs.ErrLockTimeout) {
 			return "", false, &Fail{
-				Code: errWriteConflict,
-				Msg:  writeMessage("entry.batch.lock_timeout", localeSafeWriteDetail(lockErr.Error())),
-				Hint: writeMessage("entry.batch.hint.lock_timeout"),
+				Code:         errWriteConflict,
+				Msg:          formatLockTimeoutMessage(lockErr),
+				Hint:         writeMessage("entry.batch.hint.lock_timeout"),
+				ConflictKind: writeConflictLockTimeout,
 			}
 		}
 		return "", false, &Fail{

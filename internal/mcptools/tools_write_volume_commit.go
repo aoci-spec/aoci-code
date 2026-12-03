@@ -177,7 +177,11 @@ func planCognitionVolumeUpdates(
 					return nil, &Fail{Code: errCandidateInvalid, Msg: submissionErr.Error(),
 						Findings: findings, Repairable: len(findings) > 0}
 				}
-				return nil, &Fail{Code: errWriteConflict, Msg: localeSafeWriteDetail(err.Error()), Hint: writeMessage("entry.batch.hint.replan")}
+				conflictKind := writeConflictNone
+				if errors.Is(err, codebatch.ErrPlanStale) || errors.Is(err, codebatch.ErrVolumePreimageStale) {
+					conflictKind = writeConflictPlanStale
+				}
+				return nil, &Fail{Code: errWriteConflict, Msg: localeSafeWriteDetail(err.Error()), Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: conflictKind}
 			}
 			codeReceipt = &receipt
 		}
@@ -201,7 +205,7 @@ func planCognitionVolumeUpdates(
 						databaseAsset := loaded.set.Volumes[cognition.ScopeDatabase]
 						if databaseAsset == nil || databaseAsset.Descriptor.Path != dbSubmissionErr.DatabaseVolumePath ||
 							databaseAsset.SHA256 != dbSubmissionErr.DatabaseVolumeSHA256 {
-							return nil, &Fail{Code: errWriteConflict, Msg: localeSafeWriteDetail("database_candidate_volume_stale"), Hint: writeMessage("entry.batch.hint.replan")}
+							return nil, &Fail{Code: errWriteConflict, Msg: localeSafeWriteDetail("database_candidate_volume_stale"), Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 						}
 						findings := databaseSubmissionRepairFindings(dbSubmissionErr)
 						return nil, &Fail{Code: errCandidateInvalid, Msg: dbSubmissionErr.Error(),
@@ -510,7 +514,7 @@ func planCognitionVolumeUpdates(
 	if databaseReceipt != nil {
 		database := targetByVolume(participants, "database")
 		if database == nil || database.Path != databaseReceipt.DatabaseVolumePath || database.PreSHA != databaseReceipt.DatabaseVolumeSHA256 {
-			return nil, &Fail{Code: errWriteConflict, Msg: "database_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan")}
+			return nil, &Fail{Code: errWriteConflict, Msg: "database_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 		}
 	}
 	if codeReceipt != nil {
@@ -518,7 +522,7 @@ func planCognitionVolumeUpdates(
 		// A sibling's receipt names the plan preimage; the digest it meets was
 		// proven by replay above, so only a single batch compares digests here.
 		if code == nil || code.Path != codeReceipt.CodeVolumePath || (codeReceipt.LogicalPlan == "" && code.PreSHA != codeReceipt.CodeVolumeSHA256) {
-			return nil, &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan")}
+			return nil, &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 		}
 	}
 	for itemIndex, item := range ordered {
@@ -619,7 +623,7 @@ func rejectFreshBatchOverPendingWrite(root string, plan *atomicBatchPlan) *Fail 
 	// and that batch writes nothing.
 	if plan.volumePlan != nil && plan.volumePlan.codeReceipt != nil {
 		if _, err := codebatch.LoadReceipt(root, plan.volumePlan.codeReceipt.BatchID); err != nil {
-			return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan")}
+			return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 		}
 	}
 	other, err := cognitiontxn.OtherPending(root, filepath.Base(atomicBatchRecoveryPath(root, plan.batchKey)))
@@ -1539,7 +1543,7 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 			}
 			facts, factsErr := volumegovernance.Assess(root, cfg, set)
 			if factsErr != nil {
-				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan")}
+				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			}
 			if volumePlan.codeReceipt.LogicalPlan != "" {
 				// A sibling: the plan must still hold around the Code Volume, whose
@@ -1547,12 +1551,12 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 				parallel, planErr := codebatch.LoadParallelPlan(root)
 				if planErr != nil || parallel == nil || parallel.LogicalPlan != volumePlan.codeReceipt.LogicalPlan ||
 					!parallel.PlanHolds(parallelIdentitiesOf(facts, set)) {
-					return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan")}
+					return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 				}
 			} else if facts.CompositeIdentity != volumePlan.codeReceipt.CompositeIdentity ||
 				facts.ManagedScope.PolicyIdentity != volumePlan.codeReceipt.ScopePolicyIdentity ||
 				facts.Code.Path != volumePlan.codeReceipt.CodeVolumePath || facts.Code.SHA256 != volumePlan.codeReceipt.CodeVolumeSHA256 {
-				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan")}
+				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			}
 		}
 	}
@@ -1567,7 +1571,7 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 		}
 		current, validateErr := dbcognition.ValidateSubmission(root, cfg.DatabaseSources, volumePlan.databaseReceipt.BatchID, submissions)
 		if validateErr != nil || current.DatabaseVolumePath != volumePlan.databaseReceipt.DatabaseVolumePath || current.DatabaseVolumeSHA256 != volumePlan.databaseReceipt.DatabaseVolumeSHA256 {
-			return &Fail{Code: errWriteConflict, Msg: "database_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan")}
+			return &Fail{Code: errWriteConflict, Msg: "database_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 		}
 	}
 	for rel, expected := range volumePlan.sourceFingerprints {
@@ -1760,6 +1764,14 @@ func advanceCognitionVolumeBaseline(root string, state *baseline.Baseline, plan 
 func reconcileCognitionVolumeBatch(root, source string, plan *atomicBatchPlan, retainRecovery bool) (string, bool, *Fail) {
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
+		if errors.Is(err, afs.ErrLockTimeout) {
+			return "", false, &Fail{
+				Code:         errWriteConflict,
+				Msg:          formatLockTimeoutMessage(err),
+				Hint:         writeMessage("entry.batch.hint.lock_timeout"),
+				ConflictKind: writeConflictLockTimeout,
+			}
+		}
 		return "", false, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.reconcile_lock_failed", localeSafeWriteDetail(err.Error()))}
 	}
 	defer lock.Release()
@@ -1788,15 +1800,15 @@ func reconcileCognitionVolumeBatch(root, source string, plan *atomicBatchPlan, r
 	if receipt := plan.volumePlan.codeReceipt; receipt != nil && receipt.LogicalPlan != "" && plan.volumePlan.recovery == nil {
 		parallel, planErr := codebatch.LoadParallelPlan(root)
 		if planErr != nil || parallel == nil || parallel.LogicalPlan != receipt.LogicalPlan {
-			return "", false, &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan")}
+			return "", false, &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 		}
 		current, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(parallel.CodeVolumePath)))
 		if readErr != nil {
-			return "", false, &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan")}
+			return "", false, &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 		}
 		currentSHA := codebatch.BytesSHA256(current)
 		if proven, replayErr := codebatch.ReplayProves(root, root, parallel, currentSHA); replayErr != nil || !proven {
-			return "", false, &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan")}
+			return "", false, &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 		}
 		for index := range plan.volumePlan.unchangedGuards {
 			if plan.volumePlan.unchangedGuards[index].VolumeID == cognition.ScopeCode &&
@@ -1891,7 +1903,7 @@ func reprojectParallelSiblingUnderLock(root string, plan *atomicBatchPlan) *Fail
 	}
 	current, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(code.Path)))
 	if readErr != nil {
-		return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan")}
+		return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 	}
 	currentSHA := codebatch.BytesSHA256(current)
 	// Planning accepted any state the plan has been in; here, under the
@@ -1901,10 +1913,10 @@ func reprojectParallelSiblingUnderLock(root string, plan *atomicBatchPlan) *Fail
 	// plan is a foreign change like any other.
 	parallel, planErr := codebatch.LoadParallelPlan(root)
 	if planErr != nil || parallel == nil || parallel.LogicalPlan != volumePlan.codeReceipt.LogicalPlan {
-		return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan")}
+		return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 	}
 	if proven, replayErr := codebatch.ReplayProves(root, root, parallel, currentSHA); replayErr != nil || !proven {
-		return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan")}
+		return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 	}
 	if currentSHA == code.PreSHA {
 		return nil
@@ -1915,7 +1927,7 @@ func reprojectParallelSiblingUnderLock(root string, plan *atomicBatchPlan) *Fail
 	}
 	if loaded.set.LayoutMode != cognition.LayoutVolumesV1 || loaded.set.Volumes[cognition.ScopeCode] == nil ||
 		loaded.set.Volumes[cognition.ScopeCode].SHA256 != currentSHA {
-		return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan")}
+		return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 	}
 	codeContext := volumeCodeRepoContext(root, loaded)
 	outcomes := map[string]*UpdateOutcome{}
@@ -1929,7 +1941,7 @@ func reprojectParallelSiblingUnderLock(root string, plan *atomicBatchPlan) *Fail
 			// Volume as it now stands.
 			object := cognitionObjectByRef(loaded.set.Volumes[cognition.ScopeCode], "code:"+item.rel)
 			if object == nil {
-				return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan")}
+				return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			}
 			text, removeErr := index.RemoveEntryForPath(codeContext.text, root, item.rel, object.CanonicalLine)
 			if removeErr != nil {

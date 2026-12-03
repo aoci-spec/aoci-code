@@ -490,3 +490,38 @@ func TestLockMutualExclusion(t *testing.T) {
 		t.Fatalf("完成轮次不足: got=%d, want %d(存在获取或释放失败)", got, workers*rounds)
 	}
 }
+
+func TestLockTimeoutErrorCarriesHolderFactsAndSanitizesTimestamp(t *testing.T) {
+	p := lockTestPath(t)
+	l1, err := acquireLockWith(p, time.Second, time.Minute)
+	if err != nil {
+		t.Fatalf("acquire failed: %v", err)
+	}
+	defer l1.Release()
+
+	_, err2 := acquireLockWith(p, 120*time.Millisecond, time.Minute)
+	if !errors.Is(err2, ErrLockTimeout) {
+		t.Fatalf("expected ErrLockTimeout, got %v", err2)
+	}
+	var timeoutErr *LockTimeoutError
+	if !errors.As(err2, &timeoutErr) {
+		t.Fatalf("expected *LockTimeoutError, got %T (%v)", err2, err2)
+	}
+	if timeoutErr.HolderPID != os.Getpid() {
+		t.Fatalf("expected holder pid %d, got %d", os.Getpid(), timeoutErr.HolderPID)
+	}
+	if _, parseErr := time.Parse(time.RFC3339, timeoutErr.HolderCreatedAt); parseErr != nil {
+		t.Fatalf("expected RFC3339 created_at, got %q (%v)", timeoutErr.HolderCreatedAt, parseErr)
+	}
+	for _, r := range err2.Error() {
+		if r > 0x7f {
+			t.Fatalf("ErrLockTimeout diagnostic must stay pure ASCII English, got %q", err2.Error())
+		}
+	}
+
+	// Malformed created_at containing terminal escape sequences must be dropped.
+	pid, createdAt := parseLockOwnerDiagnostic([]byte(`{"pid":999,"token":"t","created_at":"\u001b[31m2026-01-01\n"}`))
+	if pid != 999 || createdAt != "" {
+		t.Fatalf("malformed created_at must be rejected: pid=%d createdAt=%q", pid, createdAt)
+	}
+}

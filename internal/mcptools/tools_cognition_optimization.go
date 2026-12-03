@@ -723,7 +723,7 @@ func prepareCognitionOptimizationUpdate(root string, input []updateEntryItemIn) 
 		var submissionErr *codebatch.SubmissionError
 		if errors.As(identityErr, &submissionErr) && submissionErr.Code == "cognition_optimization_batch_incomplete" {
 			if !optimizationReceiptCurrent(root, receipt) {
-				return nil, fmt.Errorf("code_candidate_plan_stale")
+				return nil, codebatch.ErrPlanStale
 			}
 		}
 		return nil, identityErr
