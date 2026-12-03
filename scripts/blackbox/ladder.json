@@ -13,9 +13,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": "make fast at the rc9 cut tree (e724963 plus release pointers): passed"
+    "evidence": "make fast inside make verify at the rc10 cut tree (8b48da0 plus release pointers): passed"
    }
   },
   {
@@ -31,9 +31,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/make-verify.log (rc9 cut tree, build/aoci-rc9: make full constituents green, conformance 62/0, scenarios 110/0, lifecycle 98 PASS 2 CHAR, axis-self 80/0)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log (rc10 cut tree, build/aoci-rc10: make full constituents green, scenarios 118/0, lifecycle 98 PASS 2 CHAR, axis-self 80/0; conformance 58/0 with 4 skipped on the ungoverned cut tree, 62/0 on the governed 8b48da0)"
    }
   },
   {
@@ -50,9 +50,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/make-verify.log (aligned host inside make verify at the rc9 cut tree: 62 passed, 0 failed)"
+    "evidence": "62 passed, 0 failed on governed 8b48da0 (build/aoci-rc10d); 58/0 + 4 skipped inside .aoci/dev-tools/gates-020rc10/cut/make-verify.log"
    }
   },
   {
@@ -70,9 +70,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/make-verify.log (scenarios inside make verify at the rc9 cut tree: 110 PASS, 0 FAIL)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log: SCENARIOS 118 PASS, 0 CHARACTERIZED, 0 FAIL"
    }
   },
   {
@@ -86,9 +86,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/make-verify.log (lifecycle inside make verify at the rc9 cut tree: bringup, incremental, governance, scale; 98 PASS, 2 CHAR with the database group)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log: LIFECYCLE PASS 98, CHAR 2"
    }
   },
   {
@@ -104,9 +104,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/make-verify.log (database group inside make verify at the rc9 cut tree on Docker MySQL: 17 PASS)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log: database suite inside the 98 PASS (Docker MySQL)"
    }
   },
   {
@@ -138,9 +138,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": "full-confidence push run 46948439532 at dfa2922 (axis over the three most recent releases): success; axis-self 80/0 inside make verify"
+    "evidence": "make verify axis-self plus released axis v0.1.1/rc8/rc9 240/0 on each landed fix set; full axis runs nightly in CI"
    }
   },
   {
@@ -156,9 +156,9 @@
     "release-rehearsal.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/make-verify.log (make axis-self inside make verify, build/aoci-rc9: 80 passed, 0 failed)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log: RESULT 80 passed, 0 failed"
    }
   },
   {
@@ -173,9 +173,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/realrepo/{RuoYi-rc9,excalidraw-rc9,excalidraw-rc9-alone,excalidraw-rc9-concurrent}.json (build/aoci-rc9: all aligned, over_budget_rounds 0; first build 10/13/20/13 rounds, equal to released rc6-rc8 on RuoYi)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/realrepo/summary.json (build/aoci-rc10: six legs pass, compare against gates-020rc9 0 regressions; overview phase and the two MySQL legs set their first baseline)"
    }
   },
   {
@@ -188,9 +188,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/realrepo/perf.log (build/aoci-rc9: RuoYi, excalidraw, umami, hoppscotch, deepseek-harness timed; deepseek-harness 13850 files total 5.77 s)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/realrepo/perf.log (build/aoci-rc10: RuoYi, excalidraw, umami, hoppscotch, deepseek-harness timed)"
    }
   },
   {
@@ -204,7 +204,11 @@
     "writable disk work directory (~/.cache/aoci-perf-scale by default; avoid RAM-backed /tmp)"
    ],
    "runs_in": [],
-   "last_verified": null
+   "last_verified": {
+    "version": "v0.2.0-rc10",
+    "date": "2026-12-03",
+    "evidence": ".aoci/dev-tools/gates-020rc10/perf-scale.log and ~/.cache/aoci-perf-scale/perf-scale-rc10-f6000.json (build/aoci-rc10, files 6000, repos 1/10/50, git counts recorded; first record)"
+   }
   },
   {
    "id": "opengauss-replay",
@@ -234,9 +238,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/fuzz.log (make fuzz-smoke FUZZTIME=30s at the rc9 cut tree: every target ran without a crash)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/fuzz.log: every fuzz target ran 30s without a crash"
    }
   },
   {
@@ -250,9 +254,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/coverage.log (make coverage-floors at the rc9 cut tree: 13 packages at or above floors)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log: 13 packages at or above their floors"
    }
   },
   {
@@ -265,9 +269,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/longrun.log (make longrun-refresh BUILD_BIN=build/aoci-rc9: overall_passed true)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/longrun.log: overall_passed true"
    }
   },
   {
@@ -282,9 +286,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/legacy.log (make legacy-migration BUILD_BIN=build/aoci-rc9: 24 passed, 0 failed)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/legacy.log: RESULT 24 passed, 0 failed"
    }
   },
   {
@@ -299,9 +303,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/bench.log (advisory only: four MigrationScale and DatabaseCognitionScale cases read 40-96% slower under load average 17; the objects-1000 rerun at load 4 matched the baseline)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/bench.log: two database-cognition annotations; batch_plan re-measured same minute rc9 2.8 ms vs rc10 2.1 ms, identical allocations, code unchanged since rc9: machine baseline drift, not a regression"
    }
   },
   {
@@ -316,9 +320,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": ".aoci/dev-tools/gates-020rc9/make-verify.log (clean-room-smoke inside make verify at the rc9 cut tree: all checks passed)"
+    "evidence": ".aoci/dev-tools/gates-020rc10/cut/make-verify.log: clean-room smoke inside make full passed"
    }
   },
   {
@@ -349,9 +353,9 @@
     "ci.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc9",
+    "version": "v0.2.0-rc10",
     "date": "2026-12-03",
-    "evidence": "bash scripts/check-public-text.sh at the rc9 cut tree: 349 files clean"
+    "evidence": "check-public-text.sh on the cut tree: clean, 356 files"
    }
   },
   {
