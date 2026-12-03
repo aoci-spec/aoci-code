@@ -8,22 +8,12 @@ The tenth 0.2.0 candidate answers nine upstream reports from a production
 repository running rc4 (#235 to #243). Every fix here was reproduced on rc9
 first. The largest is crash recovery: a write killed mid-exchange could leave
 AOCI's own staging files in the repository, where the next Maintain read them
-as sources; recovery now settles them and the inventory never lists them.
-Parallel sibling batches now serialize on the index lock as the L4 contract
-says, so a concurrent first build no longer stops one sibling partway. The
+as sources; recovery now settles them and the inventory never lists them. The
 Overview no longer turns a rejected continuation cursor into a lasting
 capacity stop, concurrent write conflicts tell the caller to call Maintain
 again instead of resubmitting, unevaluated Code drift is marked as such, and
 `aoci doctor` checks the host binary binding and the AGENTS.md block.
 
-- Parallel sibling batches of one logical plan serialize on the index lock
-  (L4). A sibling whose pre-lock check found the plan or Volume preimage
-  stale, because another sibling of the same plan had written its Volume but
-  not yet its applied record, used to stop with
-  `code_candidate_volume_preimage_stale` without taking the lock. It now
-  re-plans and commits under the same lock hold, proving the latest state by
-  replay; a genuine external change still fails closed with the same answer.
-  Single, optimization and database batches, and previews, are unchanged.
 - A compaction reload whose Host session had a continuation request without a
   new refresh declaration (non-empty `cursor`, not `check_only`,
   `refresh_reasons` absent) rejected by the server for a cursor or snapshot
