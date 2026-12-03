@@ -10,7 +10,7 @@
     "include_instructions": "Carry the complete authoring contract (instructions and authoring_meta) on this response even though this process already sent it; a later round answers instructions_ref instead",
     "intent": "cognition_optimization: a bound review of aligned Volumes v1 Code Entries; human_approval: ask the person, in a host dialog, to approve the pending change approval_request names; observe_review: confirm the observe evidence a blocked Maintain listed; omit for ordinary Maintain",
     "object_refs": "code:<path> references that limit cognition_optimization candidates; only with that intent",
-    "observe_review": "Only with intent=observe_review: the review_digest a blocked Maintain published in observe_review, and who reviewed the evidence",
+    "observe_review": "Only with intent=observe_review: the review_digest a blocked Maintain published in observe_review, and reviewed_by (2-128 chars: letters, digits, '.', '_', '@', '-', starting with a letter or digit, no spaces; e.g. codex-agent)",
     "scope": "Advanced diagnostic scope; omit it on the ordinary path so shared governance chooses",
     "batch_id": "Deliver the issued sibling batch with this batch_id of the current parallel plan (code_plan.siblings) as the complete current batch; only while a parallel plan is outstanding"
   },
@@ -55,7 +55,7 @@
     "new_entry": "Single-Entry compatibility mode with path or object_ref; prefer entries",
     "removals": "Code orphans to drop in this same batch, each as aoci_maintain listed it under orphan_remove_candidates; may stand alone when there is nothing to author",
     "removals[].path": "Repository-relative path of the orphan Entry, with or without its code: prefix",
-    "observe_review": "Confirms, before the batch is planned, the Observe evidence aoci_maintain listed beside it: its review_digest and who reviewed it; a digest the current list no longer has is a zero-write repair finding",
+    "observe_review": "Confirms, before the batch is planned, the Observe evidence aoci_maintain listed beside it: its review_digest and reviewed_by (2-128 chars: letters, digits, '.', '_', '@', '-', starting with a letter or digit, no spaces; e.g. codex-agent); a digest the current list no longer has is a zero-write repair finding",
     "root_overview": "Authors the Root's two overview lines an aligned result invited through root_overview: project (what the system is and does, at most {{.RootOverviewProjectMaxChars}} Unicode characters) and global_invariants (the constraints that hold across it, or none, at most {{.RootOverviewInvariantsMaxChars}} Unicode characters), each one line, with the root_sha256 that result gave; stands alone, with no Entries, removals, or review beside it"
   }
 }

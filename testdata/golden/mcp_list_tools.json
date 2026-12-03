@@ -109,13 +109,16 @@
         },
         "observe_review": {
           "additionalProperties": false,
-          "description": "只与intent=observe_review同用：被挡住的Maintain在observe_review里发布的review_digest，以及复核人",
+          "description": "只与intent=observe_review同用：被挡住的Maintain在observe_review里发布的review_digest，以及reviewed_by（2-128字符，仅限字母、数字及._@-，以字母或数字开头，不含空格，如codex-agent）",
           "properties": {
             "review_digest": {
               "pattern": "^[0-9a-f]{64}$",
               "type": "string"
             },
             "reviewed_by": {
+              "maxLength": 128,
+              "minLength": 2,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._@-]{1,127}$",
               "type": "string"
             }
           },
@@ -546,13 +549,16 @@
         },
         "observe_review": {
           "additionalProperties": false,
-          "description": "在规划批次之前确认 aoci_maintain 随批次列出的 Observe 证据：它的 review_digest 和复核人；当前清单已没有的 digest 会作为零写入的修复 Finding 返回",
+          "description": "在规划批次之前确认 aoci_maintain 随批次列出的 Observe 证据：它的 review_digest 和 reviewed_by（2-128字符，仅限字母、数字及._@-，以字母或数字开头，不含空格，如codex-agent）；当前清单已没有的 digest 会作为零写入的修复 Finding 返回",
           "properties": {
             "review_digest": {
               "pattern": "^[0-9a-f]{64}$",
               "type": "string"
             },
             "reviewed_by": {
+              "maxLength": 128,
+              "minLength": 2,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._@-]{1,127}$",
               "type": "string"
             }
           },

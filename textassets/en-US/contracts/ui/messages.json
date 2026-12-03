@@ -853,6 +853,7 @@
   "mcp.observe_review.not_pending": "No observe evidence is waiting for review; call aoci_maintain for the current state.",
   "mcp.observe_review.human_approval_required": "This repository's posture needs a person to approve the acknowledgement. The preview is saved at %s: ask the person with host_dialog_request, or in a terminal with next_commands, then run the apply command.",
   "mcp.observe_review.hint.activate_first": "Activate the pending Scope Change first (aoci scope activate), then call aoci_maintain again.",
+  "mcp.observe_review.hint.reviewer_invalid": "reviewed_by must be %d-%d characters matching %s (letters, digits, '.', '_', '@', '-', starting with a letter or digit; no spaces or slashes), for example codex-agent.",
   "mcp.observe_review.hint.use_terminal": "%d observe files wait for review, more than Maintain lists in full (%d), so they are confirmed from a terminal: read them with aoci scope status --json, then record the review with aoci scope acknowledge --reviewed-by <id>.",
   "missing.reason_policy": "matched the team config.curation_exclude path policy",
   "onboarding.batch_summary": "Authoring batch: objects=%d evidence_bytes=%d completed=%d pending=%d semantic_generated=%t",

@@ -33,6 +33,11 @@ func newScopeActivateCmd() *cobra.Command {
 	command := &cobra.Command{Use: "activate", Short: cliMessage("cli.short.scope_activate"),
 		Long: cliMessage("cli.long.scope_activate"), Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if reviewer != "" {
+				if err := validateCLIReviewer(reviewer); err != nil {
+					return err
+				}
+			}
 			root, err := resolveRepoRoot()
 			if err != nil {
 				return managedScopeExitError(err)

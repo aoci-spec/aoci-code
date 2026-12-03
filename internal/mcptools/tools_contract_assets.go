@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/jsonstrict"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/textassets"
@@ -243,7 +244,12 @@ func localizedMCPSchema(toolName string, descriptions map[string]string) (map[st
 			"removals":      removals,
 			"observe_review": describedObject(descriptions["observe_review"], map[string]any{
 				"review_digest": map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$"},
-				"reviewed_by":   map[string]any{"type": "string"},
+				"reviewed_by": map[string]any{
+					"type":      "string",
+					"minLength": cognitiontxn.AuditActorMinLength,
+					"maxLength": cognitiontxn.AuditActorMaxLength,
+					"pattern":   cognitiontxn.AuditActorPattern,
+				},
 			}, "review_digest", "reviewed_by"),
 			"root_overview": describedObject(descriptions["root_overview"], map[string]any{
 				"project":           map[string]any{"type": "string", "maxLength": 4 * machinecontract.RootOverviewProjectMaxChars},
@@ -271,7 +277,12 @@ func localizedMCPSchema(toolName string, descriptions map[string]string) (map[st
 			}, "kind"),
 			"observe_review": describedObject(descriptions["observe_review"], map[string]any{
 				"review_digest": map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$"},
-				"reviewed_by":   map[string]any{"type": "string"},
+				"reviewed_by": map[string]any{
+					"type":      "string",
+					"minLength": cognitiontxn.AuditActorMinLength,
+					"maxLength": cognitiontxn.AuditActorMaxLength,
+					"pattern":   cognitiontxn.AuditActorPattern,
+				},
 			}, "review_digest", "reviewed_by"),
 			"include_instructions": map[string]any{"type": "boolean", "description": descriptions["include_instructions"]},
 			"batch_id":             map[string]any{"type": "string", "description": descriptions["batch_id"], "pattern": `^[0-9a-f]{64}$`},

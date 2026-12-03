@@ -116,7 +116,23 @@ func validateObserveReviewRequest(input maintainIn) *Fail {
 	case !observeReviewDigestPattern.MatchString(request.ReviewDigest):
 		return &Fail{Code: errBadArgs, Msg: "observe_review_digest_invalid"}
 	case !cognitiontxn.ValidAuditActor(request.ReviewedBy):
-		return &Fail{Code: errBadArgs, Msg: "observe_review_reviewer_invalid"}
+		hint := mcpMessage("mcp.observe_review.hint.reviewer_invalid",
+			cognitiontxn.AuditActorMinLength, cognitiontxn.AuditActorMaxLength, cognitiontxn.AuditActorPattern)
+		return &Fail{
+			Code: errBadArgs,
+			Msg:  "observe_review_reviewer_invalid",
+			Hint: hint,
+			Findings: []cognition.RepairFinding{{
+				Field:            "observe_review.reviewed_by",
+				RuleCode:         "observe_review_reviewer_invalid",
+				Code:             "observe_review_reviewer_invalid",
+				Expected:         cognitiontxn.AuditActorPattern,
+				Actual:           request.ReviewedBy,
+				Cause:            "observe_review_reviewer_invalid: " + hint,
+				SafeRepairAction: hint,
+			}},
+			Repairable: true,
+		}
 	}
 	return nil
 }

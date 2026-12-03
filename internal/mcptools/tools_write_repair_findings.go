@@ -45,7 +45,9 @@ func LocalizeRepairFindings(findings []cognition.RepairFinding) []cognition.Repa
 		}
 		localizeFRASCause(finding)
 		finding.Message = finding.Cause
-		finding.SafeRepairAction = safeRepairAction(*finding)
+		if finding.SafeRepairAction == "" {
+			finding.SafeRepairAction = safeRepairAction(*finding)
+		}
 	}
 	cognition.SortRepairFindings(result)
 	return result

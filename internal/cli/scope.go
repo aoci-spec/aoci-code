@@ -14,6 +14,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
+	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/index"
@@ -933,9 +934,26 @@ func newScopeRollbackCmd() *cobra.Command {
 	return command
 }
 
+func validateCLIReviewer(reviewer string) error {
+	if cognitiontxn.ValidAuditActor(reviewer) {
+		return nil
+	}
+	hint := cliMessage("mcp.observe_review.hint.reviewer_invalid",
+		cognitiontxn.AuditActorMinLength, cognitiontxn.AuditActorMaxLength, cognitiontxn.AuditActorPattern)
+	return &ExitError{
+		Code:        ExitInvalid,
+		MachineCode: "managed_scope_invalid",
+		Err:         fmt.Errorf("observe_review_reviewer_invalid"),
+		Msg:         cliMessage("scope.error", "observe_review_reviewer_invalid") + "\n" + hint,
+	}
+}
+
 func newScopeAcknowledgeCmd() *cobra.Command {
 	var reviewer string
 	command := &cobra.Command{Use: "acknowledge", Short: cliMessage("cli.short.scope_acknowledge"), RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := validateCLIReviewer(reviewer); err != nil {
+			return err
+		}
 		root, err := resolveRepoRoot()
 		if err != nil {
 			return managedScopeExitError(err)
