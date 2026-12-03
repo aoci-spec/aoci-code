@@ -956,6 +956,9 @@ func BuiltInSafetyCategory(rel string, rules string) (category, source string) {
 	if strings.Contains(lower, "/mysql/data/") || strings.Contains(lower, "/postgres/data/") || strings.Contains(lower, "/postgresql/data/") || strings.Contains(lower, "/redis/data/") {
 		return SafetyRuntime, "builtin_database_runtime"
 	}
+	if isAOCIAtomicStagingBase(base) {
+		return SafetyRuntime, "builtin_aoci_runtime"
+	}
 	if sensitiveBase(base, rules) {
 		return SafetySensitive, "builtin_sensitive_name"
 	}
@@ -970,6 +973,29 @@ func BuiltInSafetyCategory(rel string, rules string) (category, source string) {
 		return SafetyGenerated, "builtin_generated_file"
 	}
 	return "", ""
+}
+
+// isAOCIAtomicStagingBase matches only the exact temporary staging names
+// produced by internal/fs/atomic.go so a crash-left staging file never enters
+// Managed Scope candidates or drift without bumping safeInventoryRulesIdentity:
+//   - .aoci-tmp-<digits>[.bak]
+//   - .aoci-tmp-<12hex>-<digits>[.bak]
+//   - .aoci-create-<digits>
+func isAOCIAtomicStagingBase(base string) bool {
+	if strings.HasPrefix(base, ".aoci-tmp-") {
+		rest := strings.TrimSuffix(base[len(".aoci-tmp-"):], ".bak")
+		if isAllASCIIDigits(rest) {
+			return true
+		}
+		if len(rest) > 13 && rest[12] == '-' && isAllLowerHex(rest[:12]) && isAllASCIIDigits(rest[13:]) {
+			return true
+		}
+		return false
+	}
+	if strings.HasPrefix(base, ".aoci-create-") {
+		return isAllASCIIDigits(base[len(".aoci-create-"):])
+	}
+	return false
 }
 
 // sensitiveBase classifies a lower-cased file name under the selected rule

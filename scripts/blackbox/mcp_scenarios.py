@@ -936,6 +936,61 @@ def group_c():
     record(g, "C2.kill-during-apply-x6", "PASS" if not wedged else "FAIL",
            "all iterations recovered to aligned via public surfaces" if not wedged else "; ".join(wedged))
 
+    # C3: crash-left atomic staging files (.aoci-tmp-*) must be hard-excluded by
+    # Safe Inventory (never reported as missing/unbaselined or candidates), and
+    # recovery during the next aoci_update_entry must delete the proven
+    # target-bound staging file while leaving an untagged file untouched.
+    code_tag = hashlib.sha256(b"aoci.code.txt").hexdigest()[:12]
+    bound_tmp = os.path.join(fx, f".aoci-tmp-{code_tag}-987654321")
+    untagged_tmp = os.path.join(fx, ".aoci-tmp-123456789")
+    with open(bound_tmp, "w", encoding="utf-8") as f:
+        f.write("#AOCI-CODE-VOLUME: 1\n")
+    with open(untagged_tmp, "w", encoding="utf-8") as f:
+        f.write("untagged leftover\n")
+    s3 = None
+    try:
+        al_before, v_before = fixture_aligned(fx)
+        s3 = Session(fx)
+        m3, t3, _ = maintain(s3)
+        cands_before = [c.get("path", "") for c in (m3.get("candidates") or [])]
+        _, ex_b_out, _, _ = cli(fx, "--json", "scope", "explain", os.path.basename(bound_tmp))
+        _, ex_u_out, _, _ = cli(fx, "--json", "scope", "explain", os.path.basename(untagged_tmp))
+        ex_b = ex_b_out if isinstance(ex_b_out, dict) else {}
+        ex_u = ex_u_out if isinstance(ex_u_out, dict) else {}
+        excluded_ok = (
+            al_before
+            and m3.get("aligned") is True
+            and not any(".aoci-tmp-" in p for p in cands_before)
+            and ex_b.get("role") == "exclude" and ex_b.get("safety_status") == "runtime"
+            and ex_u.get("role") == "exclude" and ex_u.get("safety_status") == "runtime"
+        )
+        # Add a new source file and author it via aoci_update_entry so aoci.code.txt
+        # is written through AtomicWriteCAS and settles its target-bound staging file.
+        new_src = os.path.join(fx, "pkg", "f_c3_new.go")
+        with open(new_src, "w", encoding="utf-8") as f:
+            f.write("package pkg\nfunc Fc3New() int { return 9999 }\n")
+        m4, _, _ = maintain(s3)
+        r4, t4, _ = submit_batch(s3, m4)
+        s3.close()
+        s3 = None
+        al_after, _ = fixture_aligned(fx)
+        bound_cleaned = not os.path.exists(bound_tmp)
+        untagged_preserved = os.path.exists(untagged_tmp)
+        c3_ok = excluded_ok and r4.get("status") == "applied" and al_after and bound_cleaned and untagged_preserved
+        record(
+            g,
+            "C3.atomic-tmp-leftover-ignored-and-cleaned",
+            "PASS" if c3_ok else "FAIL",
+            f"excluded={excluded_ok} applied={r4.get('status')} aligned={al_after} "
+            f"bound_cleaned={bound_cleaned} untagged_preserved={untagged_preserved}",
+        )
+    finally:
+        if s3 is not None:
+            s3.close()
+        for stray in (bound_tmp, untagged_tmp):
+            if os.path.exists(stray):
+                os.remove(stray)
+
 # ================================================================ GROUP D
 def group_d(bigfx=None):
     """Concurrency: racing writers over the same drift, and an index-byte change
