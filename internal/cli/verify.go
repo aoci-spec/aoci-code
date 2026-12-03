@@ -62,6 +62,7 @@ type verifyReport struct {
 	FormatWarnings          []string                     `json:"format_warnings"`
 	ManagedScope            indexgen.ManagedScopeSummary `json:"managed_scope"`
 	CognitionBudget         *cognitionbudget.Report      `json:"cognition_budget,omitempty"`
+	GenerationNotice        *generationNotice            `json:"generation_notice,omitempty"`
 	GeneratedAt             string                       `json:"generated_at"`
 }
 
@@ -88,6 +89,7 @@ type volumeVerifyReport struct {
 	Warnings          []cognition.Finding           `json:"warnings,omitempty"`
 	Governance        *volumegovernance.Facts       `json:"governance"`
 	EScale            *volumegovernance.EScaleFacts `json:"e_scale,omitempty"`
+	GenerationNotice  *generationNotice             `json:"generation_notice,omitempty"`
 }
 
 func init() {
@@ -255,6 +257,7 @@ func runVerify(
 		FormatWarnings:          formatWarnings,
 		ManagedScope:            managedSummary,
 		CognitionBudget:         budgetReport,
+		GenerationNotice:        buildCLIGenerationNotice(root),
 		GeneratedAt: time.Now().
 			UTC().
 			Format(time.RFC3339),
@@ -353,6 +356,7 @@ func renderVolumeVerify(cmd *cobra.Command, root string, paths config.Paths, cfg
 		StructureValid: true, GovernanceAligned: facts.GovernanceAligned, ReadOnlyCandidate: true, RootSHA256: set.Root.SHA256,
 		MetaSHA256: set.Meta.SHA256, CompositeIdentity: set.CompositeIdentity,
 		Warnings: append([]cognition.Finding{}, set.Warnings...), Governance: facts,
+		GenerationNotice: buildCLIGenerationNotice(root),
 	}
 	escale := volumegovernance.AssessEScale(root, set)
 	report.EScale = &escale
@@ -375,6 +379,10 @@ func renderVolumeVerify(cmd *cobra.Command, root string, paths config.Paths, cfg
 	writeVolumeGovernanceVerdict(&humanText, facts)
 	humanText.WriteString(cliMessage("verify.volume.valid", report.RootSHA256, report.MetaSHA256, report.CompositeIdentity))
 	writeVolumeGovernanceFindings(&humanText, facts)
+	if report.GenerationNotice != nil {
+		humanText.WriteString(report.GenerationNotice.Message)
+		humanText.WriteByte('\n')
+	}
 	human := humanText.String()
 	if err := os.MkdirAll(paths.VerifyHistoryDir, 0o755); err == nil {
 		_ = afs.AtomicWrite(filepath.Join(paths.VerifyHistoryDir, time.Now().UTC().Format("20060102T150405Z")+".txt"), []byte(human))

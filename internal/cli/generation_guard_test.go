@@ -200,17 +200,22 @@ func TestCLIGenerationGuardBlocksAllMutatingAndRecoveryCommandsWithZeroWrites(t 
 		if env.ErrorCode != machinecontract.StatusRepositoryGenerationUnsupported {
 			t.Fatalf("%v: expected error_code=%s, got %+v", inv, machinecontract.StatusRepositoryGenerationUnsupported, env)
 		}
-		for _, want := range []string{"0.3.0", "v0.2.0", "aoci --version", "docs/install.md"} {
+		for _, want := range []string{"0.3.0", "v0.2.0", "--version", "docs/install.md"} {
 			if !strings.Contains(env.Message, want) {
 				t.Fatalf("%v: refusal message missing %q: %q", inv, want, env.Message)
 			}
 		}
+		if strings.Contains(env.Message, `"aoci --version"`) {
+			t.Fatalf("%v: refusal message must use resolved executable path, not bare aoci: %q", inv, env.Message)
+		}
 		assertRepoTreeUnchanged(t, root, before, strings.Join(inv, " "))
 	}
 
-	// Read-only commands MUST continue to work and write nothing.
+	// Read-only commands MUST continue to work and write nothing;
+	// status and verify MUST surface the low-version notice in both JSON and human output.
 	for _, ro := range [][]string{
 		{"status", "--json"},
+		{"status"},
 		{"config", "list", "--json"},
 		{"scope", "status", "--json"},
 		{"capabilities", "--json"},
@@ -221,8 +226,25 @@ func TestCLIGenerationGuardBlocksAllMutatingAndRecoveryCommandsWithZeroWrites(t 
 		if code := executeCLI(args, &out, &errs); code != ExitOK {
 			t.Fatalf("read-only %v failed (%d): %s %s", ro, code, out.String(), errs.String())
 		}
+		if ro[0] == "status" {
+			if !strings.Contains(out.String(), "0.3.0") || !strings.Contains(out.String(), "v0.2.0") {
+				t.Fatalf("read-only %v must surface low-version notice:\n%s", ro, out.String())
+			}
+		}
 		assertRepoTreeUnchanged(t, root, before, "ro:"+strings.Join(ro, " "))
 	}
+	for _, verifyArgs := range [][]string{{"verify", "--json"}, {"verify"}} {
+		out.Reset()
+		errs.Reset()
+		code := executeCLI(append([]string{"--repo", root}, verifyArgs...), &out, &errs)
+		if code != ExitOK && code != ExitDrift {
+			t.Fatalf("read-only %v must not be blocked by generation guard (got %d): %s %s", verifyArgs, code, out.String(), errs.String())
+		}
+		if !strings.Contains(out.String(), "0.3.0") || !strings.Contains(out.String(), "v0.2.0") {
+			t.Fatalf("read-only %v must surface low-version notice:\n%s", verifyArgs, out.String())
+		}
+	}
+	before = snapshotRepoTree(t, root)
 
 	// Guide reports blocked upgrade stage with zero writes.
 	out.Reset()
@@ -239,15 +261,22 @@ func TestCLIGenerationGuardBlocksAllMutatingAndRecoveryCommandsWithZeroWrites(t 
 	}
 	assertRepoTreeUnchanged(t, root, before, "index agent guide")
 
-	// Doctor reports all generation guard states accurately.
+	// Doctor reports all generation guard states accurately (error level + absolute executable path, no dev bypass).
+	exePath, _ := os.Executable()
+	if absExe, absErr := filepath.Abs(exePath); absErr == nil {
+		exePath = absExe
+	}
 	for _, tc := range []struct {
 		ver      string
 		wantCode int
 		wantSub  string
+		wantExe  bool
 	}{
-		{"v0.2.0", 1, "[✗] Repository generation (min_aoci_version): requires 0.3.0, but running binary is v0.2.0"},
-		{"v0.3.0", ExitOK, "[✓] Repository generation (min_aoci_version): requires 0.3.0, running binary is v0.3.0"},
-		{"dev", ExitOK, "[·] Repository generation (min_aoci_version): requires 0.3.0, but running binary reports unparseable developer version \"dev\""},
+		{"v0.2.0", 1, "[✗] Repository generation (min_aoci_version): requires 0.3.0, but running binary is v0.2.0", true},
+		{"v0.2.0-rc10-4-gabcdef0", 1, "[✗] Repository generation (min_aoci_version): requires 0.3.0, but running binary is v0.2.0-rc10-4-gabcdef0", true},
+		{"v0.3.0", ExitOK, "[✓] Repository generation (min_aoci_version): requires 0.3.0, running binary is v0.3.0", false},
+		{"v0.3.0-2-gabcdef0", ExitOK, "[✓] Repository generation (min_aoci_version): requires 0.3.0, running binary is v0.3.0-2-gabcdef0", false},
+		{"dev", 1, "[✗] Repository generation (min_aoci_version): requires 0.3.0, but running binary reports unparseable version \"dev\"", true},
 	} {
 		buildinfo.Version = tc.ver
 		out.Reset()
@@ -259,7 +288,43 @@ func TestCLIGenerationGuardBlocksAllMutatingAndRecoveryCommandsWithZeroWrites(t 
 		if !strings.Contains(out.String(), tc.wantSub) {
 			t.Fatalf("doctor (ver=%s) missing %q:\n%s", tc.ver, tc.wantSub, out.String())
 		}
+		if tc.wantExe {
+			if !strings.Contains(out.String(), exePath) || !strings.Contains(out.String(), "--version") {
+				t.Fatalf("doctor (ver=%s) must use absolute executable path %q in upgrade guidance:\n%s", tc.ver, exePath, out.String())
+			}
+			if strings.Contains(out.String(), `"aoci --version"`) {
+				t.Fatalf("doctor (ver=%s) must not use bare aoci in upgrade guidance:\n%s", tc.ver, out.String())
+			}
+		}
 		assertRepoTreeUnchanged(t, root, before, "doctor:"+tc.ver)
+	}
+
+	// Invalid min_aoci_version fails closed on writes naming field + expected format, and reports error in doctor.
+	badCfg := bytes.Replace(stamped, []byte(`"min_aoci_version": "0.3.0"`), []byte(`"min_aoci_version": "not-a-semver"`), 1)
+	if err := os.WriteFile(cfgPath, badCfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	beforeInvalid := snapshotRepoTree(t, root)
+	buildinfo.Version = "v0.3.0"
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "--json", "config", "set", "hook_strict", "true"}, &out, &errs); code != ExitConfig {
+		t.Fatalf("invalid min_aoci_version must fail closed with ExitConfig, got %d: %s %s", code, out.String(), errs.String())
+	}
+	if !strings.Contains(out.String(), "min_aoci_version") || !strings.Contains(out.String(), "vMAJOR.MINOR.PATCH") {
+		t.Fatalf("invalid min_aoci_version error must name field and expected format:\n%s", out.String())
+	}
+	assertRepoTreeUnchanged(t, root, beforeInvalid, "invalid config set")
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "doctor"}, &out, &errs); code != 1 {
+		t.Fatalf("doctor on invalid min_aoci_version must exit 1, got %d:\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "[✗]") || !strings.Contains(out.String(), "vMAJOR.MINOR.PATCH") || !strings.Contains(out.String(), exePath) {
+		t.Fatalf("doctor on invalid min_aoci_version missing error/format/abs-path:\n%s", out.String())
+	}
+	if err := os.WriteFile(cfgPath, stamped, 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	// Pending transaction receipt on higher-gen repo: recovery command must STILL

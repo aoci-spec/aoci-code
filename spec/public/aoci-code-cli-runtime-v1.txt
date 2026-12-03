@@ -375,21 +375,24 @@ Repository generation guard
 ---------------------------
 
 When `.aoci/config.json` declares `min_aoci_version` above the running binary's
-release version (or carries an invalid `min_aoci_version` value), a shared
-pre-run checkpoint stops every mutating and transaction-recovery CLI command
-(`init`, `scan`, `config set`, `update-entry`, `remove-entry`, `index relocate`,
-`scope` write and recovery commands, `database` write/snapshot/verify/bootstrap
-commands, and `cognition` onboard/bootstrap/migration write and recovery
-commands) before any lock acquisition or filesystem write with exit class 3 and
+release version (or carries an invalid `min_aoci_version` value, or the running
+binary carries an unparseable version string), a shared pre-run checkpoint stops
+every mutating and transaction-recovery CLI command (`init`, `scan`,
+`config set`, `update-entry`, `remove-entry`, `index relocate`, `scope` write
+and recovery commands, `database` write/snapshot/verify/bootstrap commands, and
+`cognition` onboard/bootstrap/migration write and recovery commands) before any
+lock acquisition or filesystem write with exit class 3 and
 `error_code=repository_generation_unsupported`. The diagnostic names the
-required minimum version, the running binary version, and the upgrade path
-(`aoci --version`, `docs/install.md`, and `docs/upgrading.md`). Read-only
+`min_aoci_version` field (and expected format when invalid), the required and
+running versions, and upgrade guidance using the resolved absolute executable
+path (not bare `aoci`), `docs/install.md`, and `docs/upgrading.md`. Read-only
 commands (`status`, `verify`, `check`, `doctor`, `config list`, `config get`,
 `scope status`, `capabilities`, `ui`, `mcp`, read-only `index`/`database`/
-`cognition` queries, and hooks) continue to work; `index agent guide` reports a
-blocked guide with `stage=repository_generation_unsupported` and
-`next_action=upgrade_aoci_binary`, and `doctor` reports the field and comparison
-result.
+`cognition` queries, and hooks) continue to work: `status` and `verify` surface
+a low-version notice in both human and `--json` output, `index agent guide`
+reports a blocked guide with `stage=repository_generation_unsupported` and
+`next_action=upgrade_aoci_binary`, and `doctor` reports an error-level finding
+with absolute-path upgrade guidance using its existing non-zero error exit code.
 
 Compatibility
 -------------

@@ -22,8 +22,9 @@ const (
 	// GenerationStatusSatisfied means the running binary satisfies min_aoci_version.
 	GenerationStatusSatisfied GenerationStatus = "satisfied"
 	// GenerationStatusCurrentUnparseable means min_aoci_version is valid, but
-	// the running binary carries an unparseable developer version (such as "dev").
-	// Writes remain allowed on developer builds and doctor surfaces a notice.
+	// the running binary carries an unparseable version (such as bare "dev")
+	// with no release base tag. Fail closed: no bypass channel for unparseable
+	// builds; git-describe dev builds (v0.2.0-rcN-K-g<hash>) compare by base tag.
 	GenerationStatusCurrentUnparseable GenerationStatus = "current_unparseable"
 	// GenerationStatusBlocked means the running binary is older than min_aoci_version.
 	GenerationStatusBlocked GenerationStatus = "blocked"
@@ -46,7 +47,9 @@ type GenerationCheck struct {
 
 // Blocked reports whether mutating operations must stop with zero writes.
 func (c GenerationCheck) Blocked() bool {
-	return c.Status == GenerationStatusBlocked || c.Status == GenerationStatusInvalidRequirement
+	return c.Status == GenerationStatusBlocked ||
+		c.Status == GenerationStatusInvalidRequirement ||
+		c.Status == GenerationStatusCurrentUnparseable
 }
 
 // GenerationGuardError wraps ErrRepositoryGenerationUnsupported with the full
@@ -58,10 +61,14 @@ type GenerationGuardError struct {
 func (e *GenerationGuardError) Unwrap() error { return ErrRepositoryGenerationUnsupported }
 
 func (e *GenerationGuardError) Error() string {
-	if e.Check.Status == GenerationStatusInvalidRequirement {
-		return fmt.Sprintf("repository_generation_unsupported: invalid min_aoci_version %q (current binary %q)", e.Check.Required, e.Check.Current)
+	switch e.Check.Status {
+	case GenerationStatusInvalidRequirement:
+		return fmt.Sprintf("repository_generation_unsupported: invalid min_aoci_version %q (expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rcN; current binary %q)", e.Check.Required, e.Check.Current)
+	case GenerationStatusCurrentUnparseable:
+		return fmt.Sprintf("repository_generation_unsupported: repository requires AOCI %s or newer, but running binary version %q cannot be verified as a release version", e.Check.Required, e.Check.Current)
+	default:
+		return fmt.Sprintf("repository_generation_unsupported: repository requires AOCI %s or newer (current binary %s)", e.Check.Required, e.Check.Current)
 	}
-	return fmt.Sprintf("repository_generation_unsupported: repository requires AOCI %s or newer (current binary %s)", e.Check.Required, e.Check.Current)
 }
 
 // ReleaseVersion is the parsed release ordering tuple matching

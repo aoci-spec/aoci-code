@@ -167,13 +167,54 @@ func enforceGenerationGuard(command *cobra.Command, _ []string) error {
 	return nil
 }
 
+// generationNotice is surfaced on read-only CLI views (status, verify) when
+// min_aoci_version blocks writes on the running binary.
+type generationNotice struct {
+	Status   string `json:"status"`
+	Required string `json:"required"`
+	Current  string `json:"current"`
+	Message  string `json:"message"`
+}
+
+func buildCLIGenerationNotice(root string) *generationNotice {
+	check, err := config.CheckGenerationGuardReadOnly(root, buildinfo.Version)
+	if err != nil || !check.Blocked() {
+		return nil
+	}
+	return &generationNotice{
+		Status:   string(check.Status),
+		Required: check.Required,
+		Current:  check.Current,
+		Message:  formatCLIReadOnlyGenerationNotice(check),
+	}
+}
+
+func formatCLIReadOnlyGenerationNotice(check config.GenerationCheck) string {
+	req := afs.EscapeControlChars(check.Required)
+	cur := afs.EscapeControlChars(check.Current)
+	verCmd := formatAbsoluteVersionCommand("")
+	switch check.Status {
+	case config.GenerationStatusInvalidRequirement:
+		return cliMessage("generation.guard.readonly_invalid", req, cur, verCmd)
+	case config.GenerationStatusCurrentUnparseable:
+		return cliMessage("generation.guard.readonly_unparseable", req, cur, verCmd)
+	default:
+		return cliMessage("generation.guard.readonly_blocked", req, cur, verCmd)
+	}
+}
+
 func formatCLIGenerationGuardMessage(check config.GenerationCheck) string {
 	req := afs.EscapeControlChars(check.Required)
 	cur := afs.EscapeControlChars(check.Current)
-	if check.Status == config.GenerationStatusInvalidRequirement {
-		return cliMessage("generation.guard.invalid", req, cur)
+	verCmd := formatAbsoluteVersionCommand("")
+	switch check.Status {
+	case config.GenerationStatusInvalidRequirement:
+		return cliMessage("generation.guard.invalid", req, cur, verCmd)
+	case config.GenerationStatusCurrentUnparseable:
+		return cliMessage("generation.guard.unparseable", req, cur, verCmd)
+	default:
+		return cliMessage("generation.guard.blocked", req, cur, verCmd)
 	}
-	return cliMessage("generation.guard.blocked", req, cur)
 }
 
 func generationGuardExitError(check config.GenerationCheck) *ExitError {

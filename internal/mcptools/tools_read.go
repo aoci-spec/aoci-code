@@ -259,7 +259,7 @@ func registerReadTools(
 						if planErr != nil {
 							return errResult(errBadArgs, planErr.Error(), "")
 						}
-						compact := renderOverviewCheckpoint(assessment, input, true, probe, probeResult, &measured, refreshSession.capacityFacts(owner, measured.EstimatedTokens))
+						compact := renderOverviewCheckpoint(assessment, input, true, probe, probeResult, &measured, refreshSession.capacityFacts(owner, measured.EstimatedTokens), mcpOverviewGenerationWarning(root, mcpServiceVersion))
 						recordCapacityEvents(root, repository.cfg.LedgerEnabled, currentReceipt.IndexSHA256, assessment.Interruption, nil, overviewDeliveryPlan{}, nil)
 						ledger.Append(root, repository.cfg.LedgerEnabled, ledger.Event{
 							Op:              "cognition_check",
@@ -318,6 +318,7 @@ func registerReadTools(
 						EstimatedTokens: len(repository.text) / 3,
 						Receipt:         deliveredReceipt, Assessment: assessment,
 						Sequence: sequence, Session: refreshSession, Owner: owner, LedgerEnabled: loaded.cfg.LedgerEnabled,
+						GenerationWarning: mcpOverviewGenerationWarning(root, mcpServiceVersion),
 					}, input, loaded.cfg.OverviewDelivery.ChunkTokens)
 					if resourceErr != nil {
 						if input.Cursor != "" {

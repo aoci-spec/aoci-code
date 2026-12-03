@@ -4,19 +4,25 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
-- Forward-compatible team configuration passthrough: `.aoci/config.json` now
-  preserves unrecognized top-level keys verbatim (in deterministic sorted key
-  order after known fields) across `Save`, `MarshalBase`, and CAS transactions,
-  while keeping existing configurations byte-identical and rejecting duplicate,
-  case-colliding, non-object, or oversized payloads.
-- Repository generation guard (`min_aoci_version`): optional team-owned
-  `min_aoci_version` in `.aoci/config.json` (never written by 0.2.0, excluded
-  from all identities) stops every mutating and transaction-recovery CLI command
-  and write-capable MCP tool with `repository_generation_unsupported` and zero
-  writes when the running binary is older than the required release (or when the
-  value is invalid). Read-only CLI commands and read-only MCP tools continue to
-  work, `index agent guide` reports a blocked upgrade guide, and `aoci doctor`
-  reports the version comparison.
+- Forward-compatible team configuration passthrough and repository generation
+  guard (`min_aoci_version`, #242): `.aoci/config.json` now preserves
+  unrecognized keys verbatim (in deterministic sorted UTF-8 key order after
+  known fields) at the top level and inside every nested object-typed
+  configuration struct (`ai`, `overview_delivery`, `automation`,
+  `locale_migration`, `managed_scope`, `managed_scope.approval_thresholds`,
+  `cognition_budget`, `cognition_budget.whole_index`) across `Save`,
+  `MarshalBase`, `config set`, and CAS transactions, while leaving existing
+  configurations without unknown keys byte-identical. Optional team-owned
+  `min_aoci_version` (never written by 0.2.0, excluded from all identities;
+  behavior is unchanged when absent) stops every mutating and
+  transaction-recovery CLI command and write-capable MCP tool with
+  `repository_generation_unsupported` and zero writes when the running binary
+  (including `git describe` development builds compared by base tag, or
+  unparseable version strings) does not satisfy the required release or when
+  the value is malformed. Read-only entry points (`aoci_overview`, `status`,
+  `verify`, `doctor`) continue to work and surface the low-version notice;
+  `aoci doctor` reports an error-level finding with absolute-path upgrade
+  guidance and exits non-zero.
 - When a guarded filesystem operation inside `AtomicWriteCAS` fails (resolving
   the target, taking the CAS lock, settling recovery, reading the target,
   writing the intent, staging the swap, or the exchange itself), prewrite

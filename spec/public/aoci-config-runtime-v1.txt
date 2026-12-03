@@ -83,14 +83,19 @@ do not silently weaken a safety boundary.
 
 Team configuration (`.aoci/config.json`) rejects duplicate and case-colliding
 keys, non-object top-level values, trailing JSON tokens, and oversized payloads.
-Unrecognized top-level keys read from `.aoci/config.json` are preserved verbatim
-in their raw JSON value bytes and written deterministically after known fields
-in sorted UTF-8 key order across `Save`, `MarshalBase`, and CAS transactions.
-Configurations with no unknown top-level keys serialize byte-for-byte
-identically to prior releases. Preserved unknown top-level keys never enter any
-cognition, scope, budget, or overview identity. Nested domain structs
-(`managed_scope`, `cognition_budget`, `database_sources`, and similar objects)
-normalize only their defined fields.
+Unrecognized keys read from `.aoci/config.json` at the top level and inside
+every nested object-typed configuration struct (`ai`, `overview_delivery`,
+`automation`, `locale_migration`, `managed_scope`,
+`managed_scope.approval_thresholds`, `cognition_budget`,
+`cognition_budget.whole_index`) are preserved verbatim in their raw JSON value
+bytes and written deterministically after known fields in sorted UTF-8 key order
+across `Save`, `MarshalBase`, `config set`, and CAS transactions. Objects inside
+arrays (`database_sources`, `managed_scope.rules`, `cognition_budget.r`,
+`cognition_budget.s`) normalize only their defined fields because array elements
+may be reordered or replaced without a uniform immutable key. Configurations
+with no unknown keys serialize byte-for-byte identically to prior releases.
+Preserved unknown keys never enter any cognition, scope, budget, or overview
+identity.
 
 `min_aoci_version` is an optional, team-owned top-level string naming the
 minimum AOCI release version required to mutate the repository (for example
@@ -99,7 +104,7 @@ minimum AOCI release version required to mutate the repository (for example
 it cannot be overridden by `config.local.json`, is preserved across saves, and
 enters no policy, scope, budget, or overview identity. Release ordering places
 final releases after every `-rcN` of the same `major.minor.patch`
-(`0.2.0 > 0.2.0-rc9 > 0.1.x`). Source builds carrying a `git describe` suffix
-compare by their base tag; an unparseable developer build (`dev`) is allowed to
-write and reported by `aoci doctor`. A malformed or non-string `min_aoci_version`
-value is treated as an unsatisfiable requirement and fails closed.
+(`0.2.0 > 0.2.0-rc9 > 0.1.x`). Development builds carrying a `git describe`
+suffix (`v0.2.0-rcN-K-g<hash>`) compare strictly by their base tag with no
+bypass; unparseable version strings (such as bare `dev`) and malformed or
+non-string `min_aoci_version` values fail closed with zero writes.

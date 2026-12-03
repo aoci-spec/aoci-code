@@ -56,6 +56,9 @@ type statusReport struct {
 
 	// Deep is present only in --deep mode.
 	Deep *deepCounts `json:"deep,omitempty"`
+
+	// GenerationNotice is present only when min_aoci_version blocks writes on the running binary.
+	GenerationNotice *generationNotice `json:"generation_notice,omitempty"`
 }
 
 // statusGovernance is the compact Volumes verdict status --json carries.
@@ -130,8 +133,9 @@ func init() {
 			)
 
 			report := &statusReport{
-				Root:      root,
-				RecentOps: []string{},
+				Root:             root,
+				RecentOps:        []string{},
+				GenerationNotice: buildCLIGenerationNotice(root),
 			}
 
 			// The index entry count. With the index missing it stays 0, and the output prompts init.
@@ -385,6 +389,10 @@ func init() {
 					fmt.Fprintln(out, cliMessage("status.deep_budget", cognitionbudget.Summary(report.Deep.CognitionBudget),
 						report.Deep.CognitionBudget.Mode, len(report.Deep.CognitionBudget.Violations)))
 				}
+			}
+
+			if report.GenerationNotice != nil {
+				fmt.Fprintln(out, report.GenerationNotice.Message)
 			}
 
 			return nil

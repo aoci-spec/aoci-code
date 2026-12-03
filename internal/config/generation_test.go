@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aoci-spec/aoci-code/internal/buildinfo"
@@ -91,10 +92,12 @@ func TestCheckGenerationGuardReadOnlyOutcomesAndZeroWrites(t *testing.T) {
 			{"v0.2.0", GenerationStatusBlocked, true},
 			{"v0.2.0-rc9-31-g3d54d62", GenerationStatusBlocked, true},
 			{"v0.3.0-rc1", GenerationStatusBlocked, true},
+			{"v0.3.0-rc1-4-gabcdef0", GenerationStatusBlocked, true},
 			{"v0.3.0", GenerationStatusSatisfied, false},
 			{"v0.3.0-5-gabcdef0", GenerationStatusSatisfied, false},
+			{"v0.3.0-5-gabcdef0-dirty", GenerationStatusSatisfied, false},
 			{"v0.4.0-rc1", GenerationStatusSatisfied, false},
-			{"dev", GenerationStatusCurrentUnparseable, false},
+			{"dev", GenerationStatusCurrentUnparseable, true},
 		} {
 			check, err := CheckGenerationGuardReadOnly(root, tc.cur)
 			if err != nil {
@@ -102,6 +105,28 @@ func TestCheckGenerationGuardReadOnlyOutcomesAndZeroWrites(t *testing.T) {
 			}
 			if check.Status != tc.status || check.Blocked() != tc.block {
 				t.Fatalf("cur=%s got %+v, want status=%s blocked=%v", tc.cur, check, tc.status, tc.block)
+			}
+		}
+
+		// Dev build git-describe comparison against an rc requirement:
+		// v0.2.0-rc9-3-gabcdef0 compares as v0.2.0-rc9 (satisfies rc9, blocked by rc10 and 0.2.0).
+		rcReq := []byte(`{"version":2,"locale":"en-US","min_aoci_version":"v0.2.0-rc10"}` + "\n")
+		rcRoot := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(rcRoot, DirName), 0o755)
+		_ = os.WriteFile(FilePath(rcRoot), rcReq, 0o644)
+		for _, tc := range []struct {
+			cur   string
+			block bool
+		}{
+			{"v0.2.0-rc9-12-g1234abc", true},
+			{"v0.2.0-rc10-0-g1234abc", false},
+			{"v0.2.0-rc10-5-g1234abc-dirty", false},
+			{"v0.2.0", false},
+			{"dev", true},
+		} {
+			check, err := CheckGenerationGuardReadOnly(rcRoot, tc.cur)
+			if err != nil || check.Blocked() != tc.block {
+				t.Fatalf("rc10 req cur=%s: got check=%+v err=%v want blocked=%v", tc.cur, check, err, tc.block)
 			}
 		}
 
@@ -128,6 +153,10 @@ func TestCheckGenerationGuardReadOnlyOutcomesAndZeroWrites(t *testing.T) {
 			}
 			if check.Status != GenerationStatusInvalidRequirement || !check.Blocked() {
 				t.Fatalf("invalid requirement must fail closed: body=%s check=%+v", body, check)
+			}
+			errMsg := (&GenerationGuardError{Check: check}).Error()
+			if !strings.Contains(errMsg, "min_aoci_version") || !strings.Contains(errMsg, "vMAJOR.MINOR.PATCH") {
+				t.Fatalf("invalid requirement error must name field and expected format, got: %s", errMsg)
 			}
 		}
 	})

@@ -96,20 +96,31 @@ func TestMCPGenerationGuardStopsAllWriteToolsAndAllowsAllReadTools(t *testing.T)
 			session := connectMCPClientWithVersion(t, root, "v0.2.0")
 			ctx := context.Background()
 
-			// All 5 read-only tools MUST continue working.
+			// All 5 read-only tools MUST continue working, and aoci_overview MUST
+			// surface generation_warning on both check_only and full delivery.
 			for _, tc := range []struct {
-				name string
-				args map[string]any
+				name        string
+				args        map[string]any
+				wantWarning bool
 			}{
-				{"aoci_rules", map[string]any{}},
-				{"aoci_header", map[string]any{}},
-				{"aoci_overview", map[string]any{"check_only": true}},
-				{"aoci_get_entries", map[string]any{"paths": []string{"pkg/f001.go"}}},
-				{"aoci_search", map[string]any{"keyword": "f001"}},
+				{"aoci_rules", map[string]any{}, false},
+				{"aoci_header", map[string]any{}, false},
+				{"aoci_overview", map[string]any{"check_only": true}, true},
+				{"aoci_overview", map[string]any{}, true},
+				{"aoci_get_entries", map[string]any{"paths": []string{"pkg/f001.go"}}, false},
+				{"aoci_search", map[string]any{"keyword": "f001"}, false},
 			} {
 				res, callErr := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+				body := resText(t, res)
 				if callErr != nil || res.IsError {
-					t.Fatalf("read-only tool %s must succeed on higher-gen repo: err=%v res=%v", tc.name, callErr, resText(t, res))
+					t.Fatalf("read-only tool %s must succeed on higher-gen repo: err=%v res=%v", tc.name, callErr, body)
+				}
+				if tc.wantWarning {
+					for _, want := range []string{"generation_warning", "0.3.0", "v0.2.0"} {
+						if !strings.Contains(body, want) {
+							t.Fatalf("%s (%v) must surface low-version warning containing %q:\n%s", tc.name, tc.args, want, body)
+						}
+					}
 				}
 			}
 
@@ -128,7 +139,7 @@ func TestMCPGenerationGuardStopsAllWriteToolsAndAllowsAllReadTools(t *testing.T)
 					"intent": machinecontract.MaintainIntentObserveReview,
 					"observe_review": map[string]any{
 						"review_digest": strings.Repeat("a", 64),
-						"reviewed_by":   "human:alice",
+						"reviewed_by":   "alice",
 					},
 				}},
 				{"human_approval", map[string]any{
@@ -153,7 +164,7 @@ func TestMCPGenerationGuardStopsAllWriteToolsAndAllowsAllReadTools(t *testing.T)
 				if len(auto.Findings) == 0 || !strings.HasPrefix(auto.Findings[0].Message, machinecontract.StatusRepositoryGenerationUnsupported+": ") {
 					t.Fatalf("aoci_maintain (%s) missing generation finding prefix: %+v", tc.name, auto.Findings)
 				}
-				for _, want := range []string{"0.3.0", "v0.2.0", "aoci --version", "docs/install.md"} {
+				for _, want := range []string{"0.3.0", "v0.2.0", "--version", "docs/install.md"} {
 					if !strings.Contains(auto.Findings[0].Message, want) {
 						t.Fatalf("aoci_maintain (%s) message missing %q: %q", tc.name, want, auto.Findings[0].Message)
 					}
@@ -184,7 +195,7 @@ func TestMCPGenerationGuardStopsAllWriteToolsAndAllowsAllReadTools(t *testing.T)
 					t.Fatalf("%s must return error on higher-gen repo: err=%v text=%s", tc.name, callErr, resText(t, res))
 				}
 				body := resText(t, res)
-				for _, want := range []string{machinecontract.StatusRepositoryGenerationUnsupported, "0.3.0", "v0.2.0", "aoci --version", "docs/install.md"} {
+				for _, want := range []string{machinecontract.StatusRepositoryGenerationUnsupported, "0.3.0", "v0.2.0", "--version", "docs/install.md"} {
 					if !strings.Contains(body, want) {
 						t.Fatalf("%s refusal missing %q: %s", tc.name, want, body)
 					}
@@ -202,14 +213,26 @@ func TestMCPGenerationGuardStopsAllWriteToolsAndAllowsAllReadTools(t *testing.T)
 				}
 			}
 
-			// Upgrading server version to v0.3.0 unblocks aoci_maintain cleanly.
-			upgraded := connectMCPClientWithVersion(t, root, "v0.3.0")
-			resUp, errUp := upgraded.CallTool(ctx, &mcp.CallToolParams{Name: "aoci_maintain", Arguments: map[string]any{}})
-			if errUp != nil || resUp.IsError {
-				t.Fatalf("v0.3.0 aoci_maintain failed: err=%v text=%s", errUp, resText(t, resUp))
+			// Dev builds compare by base tag (v0.2.0-rc10-3-gabcdef0 blocked by 0.3.0;
+			// unparseable "dev" also fails closed with no bypass).
+			for _, devVer := range []string{"v0.2.0-rc10-3-gabcdef0", "dev"} {
+				devSess := connectMCPClientWithVersion(t, root, devVer)
+				resDev, errDev := devSess.CallTool(ctx, &mcp.CallToolParams{Name: "aoci_update_entry", Arguments: map[string]any{"path": "pkg/f001.go", "new_entry": "x"}})
+				if errDev != nil || !resDev.IsError || !strings.Contains(resText(t, resDev), machinecontract.StatusRepositoryGenerationUnsupported) {
+					t.Fatalf("dev server %q must be blocked by min_aoci_version=0.3.0: err=%v text=%s", devVer, errDev, resText(t, resDev))
+				}
 			}
-			if strings.Contains(resText(t, resUp), machinecontract.StatusRepositoryGenerationUnsupported) {
-				t.Fatalf("v0.3.0 must satisfy min_aoci_version=0.3.0: %s", resText(t, resUp))
+
+			// Upgrading server version to v0.3.0 (or a v0.3.0 git-describe dev build) unblocks aoci_maintain cleanly.
+			for _, okVer := range []string{"v0.3.0", "v0.3.0-2-gabcdef0"} {
+				upgraded := connectMCPClientWithVersion(t, root, okVer)
+				resUp, errUp := upgraded.CallTool(ctx, &mcp.CallToolParams{Name: "aoci_maintain", Arguments: map[string]any{}})
+				if errUp != nil || resUp.IsError {
+					t.Fatalf("%s aoci_maintain failed: err=%v text=%s", okVer, errUp, resText(t, resUp))
+				}
+				if strings.Contains(resText(t, resUp), machinecontract.StatusRepositoryGenerationUnsupported) {
+					t.Fatalf("%s must satisfy min_aoci_version=0.3.0: %s", okVer, resText(t, resUp))
+				}
 			}
 		})
 	}

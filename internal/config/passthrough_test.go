@@ -179,11 +179,7 @@ func TestLegacyLocaleAutoMaterializationPreservesUnknownTopLevelKeys(t *testing.
 	}
 }
 
-func TestNestedUnknownKeysBoundary(t *testing.T) {
-	// Documents the intentional scope boundary: unknown keys inside nested
-	// domain structs (such as managed_scope) are not preserved because those
-	// structs are normalized and hashed into domain PolicyIdentities; only
-	// top-level keys of .aoci/config.json are passed through verbatim.
+func TestNestedObjectUnknownKeysRoundTripVerbatimAndIdempotent(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, DirName), 0o755); err != nil {
 		t.Fatal(err)
@@ -191,14 +187,84 @@ func TestNestedUnknownKeysBoundary(t *testing.T) {
 	body := `{
   "version": 2,
   "locale": "en-US",
+  "locale_migration": {
+    "version": 2,
+    "from_locale": "zh-CN",
+    "to_locale": "en-US",
+    "header_pending": true,
+    "header_total": 1,
+    "entry_paths": [],
+    "entry_total": 0,
+    "governance_entry_paths": [],
+    "governance_entry_total": 0,
+    "curation_paths": [],
+    "curation_total": 0,
+    "managed_index_text_pending": false,
+    "managed_index_text_total": 0,
+    "agents_managed_block_pending": false,
+    "agents_managed_block_total": 0,
+    "future_mig_flag": true
+  },
+  "overview_delivery": {
+    "chunk_tokens": 12000,
+    "future_delivery_mode": "stream",
+    "a_delivery_weight": 1.0
+  },
   "managed_scope": {
     "version": "managed-scope-policy/v2",
     "profile": "production",
     "observe_change_policy": "review_required",
     "approval_mode": "auto",
-    "approval_thresholds": {"entry_removal_count": 5, "entry_removal_percent": 10},
-    "rules": [],
-    "future_nested_key": true
+    "approval_thresholds": {
+      "entry_removal_count": 5,
+      "entry_removal_percent": 10,
+      "future_threshold_cap": 1e3
+    },
+    "rules": [
+      {
+        "rule_id": "r1",
+        "action": "observe",
+        "pattern": "docs",
+        "pattern_kind": "directory",
+        "reason": "test",
+        "source": "user",
+        "created_by": "test",
+        "order": 1,
+        "enabled": true,
+        "future_array_elem_key": "not-preserved-by-index"
+      }
+    ],
+    "future_scope_key": {"z": 2, "a": 1}
+  },
+  "cognition_budget": {
+    "version": "cognition-budget-policy/v1",
+    "mode": "enforce",
+    "whole_index": {
+      "target_tokens": 200000,
+      "warning_tokens": 300000,
+      "max_tokens": 400000,
+      "future_soft_limit": 250000
+    },
+    "r": [{"min_c": 1, "max_c": 9, "target_tokens": 90, "max_tokens": 180}],
+    "s": [{"min_c": 1, "max_c": 9, "target_tokens": 100, "max_tokens": 200}],
+    "future_budget_flag": "strict"
+  },
+  "automation": {
+    "mode": "auto",
+    "future_auto_window": 30
+  },
+  "ai": {
+    "enabled": false,
+    "provider": "openai-compatible",
+    "base_url": "",
+    "model": "",
+    "api_key_env": "",
+    "timeout_seconds": 0,
+    "max_concurrency": 0,
+    "max_input_tokens": 0,
+    "token_accounting": "auto",
+    "prompt_snapshot": "redacted",
+    "future_ai_header": "x-custom"
   },
   "future_top_level_key": true
 }
@@ -206,22 +272,74 @@ func TestNestedUnknownKeysBoundary(t *testing.T) {
 	if err := os.WriteFile(FilePath(root), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := LoadBase(root)
+	cfg1, err := LoadBase(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Save(root, cfg); err != nil {
+	if err := Save(root, cfg1); err != nil {
 		t.Fatal(err)
 	}
-	disk, err := os.ReadFile(FilePath(root))
+	disk1, err := os.ReadFile(FilePath(root))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(disk), `"future_top_level_key": true`) {
-		t.Fatalf("top-level unknown key must be preserved:\n%s", disk)
+	text1 := string(disk1)
+	for _, want := range []string{
+		`"future_top_level_key": true`,
+		`"future_mig_flag": true`,
+		`"a_delivery_weight": 1.0`,
+		`"future_delivery_mode": "stream"`,
+		`"future_threshold_cap": 1e3`,
+		`"future_scope_key": {"z": 2, "a": 1}`,
+		`"future_soft_limit": 250000`,
+		`"future_budget_flag": "strict"`,
+		`"future_auto_window": 30`,
+		`"future_ai_header": "x-custom"`,
+	} {
+		if !strings.Contains(text1, want) {
+			t.Fatalf("nested object unknown key %q lost after Save:\n%s", want, text1)
+		}
 	}
-	if strings.Contains(string(disk), `"future_nested_key"`) {
-		t.Fatalf("unexpected nested unknown key retention:\n%s", disk)
+	// Array-of-object elements intentionally do not preserve unknown keys by index.
+	if strings.Contains(text1, `"future_array_elem_key"`) {
+		t.Fatalf("unexpected array-element unknown key retention:\n%s", text1)
+	}
+	// Known json.Marshal(cfg) must never leak any preserved unknown key into identities.
+	knownOnly, err := json.Marshal(cfg1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leaked := range []string{"future_top_level_key", "future_scope_key", "future_threshold_cap", "future_soft_limit", "future_ai_header"} {
+		if strings.Contains(string(knownOnly), leaked) {
+			t.Fatalf("unknown key %q leaked into json.Marshal(cfg): %s", leaked, knownOnly)
+		}
+	}
+	// Second round-trip must be byte-for-byte identical.
+	cfg2, err := LoadBase(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(root, cfg2); err != nil {
+		t.Fatal(err)
+	}
+	disk2, err := os.ReadFile(FilePath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(disk1, disk2) {
+		t.Fatalf("nested unknown key save was not byte-idempotent:\nsave1:\n%s\nsave2:\n%s", disk1, disk2)
+	}
+	// Clearing an optional pointer block must not resurrect its nested unknown keys.
+	cfg2.Automation = nil
+	if err := Save(root, cfg2); err != nil {
+		t.Fatal(err)
+	}
+	disk3, err := os.ReadFile(FilePath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(disk3), `"future_auto_window"`) {
+		t.Fatalf("cleared optional automation block resurrected nested unknown key:\n%s", disk3)
 	}
 }
 

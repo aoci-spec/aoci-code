@@ -101,8 +101,9 @@ type overviewCheckpointEnvelope struct {
 	// DeliveryPlan is what a fresh complete delivery of the requested scope
 	// would transport; HostCapacity is the server session's capacity verdict
 	// and what a compaction reload of that scope would get (#114).
-	DeliveryPlan *overviewDeliveryPlan `json:"delivery_plan,omitempty"`
-	HostCapacity *hostCapacityFacts    `json:"host_capacity,omitempty"`
+	DeliveryPlan      *overviewDeliveryPlan `json:"delivery_plan,omitempty"`
+	HostCapacity      *hostCapacityFacts    `json:"host_capacity,omitempty"`
+	GenerationWarning string                `json:"generation_warning,omitempty"`
 }
 
 // overviewCheckpointProof retains only the verdicts needed by a checkpoint.
@@ -169,13 +170,13 @@ func (session *cognitionRefreshSession) recordCheckpointProof(owner volumeDelive
 }
 
 func renderOverviewCheckpoint(assessment cognitionRefreshAssessment, input overviewIn, fullScope bool,
-	probe *cognitionProbe, probeResult *cognitionProbeResult, plan *overviewDeliveryPlan, capacity *hostCapacityFacts) string {
+	probe *cognitionProbe, probeResult *cognitionProbeResult, plan *overviewDeliveryPlan, capacity *hostCapacityFacts, generationWarning string) string {
 	envelope := overviewCheckpointEnvelope{
 		RequestMode: overviewRequestCheckOnly, DeliveryMode: overviewDeliveryCheckpoint,
 		FullTextIncluded: false, Reason: "explicit_check_only",
 		ServerDeliveryComplete: true, HostDeliveryStatus: hostDeliveryIncomplete,
 		Assessment: assessment, CognitionProbe: probe, ProbeResult: probeResult,
-		DeliveryPlan: plan, HostCapacity: capacity,
+		DeliveryPlan: plan, HostCapacity: capacity, GenerationWarning: generationWarning,
 	}
 	if cognitionStateV2Requested(input) {
 		attestation := overviewAttestationResult{
@@ -260,10 +261,11 @@ type overviewRenderContext struct {
 	// objects, and the current digest sequence a passing proof anchors the
 	// base at. FallbackReason names why a delta_since request answered the
 	// complete scope instead.
-	Delta          *overviewDeltaFacts
-	DeltaChallenge *overviewChallenge
-	Anchor         *overviewDeltaBase
-	FallbackReason string
+	Delta             *overviewDeltaFacts
+	DeltaChallenge    *overviewChallenge
+	Anchor            *overviewDeltaBase
+	FallbackReason    string
+	GenerationWarning string
 }
 
 type preparedOverview struct {
@@ -610,6 +612,9 @@ func renderOverviewMetadata(
 	if serviceBinaryReplacedOnDisk() {
 		builder.WriteString("service_binary_replaced_on_disk: true\n")
 	}
+	if ctx.GenerationWarning != "" {
+		fmt.Fprintf(&builder, "generation_warning: %s\n", overviewMetadataLineValue(ctx.GenerationWarning))
+	}
 	fmt.Fprintf(&builder, "%s: %s\n", receiptLabel, receiptJSON)
 	return builder.String()
 }
@@ -730,6 +735,9 @@ func renderOverviewChunk(
 		metadata["governance_aligned"] = ctx.Assessment.Semantic.GovernanceAligned
 		if ctx.FallbackReason != "" {
 			metadata["fallback_reason"] = ctx.FallbackReason
+		}
+		if ctx.GenerationWarning != "" {
+			metadata["generation_warning"] = ctx.GenerationWarning
 		}
 		if ctx.Delta != nil {
 			ctx.Delta.chunkMetadata(metadata)

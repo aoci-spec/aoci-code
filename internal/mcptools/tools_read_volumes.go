@@ -173,6 +173,7 @@ func handleVolumeOverview(
 			assessment, input,
 			view.EffectiveScope == cognition.ScopeAll,
 			probe, probeResult, plan, capacity,
+			mcpOverviewGenerationWarning(root, mcpServiceVersion),
 		)
 		ledger.Append(root, loaded.cfg.LedgerEnabled, ledger.Event{
 			Op: "cognition_check", DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceAgent,
@@ -264,6 +265,7 @@ func handleVolumeOverview(
 					Root: root, MCPServiceVersion: mcpServiceVersion, LayoutMode: string(loaded.set.LayoutMode),
 					RequestedScope: view.RequestedScope, EffectiveScope: view.EffectiveScope, AssetState: view.AssetState,
 					ScopeIdentity: view.ScopeIdentity, Assessment: assessment,
+					GenerationWarning: mcpOverviewGenerationWarning(root, mcpServiceVersion),
 				}, receipt, facts, cognitionStateV2Requested(input))
 				recordOverviewDeltaEvent(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", overviewDeliveryDelta, facts)
 				ledger.Append(root, loaded.cfg.LedgerEnabled, ledger.Event{
@@ -308,6 +310,7 @@ func handleVolumeOverview(
 		Receipt:         delivered, Assessment: assessment, Sequence: sequence,
 		Session: refreshSession, Transport: refreshSession, Owner: owner, DeliveryID: selected, LedgerEnabled: loaded.cfg.LedgerEnabled,
 		Delta: deltaFacts, DeltaChallenge: deltaChallenge, Anchor: anchor, FallbackReason: fallbackReason,
+		GenerationWarning: mcpOverviewGenerationWarning(root, mcpServiceVersion),
 	}
 	var entry *volumeDelivery
 	if guard != nil {

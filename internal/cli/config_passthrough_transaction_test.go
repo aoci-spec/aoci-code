@@ -36,36 +36,96 @@ func TestTransactionsAndConfigSetPreserveUnknownTopLevelKeys(t *testing.T) {
 		t.Fatalf("scan failed (%d): %s %s", code, out.String(), errs.String())
 	}
 
-	// Inject an unknown top-level key directly into .aoci/config.json.
+	// Inject unknown keys at the top level and inside every nested object layer.
 	cfgPath := config.FilePath(root)
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const sentinelLine = `"future_generation_meta": {"z": 2.0, "a": "keep"}`
-	injected := bytes.Replace(raw, []byte("\n}\n"), []byte(",\n  "+sentinelLine+"\n}\n"), 1)
+	const (
+		sentinelTop        = `"future_generation_meta": {"z": 2.0, "a": "keep"}`
+		sentinelDelivery   = `"future_delivery_opt": "stream"`
+		sentinelScope      = `"future_scope_opt": true`
+		sentinelThresholds = `"future_threshold_opt": 42`
+		sentinelBudget     = `"future_budget_opt": "strict"`
+		sentinelWholeIndex = `"future_whole_opt": 150000`
+		sentinelAutomation = `"future_auto_opt": 1.0`
+		sentinelAI         = `"future_ai_opt": "v2"`
+	)
+	replaceOnce := func(src []byte, oldStr, newStr string) []byte {
+		t.Helper()
+		if !bytes.Contains(src, []byte(oldStr)) {
+			t.Fatalf("test setup did not find %q in config.json:\n%s", oldStr, src)
+		}
+		return bytes.Replace(src, []byte(oldStr), []byte(newStr), 1)
+	}
+	injected := replaceOnce(raw, `"chunk_tokens": 7000`, `"chunk_tokens": 7000, `+sentinelDelivery)
+	injected = replaceOnce(injected, `"approval_mode": "inherit"`, `"approval_mode": "inherit", `+sentinelScope)
+	injected = replaceOnce(injected, `"entry_removal_percent": 25`, `"entry_removal_percent": 25, `+sentinelThresholds)
+	injected = replaceOnce(injected, `"mode": "enforce"`, `"mode": "enforce", `+sentinelBudget)
+	injected = replaceOnce(injected, `"max_tokens": 400000`, `"max_tokens": 400000, `+sentinelWholeIndex)
+	injected = replaceOnce(injected, `"mode": "auto"`, `"mode": "auto", `+sentinelAutomation)
+	injected = replaceOnce(injected, `"prompt_snapshot": "redacted"`, `"prompt_snapshot": "redacted", `+sentinelAI)
+	injected = replaceOnce(injected, "\n}\n", ",\n  "+sentinelTop+"\n}\n")
 	if err := os.WriteFile(cfgPath, injected, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	allSentinels := []string{
+		sentinelTop, sentinelDelivery, sentinelScope, sentinelThresholds,
+		sentinelBudget, sentinelWholeIndex, sentinelAutomation, sentinelAI,
+	}
+	assertAllSentinels := func(stage string) {
+		t.Helper()
+		for _, s := range allSentinels {
+			assertTeamConfigContains(t, cfgPath, s)
+		}
+		// Verify save->reload->save is byte-idempotent after each CLI mutation.
+		cfgLoaded, loadErr := config.LoadBase(root)
+		if loadErr != nil {
+			t.Fatalf("%s: LoadBase failed: %v", stage, loadErr)
+		}
+		beforeBytes, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := config.Save(root, cfgLoaded); err != nil {
+			t.Fatalf("%s: idempotent Save failed: %v", stage, err)
+		}
+		afterBytes, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(beforeBytes, afterBytes) {
+			t.Fatalf("%s: config round-trip was not byte-identical:\nbefore:\n%s\nafter:\n%s", stage, beforeBytes, afterBytes)
+		}
+	}
 
-	// 1) Ordinary config set preserves unknown top-level key.
+	// 1) Ordinary config set preserves top-level and all nested unknown keys.
 	out.Reset()
 	errs.Reset()
 	if code := executeCLI([]string{"--repo", root, "config", "set", "hook_strict", "true"}, &out, &errs); code != ExitOK {
 		t.Fatalf("config set hook_strict failed (%d): %s %s", code, out.String(), errs.String())
 	}
-	assertTeamConfigContains(t, cfgPath, sentinelLine)
+	assertAllSentinels("config set hook_strict")
 
-	// 2) Locale switch transaction (MarshalBase postimage + CAS) preserves unknown top-level key.
+	// 1b) Nested field config set preserves sibling unknown keys in the same object.
+	out.Reset()
+	errs.Reset()
+	if code := executeCLI([]string{"--repo", root, "config", "set", "overview_delivery.chunk_tokens", "10000"}, &out, &errs); code != ExitOK {
+		t.Fatalf("config set overview_delivery.chunk_tokens failed (%d): %s %s", code, out.String(), errs.String())
+	}
+	assertAllSentinels("config set overview_delivery.chunk_tokens")
+
+	// 2) Locale switch transaction (MarshalBase postimage + CAS) preserves all unknown keys.
 	out.Reset()
 	errs.Reset()
 	if code := executeCLI([]string{"--repo", root, "config", "set", "locale", "zh-CN"}, &out, &errs); code != ExitOK {
 		t.Fatalf("locale switch transaction failed (%d): %s %s", code, out.String(), errs.String())
 	}
-	assertTeamConfigContains(t, cfgPath, sentinelLine)
+	assertAllSentinels("locale switch")
 
 	// 3) Scope rule mutation (MutateManagedScope CAS) + Scope Change activation
-	// (ConfigPostimage preimage/postimage check) both succeed and keep unknown key.
+	// (ConfigPostimage preimage/postimage check) both succeed and keep all unknown keys.
 	out.Reset()
 	errs.Reset()
 	if code := executeCLI([]string{
@@ -74,14 +134,14 @@ func TestTransactionsAndConfigSetPreserveUnknownTopLevelKeys(t *testing.T) {
 	}, &out, &errs); code != ExitOK {
 		t.Fatalf("scope rule add failed (%d): %s %s", code, out.String(), errs.String())
 	}
-	assertTeamConfigContains(t, cfgPath, sentinelLine)
+	assertAllSentinels("scope rule add")
 
 	out.Reset()
 	errs.Reset()
 	if code := executeCLI([]string{"--repo", root, "scope", "activate"}, &out, &errs); code != ExitOK {
 		t.Fatalf("scope activate failed (%d): %s %s", code, out.String(), errs.String())
 	}
-	assertTeamConfigContains(t, cfgPath, sentinelLine)
+	assertAllSentinels("scope activate")
 }
 
 func assertTeamConfigContains(t *testing.T, cfgPath, want string) {

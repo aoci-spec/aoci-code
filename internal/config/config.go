@@ -259,10 +259,14 @@ type Config struct {
 	minAOCIVersionPresent bool
 	minAOCIVersionInvalid bool
 
-	// unknownTopLevel preserves unrecognized top-level keys from .aoci/config.json
-	// across LoadBase/Save/MarshalBase/CAS round trips. It is unexported so
-	// encoding/json.Marshal(cfg) never leaks unknown keys into any identity.
-	unknownTopLevel map[string]json.RawMessage
+	// unknownObjectFields preserves unrecognized keys from .aoci/config.json at
+	// the top level ("") and inside every nested object-typed struct field
+	// (e.g. "ai", "overview_delivery", "automation", "locale_migration",
+	// "managed_scope", "managed_scope.approval_thresholds", "cognition_budget",
+	// "cognition_budget.whole_index") across LoadBase/Save/MarshalBase/CAS round
+	// trips. It is unexported so encoding/json.Marshal(cfg) never leaks unknown
+	// keys into any identity.
+	unknownObjectFields map[string]map[string]json.RawMessage
 }
 
 // LocaleMigration is a resumable, deterministic receipt for a full-locale

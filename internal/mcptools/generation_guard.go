@@ -1,6 +1,8 @@
 package mcptools
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -11,6 +13,18 @@ import (
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
+
+func mcpAbsoluteVersionCommand() string {
+	exe, err := os.Executable()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return "aoci --version"
+	}
+	if abs, absErr := filepath.Abs(exe); absErr == nil {
+		exe = abs
+	}
+	escaped := afs.EscapeTerminalDisplay(exe)
+	return "'" + strings.ReplaceAll(escaped, "'", "'\"'\"'") + "' --version"
+}
 
 // checkMCPGenerationGuard is the single shared MCP checkpoint for
 // min_aoci_version. It reads .aoci/config.json strictly read-only without
@@ -27,21 +41,47 @@ func checkMCPGenerationGuard(root, mcpServiceVersion string) (config.GenerationC
 	return check, check.Blocked()
 }
 
+// mcpOverviewGenerationWarning returns a localized read-only warning when
+// min_aoci_version blocks writes on this server, or "" otherwise.
+func mcpOverviewGenerationWarning(root, mcpServiceVersion string) string {
+	check, blocked := checkMCPGenerationGuard(root, mcpServiceVersion)
+	if !blocked {
+		return ""
+	}
+	req := afs.EscapeControlChars(check.Required)
+	cur := afs.EscapeControlChars(check.Current)
+	verCmd := mcpAbsoluteVersionCommand()
+	switch check.Status {
+	case config.GenerationStatusInvalidRequirement:
+		return mcpMessage("generation.guard.readonly_invalid", req, cur, verCmd)
+	case config.GenerationStatusCurrentUnparseable:
+		return mcpMessage("generation.guard.readonly_unparseable", req, cur, verCmd)
+	default:
+		return mcpMessage("generation.guard.readonly_blocked", req, cur, verCmd)
+	}
+}
+
 func formatMCPGenerationGuardMessage(check config.GenerationCheck) string {
 	req := afs.EscapeControlChars(check.Required)
 	cur := afs.EscapeControlChars(check.Current)
-	if check.Status == config.GenerationStatusInvalidRequirement {
-		return mcpMessage("generation.guard.invalid", req, cur)
+	verCmd := mcpAbsoluteVersionCommand()
+	switch check.Status {
+	case config.GenerationStatusInvalidRequirement:
+		return mcpMessage("generation.guard.invalid", req, cur, verCmd)
+	case config.GenerationStatusCurrentUnparseable:
+		return mcpMessage("generation.guard.unparseable", req, cur, verCmd)
+	default:
+		return mcpMessage("generation.guard.blocked", req, cur, verCmd)
 	}
-	return mcpMessage("generation.guard.blocked", req, cur)
 }
 
 func formatMCPGenerationGuardHint(check config.GenerationCheck) string {
 	req := afs.EscapeControlChars(check.Required)
+	verCmd := mcpAbsoluteVersionCommand()
 	if check.Status == config.GenerationStatusInvalidRequirement {
-		return mcpMessage("generation.guard.invalid_hint")
+		return mcpMessage("generation.guard.invalid_hint", verCmd)
 	}
-	return mcpMessage("generation.guard.hint", req)
+	return mcpMessage("generation.guard.hint", req, verCmd)
 }
 
 // generationGuardFail mirrors legacyReadOnlyFail for MCP write tools

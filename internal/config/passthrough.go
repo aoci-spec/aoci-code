@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/aoci-spec/aoci-code/internal/jsonstrict"
 )
@@ -17,13 +18,26 @@ import (
 // payload cannot exhaust memory during configuration parsing.
 const maxTeamConfigBytes = 4 << 20
 
-var knownTopLevelConfigKeys = collectKnownTopLevelConfigKeys()
+type knownStructField struct {
+	canonicalName string
+	fieldType     reflect.Type
+}
 
-func collectKnownTopLevelConfigKeys() []string {
-	cfgType := reflect.TypeOf(Config{})
-	keys := make([]string, 0, cfgType.NumField())
-	for i := 0; i < cfgType.NumField(); i++ {
-		field := cfgType.Field(i)
+var structFieldsCache sync.Map // map[reflect.Type][]knownStructField
+
+func knownStructFields(t reflect.Type) []knownStructField {
+	for t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	if cached, ok := structFieldsCache.Load(t); ok {
+		return cached.([]knownStructField)
+	}
+	fields := make([]knownStructField, 0, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
 		if !field.IsExported() {
 			continue
 		}
@@ -35,18 +49,58 @@ func collectKnownTopLevelConfigKeys() []string {
 		if name == "" {
 			name = field.Name
 		}
-		keys = append(keys, name)
+		fields = append(fields, knownStructField{
+			canonicalName: name,
+			fieldType:     field.Type,
+		})
 	}
-	return keys
+	structFieldsCache.Store(t, fields)
+	return fields
 }
 
-func isKnownTopLevelConfigKey(key string) bool {
-	for _, known := range knownTopLevelConfigKeys {
-		if strings.EqualFold(key, known) {
-			return true
+func lookupKnownStructField(t reflect.Type, key string) (knownStructField, bool) {
+	for _, field := range knownStructFields(t) {
+		if strings.EqualFold(key, field.canonicalName) {
+			return field, true
 		}
 	}
-	return false
+	return knownStructField{}, false
+}
+
+func joinObjectPath(parent, child string) string {
+	if parent == "" {
+		return child
+	}
+	return parent + "." + child
+}
+
+func collectUnknownObjectFields(path string, structType reflect.Type, objData []byte, out map[string]map[string]json.RawMessage) error {
+	var rawFields map[string]json.RawMessage
+	if err := json.Unmarshal(objData, &rawFields); err != nil {
+		return err
+	}
+	for key, raw := range rawFields {
+		trimmed := bytes.TrimSpace(raw)
+		info, known := lookupKnownStructField(structType, key)
+		if !known {
+			if out[path] == nil {
+				out[path] = make(map[string]json.RawMessage)
+			}
+			out[path][key] = append(json.RawMessage(nil), trimmed...)
+			continue
+		}
+		elemType := info.fieldType
+		for elemType.Kind() == reflect.Ptr {
+			elemType = elemType.Elem()
+		}
+		if elemType.Kind() == reflect.Struct && len(trimmed) > 0 && trimmed[0] == '{' {
+			subPath := joinObjectPath(path, info.canonicalName)
+			if err := collectUnknownObjectFields(subPath, elemType, trimmed, out); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func readTeamConfigFile(configPath string) ([]byte, error) {
@@ -68,8 +122,13 @@ func readTeamConfigFile(configPath string) ([]byte, error) {
 }
 
 // decodeTeamConfigBytes parses .aoci/config.json strictly (rejecting duplicate
-// and case-colliding keys), decodes known fields into cfg, and preserves any
-// unknown top-level keys with their exact raw JSON value bytes.
+// and case-colliding keys at every nesting level), decodes known fields into
+// cfg, and preserves unrecognized keys at both the top level and every nested
+// struct-object layer with their exact raw JSON value bytes.
+//
+// Array-of-object fields (database_sources, managed_scope.rules,
+// cognition_budget.r/s) are intentionally not re-attached by index because
+// array elements may be reordered, replaced, or lack a uniform immutable key.
 func decodeTeamConfigBytes(configPath string, data []byte, cfg *Config) (bool, error) {
 	if len(data) > maxTeamConfigBytes {
 		return false, fmt.Errorf("configuration file %s exceeds maximum size (%d bytes)", configPath, maxTeamConfigBytes)
@@ -94,7 +153,6 @@ func decodeTeamConfigBytes(configPath string, data []byte, cfg *Config) (bool, e
 	cfg.MinAOCIVersion = ""
 	cfg.minAOCIVersionPresent = false
 	cfg.minAOCIVersionInvalid = false
-	var unknown map[string]json.RawMessage
 	for key, raw := range rawFields {
 		if strings.EqualFold(key, "locale") {
 			hasLocale = true
@@ -109,69 +167,154 @@ func decodeTeamConfigBytes(configPath string, data []byte, cfg *Config) (bool, e
 				cfg.MinAOCIVersion = parsed
 			}
 		}
-		if isKnownTopLevelConfigKey(key) {
-			continue
-		}
-		if unknown == nil {
-			unknown = make(map[string]json.RawMessage)
-		}
-		trimmedRaw := bytes.TrimSpace(raw)
-		unknown[key] = append(json.RawMessage(nil), trimmedRaw...)
 	}
-	cfg.unknownTopLevel = unknown
+
+	unknownByPath := map[string]map[string]json.RawMessage{}
+	if err := collectUnknownObjectFields("", reflect.TypeOf(Config{}), trimmed, unknownByPath); err != nil {
+		return false, fmt.Errorf("configuration JSON is invalid %s (check the file): %w", configPath, err)
+	}
+	if len(unknownByPath) == 0 {
+		cfg.unknownObjectFields = nil
+	} else {
+		cfg.unknownObjectFields = unknownByPath
+	}
 	return hasLocale, nil
 }
 
-// marshalBase encodes cfg identically to json.MarshalIndent(cfg, "", "  ")+"\n"
-// when no unknown top-level keys are present, and deterministically appends any
-// preserved unknown top-level keys in sorted UTF-8 key order with verbatim value
-// bytes after the known fields.
-func marshalBase(cfg *Config) ([]byte, error) {
-	known, err := json.MarshalIndent(cfg, "", "  ")
+type orderedJSONMember struct {
+	key string
+	raw json.RawMessage
+}
+
+func decodeOrderedJSONObject(objBytes []byte) ([]orderedJSONMember, error) {
+	dec := json.NewDecoder(bytes.NewReader(objBytes))
+	tok, err := dec.Token()
 	if err != nil {
-		return nil, fmt.Errorf("configuration serialization failed: %w", err)
+		return nil, err
 	}
-	if len(cfg.unknownTopLevel) == 0 {
-		return append(known, '\n'), nil
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return nil, fmt.Errorf("expected JSON object")
 	}
-
-	keys := make([]string, 0, len(cfg.unknownTopLevel))
-	for key := range cfg.unknownTopLevel {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-
-	var out bytes.Buffer
-	out.Grow(len(known) + len(keys)*32)
-	if bytes.Equal(known, []byte("{}")) {
-		out.WriteString("{\n")
-	} else {
-		if !bytes.HasSuffix(known, []byte("\n}")) {
-			return nil, fmt.Errorf("configuration serialization failed: unexpected JSON object framing")
+	var members []orderedJSONMember
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, err
 		}
-		out.Write(known[:len(known)-2])
-		out.WriteString(",\n")
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, fmt.Errorf("expected JSON object key")
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil, err
+		}
+		members = append(members, orderedJSONMember{key: key, raw: raw})
 	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if endDelim, ok := endTok.(json.Delim); !ok || endDelim != '}' {
+		return nil, fmt.Errorf("expected closing brace")
+	}
+	return members, nil
+}
 
-	for i, key := range keys {
-		raw := bytes.TrimSpace(cfg.unknownTopLevel[key])
-		if !json.Valid(raw) {
-			return nil, fmt.Errorf("configuration serialization failed: preserved key %q has invalid JSON value", key)
+func emitMergedJSONObject(objBytes []byte, path string, depth int, unknown map[string]map[string]json.RawMessage, out *bytes.Buffer) error {
+	members, err := decodeOrderedJSONObject(objBytes)
+	if err != nil {
+		return err
+	}
+	extras := unknown[path]
+	if len(members) == 0 && len(extras) == 0 {
+		out.WriteString("{}")
+		return nil
+	}
+	extraKeys := make([]string, 0, len(extras))
+	for k := range extras {
+		extraKeys = append(extraKeys, k)
+	}
+	sort.Strings(extraKeys)
+
+	indentStr := strings.Repeat("  ", depth)
+	memberIndent := strings.Repeat("  ", depth+1)
+	out.WriteString("{\n")
+	total := len(members) + len(extraKeys)
+	emitted := 0
+
+	for _, member := range members {
+		encodedKey, err := json.Marshal(member.key)
+		if err != nil {
+			return err
 		}
-		encodedKey, keyErr := json.Marshal(key)
-		if keyErr != nil {
-			return nil, fmt.Errorf("configuration serialization failed: %w", keyErr)
-		}
-		out.WriteString("  ")
+		out.WriteString(memberIndent)
 		out.Write(encodedKey)
 		out.WriteString(": ")
-		out.Write(raw)
-		if i < len(keys)-1 {
+		trimmedVal := bytes.TrimSpace(member.raw)
+		if len(trimmedVal) > 0 && trimmedVal[0] == '{' {
+			subPath := joinObjectPath(path, member.key)
+			if err := emitMergedJSONObject(trimmedVal, subPath, depth+1, unknown, out); err != nil {
+				return err
+			}
+		} else {
+			if err := json.Indent(out, trimmedVal, memberIndent, "  "); err != nil {
+				return err
+			}
+		}
+		emitted++
+		if emitted < total {
 			out.WriteString(",\n")
 		} else {
 			out.WriteString("\n")
 		}
 	}
-	out.WriteString("}\n")
+
+	for _, key := range extraKeys {
+		raw := bytes.TrimSpace(extras[key])
+		if !json.Valid(raw) {
+			return fmt.Errorf("preserved key %q has invalid JSON value", joinObjectPath(path, key))
+		}
+		encodedKey, err := json.Marshal(key)
+		if err != nil {
+			return err
+		}
+		out.WriteString(memberIndent)
+		out.Write(encodedKey)
+		out.WriteString(": ")
+		out.Write(raw)
+		emitted++
+		if emitted < total {
+			out.WriteString(",\n")
+		} else {
+			out.WriteString("\n")
+		}
+	}
+
+	out.WriteString(indentStr)
+	out.WriteString("}")
+	return nil
+}
+
+// marshalBase encodes cfg identically to json.MarshalIndent(cfg, "", "  ")+"\n"
+// when no unknown keys are present, and deterministically merges preserved
+// unknown keys (top-level and nested object layers) in sorted UTF-8 key order
+// with verbatim value bytes after the known fields of each owning object.
+func marshalBase(cfg *Config) ([]byte, error) {
+	known, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("configuration serialization failed: %w", err)
+	}
+	if len(cfg.unknownObjectFields) == 0 {
+		return append(known, '\n'), nil
+	}
+
+	var out bytes.Buffer
+	out.Grow(len(known) + 128)
+	if err := emitMergedJSONObject(known, "", 0, cfg.unknownObjectFields, &out); err != nil {
+		return nil, fmt.Errorf("configuration serialization failed: %w", err)
+	}
+	out.WriteByte('\n')
 	return out.Bytes(), nil
 }
