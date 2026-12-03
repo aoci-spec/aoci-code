@@ -880,16 +880,7 @@ func handleMCPUpdateBatchReviewed(
 		var nextCommands []string
 		restoreBlocked := false
 		if status == autoStatusStopped && !fail.FormalWritesStarted && fail.GlobalStop == nil {
-			if fail.LockedAssessed {
-				if fail.LockedRestoreBlocked {
-					restoreBlocked = true
-					nextAction, nextCommands = machinecontract.MaintainActionRestoreFormalAssets, fail.LockedRestoreCommands
-					restoreAction := writeMessage("entry.batch.action.restore_formal_assets")
-					for i := range findings {
-						findings[i].SafeRepairAction = restoreAction
-					}
-				}
-			} else if _, facts := BuildTerminalProof(root); facts != nil {
+			if _, facts := BuildTerminalProof(root); facts != nil {
 				if _, action := blockingFinding(facts, nil); action == machinecontract.MaintainActionRestoreFormalAssets {
 					restoreBlocked = true
 					nextAction, nextCommands = action, blockedNextCommands(root, facts, nil)

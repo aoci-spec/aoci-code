@@ -129,24 +129,6 @@ func planUpdateEntriesAtomicWithBatches(
 	dryRun bool,
 	explicit explicitVolumeBatchIDs,
 ) (*atomicBatchPlan, *Fail) {
-	return planUpdateEntriesAtomicWithBatchesMode(root, items, dryRun, explicit, false)
-}
-
-func planUpdateEntriesAtomicWithBatchesLocked(
-	root string,
-	items []AtomicUpdateItem,
-	explicit explicitVolumeBatchIDs,
-) (*atomicBatchPlan, *Fail) {
-	return planUpdateEntriesAtomicWithBatchesMode(root, items, false, explicit, true)
-}
-
-func planUpdateEntriesAtomicWithBatchesMode(
-	root string,
-	items []AtomicUpdateItem,
-	dryRun bool,
-	explicit explicitVolumeBatchIDs,
-	underLock bool,
-) (*atomicBatchPlan, *Fail) {
 	start := time.Now()
 	if fail := validateEntryWriteMessages(); fail != nil {
 		return nil, fail
@@ -262,7 +244,7 @@ func planUpdateEntriesAtomicWithBatchesMode(
 	if loaded.set.LayoutMode == cognition.LayoutLegacyMonolithic {
 		return nil, legacyReadOnlyFail()
 	}
-	return planCognitionVolumeUpdatesMode(root, loaded, normalized, start, dryRun, explicit, underLock)
+	return planCognitionVolumeUpdates(root, loaded, normalized, start, dryRun, explicit)
 }
 
 func formatLockTimeoutMessage(lockErr error) string {
@@ -359,7 +341,6 @@ func lockTimeoutFail(lockErr error) *Fail {
 		LockHolderPID:             holderPID,
 		LockAgeMinutes:            ageMinutes,
 		RawLockErr:                lockErr,
-		LockedAssessed:            true,
 	}
 }
 
@@ -390,7 +371,6 @@ func commitAtomicBatch(
 		}
 	}()
 	if transactionFail := pendingHeaderTransactionFail(root); transactionFail != nil {
-		captureLockedRestoreStatus(root, transactionFail)
 		return "", false, transactionFail
 	}
 	// Every plan that reaches commit is a Volumes plan: a Legacy layout is
@@ -398,11 +378,7 @@ func commitAtomicBatch(
 	if plan.volumePlan == nil {
 		return "", false, &Fail{Code: errInternal, Msg: "atomic_batch_plan_without_volume"}
 	}
-	note, complete, fail := commitCognitionVolumeBatchLocked(root, source, plan, retainRecovery)
-	if fail != nil {
-		captureLockedRestoreStatus(root, fail)
-	}
-	return note, complete, fail
+	return commitCognitionVolumeBatchLocked(root, source, plan, retainRecovery)
 }
 
 // ApplyUpdateEntriesAtomic is the single entry for whole-batch write-back (shared by unattended auto and the manual
@@ -472,9 +448,6 @@ func applyUpdateEntriesAtomicWithBatches(
 
 	plan, fail := planUpdateEntriesAtomicWithBatches(root, items, dryRun, explicit)
 	if fail != nil {
-		if !dryRun && fail.ParallelSiblingStale {
-			return applyParallelSiblingUnderLock(root, items, source, expectedIndexSHA256, retainRecovery, explicit, start)
-		}
 		if !dryRun {
 			appendWriteFailEvent(
 				root, "update_entries_batch", source, fail, start,
@@ -544,123 +517,6 @@ func applyUpdateEntriesAtomicWithBatches(
 		return nil, fail
 	}
 
-	appliedCount := len(plan.outcomes)
-	formalWritesStarted := appliedCount > 0
-	if plan.volumePlan != nil {
-		formalWritesStarted = plan.volumePlan.formalWritesStarted
-		if !baselineComplete {
-			appliedCount = 0
-		}
-	}
-	return &AtomicBatchOutcome{
-		Items:               plan.outcomes,
-		Volume:              plan.volumeID(),
-		Volumes:             plan.volumeIDs(),
-		BaselineNote:        baselineNote,
-		BaselineComplete:    baselineComplete,
-		FormalWritesStarted: formalWritesStarted,
-		AppliedCount:        appliedCount,
-	}, nil
-}
-
-// applyParallelSiblingUnderLock serializes a parallel-plan sibling that hit a
-// pre-lock ErrPlanStale or ErrVolumePreimageStale on .aoci/lock (spec L4),
-// re-validates against the latest consistent on-disk state using ReplayProves,
-// and commits under the same lock without an extra round trip. Any genuine
-// external edit or rollback still fails closed under the lock, and its
-// restore_formal_assets verdict is captured before releasing the lock.
-func applyParallelSiblingUnderLock(
-	root string,
-	items []AtomicUpdateItem,
-	source string,
-	expectedIndexSHA256 string,
-	retainRecovery bool,
-	explicit explicitVolumeBatchIDs,
-	start time.Time,
-) (*AtomicBatchOutcome, *Fail) {
-	lock, lockErr := afs.AcquireIndexLock(root)
-	if lockErr != nil {
-		var fail *Fail
-		if errors.Is(lockErr, afs.ErrLockTimeout) {
-			fail = lockTimeoutFail(lockErr)
-		} else {
-			fail = &Fail{
-				Code:           errInternal,
-				Msg:            writeMessage("entry.batch.lock_failed", localeSafeWriteDetail(lockErr.Error())),
-				Hint:           writeMessage("entry.write.hint.lock_failed"),
-				LockedAssessed: true,
-			}
-		}
-		appendWriteFailEvent(root, "update_entries_batch", source, fail, start)
-		return nil, fail
-	}
-	defer func() {
-		if releaseErr := lock.Release(); releaseErr != nil {
-			fmt.Fprintln(os.Stderr, writeMessage(
-				"entry.batch.lock_release_warning",
-				localeSafeWriteDetail(releaseErr.Error()),
-			))
-		}
-	}()
-
-	plan, fail := planUpdateEntriesAtomicWithBatchesLocked(root, items, explicit)
-	if fail != nil {
-		captureLockedRestoreStatus(root, fail)
-		appendWriteFailEvent(root, "update_entries_batch", source, fail, start)
-		return nil, fail
-	}
-	boundIndexSHA256 := strings.ToLower(strings.TrimSpace(expectedIndexSHA256))
-	if plan.indexSourceMismatch {
-		fail := &Fail{
-			Code: errWriteConflict,
-			Msg:  writeMessage("entry.batch.source_cas_conflict", plan.rc.cfg.IndexPath),
-			Hint: writeMessage("entry.batch.hint.refresh_binding"),
-		}
-		captureLockedRestoreStatus(root, fail)
-		appendWriteFailEvent(root, "update_entries_batch", source, fail, start)
-		return nil, fail
-	}
-	if boundIndexSHA256 != "" && plan.indexHash != boundIndexSHA256 {
-		fail := &Fail{
-			Code: errWriteConflict,
-			Msg:  writeMessage("entry.batch.generation_plan_stale"),
-			Hint: writeMessage("entry.batch.hint.generation_plan_stale"),
-		}
-		captureLockedRestoreStatus(root, fail)
-		appendWriteFailEvent(root, "update_entries_batch", source, fail, start)
-		return nil, fail
-	}
-
-	if plan.volumePlan != nil && plan.volumePlan.allPost {
-		baselineNote, baselineComplete, reconcileFail := reconcileCognitionVolumeBatchLocked(root, source, plan, retainRecovery)
-		if reconcileFail != nil {
-			captureLockedRestoreStatus(root, reconcileFail)
-			appendWriteFailEvent(root, "update_entries_batch", source, reconcileFail, start)
-			return nil, reconcileFail
-		}
-		return &AtomicBatchOutcome{
-			Items: plan.outcomes, Volume: plan.volumeID(), Volumes: plan.volumeIDs(), BaselineNote: baselineNote,
-			BaselineComplete: baselineComplete, FormalWritesStarted: plan.volumePlan.formalWritesStarted,
-			AlreadyApplied: true, RecoveredCount: len(plan.outcomes),
-		}, nil
-	}
-
-	if transactionFail := pendingHeaderTransactionFail(root); transactionFail != nil {
-		captureLockedRestoreStatus(root, transactionFail)
-		appendWriteFailEvent(root, "update_entries_batch", source, transactionFail, start)
-		return nil, transactionFail
-	}
-	if plan.volumePlan == nil {
-		fail := &Fail{Code: errInternal, Msg: "atomic_batch_plan_without_volume", LockedAssessed: true}
-		appendWriteFailEvent(root, "update_entries_batch", source, fail, start)
-		return nil, fail
-	}
-	baselineNote, baselineComplete, fail := commitCognitionVolumeBatchLocked(root, source, plan, retainRecovery)
-	if fail != nil {
-		captureLockedRestoreStatus(root, fail)
-		appendWriteFailEvent(root, "update_entries_batch", source, fail, start)
-		return nil, fail
-	}
 	appliedCount := len(plan.outcomes)
 	formalWritesStarted := appliedCount > 0
 	if plan.volumePlan != nil {

@@ -70,7 +70,6 @@ type cognitionVolumeBatchPlan struct {
 	databaseBindings    []baseline.DatabaseCognitionBinding
 	databaseReceipt     *dbcognition.Receipt
 	codeReceipt         *codebatch.Receipt
-	lockedReplayProven  bool
 }
 
 func planCognitionVolumeUpdates(
@@ -80,18 +79,6 @@ func planCognitionVolumeUpdates(
 	start time.Time,
 	dryRun bool,
 	explicit explicitVolumeBatchIDs,
-) (*atomicBatchPlan, *Fail) {
-	return planCognitionVolumeUpdatesMode(root, loaded, normalized, start, dryRun, explicit, false)
-}
-
-func planCognitionVolumeUpdatesMode(
-	root string,
-	loaded *cognitionRepoCtx,
-	normalized []normalizedAtomicItem,
-	start time.Time,
-	dryRun bool,
-	explicit explicitVolumeBatchIDs,
-	underLock bool,
 ) (*atomicBatchPlan, *Fail) {
 	explicitCodeBatchID := strings.ToLower(strings.TrimSpace(explicit.Code))
 	explicitDatabaseBatchID := strings.ToLower(strings.TrimSpace(explicit.Database))
@@ -143,7 +130,6 @@ func planCognitionVolumeUpdatesMode(
 	var databaseReceipt *dbcognition.Receipt
 	var codeReceipt *codebatch.Receipt
 	var facts *volumegovernance.Facts
-	lockedReplayProven := false
 	if receiptMode {
 		if len(normalized) > machinecontract.EntriesBatchMaxItems {
 			return nil, &Fail{Code: errBadArgs, Msg: "cognition_candidate_batch_too_large"}
@@ -175,24 +161,12 @@ func planCognitionVolumeUpdatesMode(
 				codeRecoveryPostimage(root, recovery)
 			var receipt codebatch.Receipt
 			var err error
-			isParallelSibling := false
-			if databaseBatchID == "" {
-				if issued, loadErr := codebatch.LoadReceipt(root, codeBatchID); loadErr == nil && issued.LogicalPlan != "" {
-					isParallelSibling = true
-					// A sibling of a parallel plan (L4): outside the lock, accepted when
-					// the plan still holds and the current Code Volume is a state reached
-					// by the plan; under the lock, ReplayProves requires the latest state.
-					if underLock {
-						receipt, _, err = codebatch.ValidateParallelSubmissionLatest(root, root, codeBatchID,
-							parallelIdentitiesOf(facts, loaded.set), submissions, allowPostimage)
-					} else {
-						receipt, _, err = codebatch.ValidateParallelSubmission(root, root, codeBatchID,
-							parallelIdentitiesOf(facts, loaded.set), submissions, allowPostimage)
-					}
-				} else {
-					receipt, err = codebatch.ValidateSubmission(root, codeBatchID, facts.CompositeIdentity,
-						facts.ManagedScope.PolicyIdentity, facts.Code.Path, facts.Code.SHA256, submissions, allowPostimage)
-				}
+			if issued, loadErr := codebatch.LoadReceipt(root, codeBatchID); loadErr == nil && issued.LogicalPlan != "" {
+				// A sibling of a parallel plan (L4): accepted when the plan still
+				// holds and the current Code Volume is the plan preimage or a
+				// postimage the applied siblings reproduce by replay.
+				receipt, _, err = codebatch.ValidateParallelSubmission(root, root, codeBatchID,
+					parallelIdentitiesOf(facts, loaded.set), submissions, allowPostimage)
 			} else {
 				receipt, err = codebatch.ValidateSubmission(root, codeBatchID, facts.CompositeIdentity,
 					facts.ManagedScope.PolicyIdentity, facts.Code.Path, facts.Code.SHA256, submissions, allowPostimage)
@@ -208,16 +182,7 @@ func planCognitionVolumeUpdatesMode(
 				if errors.Is(err, codebatch.ErrPlanStale) || errors.Is(err, codebatch.ErrVolumePreimageStale) {
 					conflictKind = writeConflictPlanStale
 				}
-				return nil, &Fail{
-					Code:                 errWriteConflict,
-					Msg:                  localeSafeWriteDetail(err.Error()),
-					Hint:                 writeMessage("entry.batch.hint.replan"),
-					ConflictKind:         conflictKind,
-					ParallelSiblingStale: isParallelSibling && conflictKind == writeConflictPlanStale,
-				}
-			}
-			if isParallelSibling && underLock && !allowPostimage {
-				lockedReplayProven = true
+				return nil, &Fail{Code: errWriteConflict, Msg: localeSafeWriteDetail(err.Error()), Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: conflictKind}
 			}
 			codeReceipt = &receipt
 		}
@@ -650,7 +615,7 @@ func planCognitionVolumeUpdatesMode(
 		outcomes: outcomes, rels: rels, normalizedItems: ordered, rc: rc,
 		indexHash: preIdentity, finalText: postIdentity, changeEnvelope: envelope,
 		volumePlan: &cognitionVolumeBatchPlan{targets: targets, unchangedGuards: unchangedGuards, volumePaths: volumePaths, removedCodePaths: removedCodePaths, sourceFingerprints: sourceFingerprints,
-			recovery: recovery, allPost: allPost, databaseBindings: databaseBindings, databaseReceipt: databaseReceipt, codeReceipt: codeReceipt, lockedReplayProven: lockedReplayProven},
+			recovery: recovery, allPost: allPost, databaseBindings: databaseBindings, databaseReceipt: databaseReceipt, codeReceipt: codeReceipt},
 		batchKey: batchKey, start: start,
 	}, nil
 }
@@ -1850,24 +1815,6 @@ func advanceCognitionVolumeBaseline(root string, state *baseline.Baseline, plan 
 	return true, baselinePublished, writeMessage("entry.volume.baseline_advanced", len(plan.rels), strings.Join(plan.changeEnvelope.WriteSet, ","))
 }
 
-// captureLockedRestoreStatus evaluates under .aoci/lock whether a zero-write
-// stop reflects an out-of-band formal-asset/Baseline mismatch, so
-// handleMCPUpdateBatchReviewed never runs an unlocked BuildTerminalProof that
-// could misdiagnose another writer's in-flight commit.
-func captureLockedRestoreStatus(root string, fail *Fail) {
-	if fail == nil || fail.FormalWritesStarted || fail.GlobalStop != nil || fail.Repairable ||
-		fail.Code == errBadArgs || fail.Code == errPathUnsafe || fail.Code == errCandidateInvalid {
-		return
-	}
-	fail.LockedAssessed = true
-	if _, facts := BuildTerminalProof(root); facts != nil {
-		if _, action := blockingFinding(facts, nil); action == machinecontract.MaintainActionRestoreFormalAssets {
-			fail.LockedRestoreBlocked = true
-			fail.LockedRestoreCommands = blockedNextCommands(root, facts, nil)
-		}
-	}
-}
-
 func reconcileCognitionVolumeBatch(root, source string, plan *atomicBatchPlan, retainRecovery bool) (string, bool, *Fail) {
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
@@ -1877,14 +1824,6 @@ func reconcileCognitionVolumeBatch(root, source string, plan *atomicBatchPlan, r
 		return "", false, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.reconcile_lock_failed", localeSafeWriteDetail(err.Error()))}
 	}
 	defer lock.Release()
-	note, complete, fail := reconcileCognitionVolumeBatchLocked(root, source, plan, retainRecovery)
-	if fail != nil {
-		captureLockedRestoreStatus(root, fail)
-	}
-	return note, complete, fail
-}
-
-func reconcileCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan, retainRecovery bool) (string, bool, *Fail) {
 	if fail := rejectFreshBatchOverPendingWrite(root, plan); fail != nil {
 		return "", false, fail
 	}
@@ -1917,10 +1856,8 @@ func reconcileCognitionVolumeBatchLocked(root, source string, plan *atomicBatchP
 			return "", false, &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 		}
 		currentSHA := codebatch.BytesSHA256(current)
-		if !plan.volumePlan.lockedReplayProven {
-			if proven, replayErr := codebatch.ReplayProves(root, root, parallel, currentSHA); replayErr != nil || !proven {
-				return "", false, &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
-			}
+		if proven, replayErr := codebatch.ReplayProves(root, root, parallel, currentSHA); replayErr != nil || !proven {
+			return "", false, &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 		}
 		for index := range plan.volumePlan.unchangedGuards {
 			if plan.volumePlan.unchangedGuards[index].VolumeID == cognition.ScopeCode &&
@@ -2018,9 +1955,6 @@ func reprojectParallelSiblingUnderLock(root string, plan *atomicBatchPlan) *Fail
 		return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 	}
 	currentSHA := codebatch.BytesSHA256(current)
-	if volumePlan.lockedReplayProven && currentSHA == code.PreSHA {
-		return nil
-	}
 	// Planning accepted any state the plan has been in; here, under the
 	// lock, the bytes on disk must be the plan's latest state, the preimage
 	// plus every applied sibling, even when they are the bytes this batch
