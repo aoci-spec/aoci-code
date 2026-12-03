@@ -45,6 +45,30 @@ All notable public changes to AOCI-CODE will be documented in this file.
 - Single-response non-empty incremental Overview deliveries
   (`delivery_mode=delta`) now report `full_text_included: false` to match
   empty delta responses, since only changed and added objects are sent (#243).
+- Concurrent write conflicts and index lock timeouts (#241): normal stale-plan
+  conflicts (`code_candidate_plan_stale`) and live-holder lock timeouts now
+  guide callers to wait briefly and call no-argument `aoci_maintain` rather than
+  resubmitting a stale batch. Lock timeouts distinguish an exited holder process
+  from a live or uncertain holder, report the estimated remaining seconds until
+  automatic stale reclaim when computable, and classify CLI lock timeouts as
+  `error_code=index_lock_timeout` (keeping exit code 10) with localized
+  diagnostics.
+- `observe_review` actor contract (#239): MCP schema, tool descriptions,
+  `aoci_rules`, and `reviewed_by` validation failures now declare and exemplify
+  the required `domain:name` actor identifier format (for example `human:alice`
+  or `team:platform`), while CLI `scope acknowledge` and `scope activate` keep
+  accepting free-form human `--reviewed-by` names.
+- Blocked code-drift reporting (#240): when a governance blocker such as
+  `pending_observe_review` prevents code-drift evaluation, status, verify, and
+  Guide outputs now annotate `code_drift_evaluated=false` and
+  `code_drift_status=unevaluated_blocked` instead of presenting unevaluated code
+  drift as zero drift.
+- Read-only integration drift checks in `aoci doctor` (#242): `doctor` now
+  warns when a configured `aoci`/`aoci.exe` host MCP command differs from the
+  running binary (ignoring wrapper commands such as `wsl.exe` and never
+  executing configured commands), when the `AGENTS.md` managed block drifts from
+  the current template, or when legacy root-level `AGENTS.md.backup.*` files
+  remain, with direct remediation steps for each warning.
 
 ## v0.2.0-rc9
 
