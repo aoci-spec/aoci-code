@@ -338,7 +338,14 @@ such as `init`), `.aoci-create-<digits>` files, and non-empty partial
 `.aoci-tmp-<12hex>-<digits>` files whose bytes do not match a pending intent's
 `new_sha256`. Safe Inventory hard-excludes all of them as runtime artifacts so
 they do not affect governance, and they may be deleted manually once no
-transaction receipt is pending.
+transaction receipt is pending. If an unsettled `.aoci-cas.intent` or
+`.aoci-cas.swap` file sits beside a formal asset or `.aoci/baseline.json` with
+no receipt under `.aoci/transactions`, `aoci verify`, `aoci check`,
+`aoci status`, and `aoci index agent guide` report `recovery_pending`
+(`pending_atomic_write`) without writing; call no-argument `aoci_maintain` to
+settle content-proven leftovers under the index lock, or inspect and move aside
+an unprovable swap-only or corrupt file (or restore the asset from Git) if
+`aoci_maintain` remains blocked.
 
 ## Files appear under the Host's own data directory
 

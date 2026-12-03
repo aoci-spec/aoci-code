@@ -2,6 +2,8 @@ package mcptools
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -10,7 +12,9 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/codebatch"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/dbcognition"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
@@ -138,6 +142,10 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 	if input.ObserveReview != nil {
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_observe_review_requires_observe_review_intent"})
 	}
+	// Validate request shape before touching any recovery state on disk.
+	if argFail := validateMaintainDispatchArgs(input); argFail != nil {
+		return failResult(argFail)
+	}
 	// A Root overview write cut short is rolled forward here, so it never
 	// stands in the way as a pending receipt.
 	progress, recoveryFail := completeRootOverviewRecovery(root, ledger.SourceAgent)
@@ -146,10 +154,12 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 		return failResult(recoveryFail)
 	}
 	loaded, fail := loadCognitionCtx(root)
-	if input.Intent != "" {
-		if input.Intent != maintainIntentCognitionOptimization {
-			return failResult(&Fail{Code: errBadArgs, Msg: "maintain_intent_invalid"})
+	if fail == nil && loaded.set.LayoutMode == cognition.LayoutVolumesV1 {
+		if settleReceiptlessAtomicExchanges(root, loaded.set) {
+			loaded, fail = loadCognitionCtx(root)
 		}
+	}
+	if input.Intent != "" {
 		if fail != nil {
 			return failResult(fail)
 		}
@@ -161,13 +171,7 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 		}
 		return handleCognitionOptimizationMaintain(root, mcpServiceVersion, input, loaded, refreshSession)
 	}
-	if len(input.ObjectRefs) != 0 {
-		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_object_refs_require_cognition_optimization"})
-	}
 	if input.BatchID != "" {
-		if input.Scope != "" {
-			return failResult(&Fail{Code: errBadArgs, Msg: "maintain_batch_id_takes_no_scope"})
-		}
 		if fail != nil {
 			return failResult(fail)
 		}
@@ -203,6 +207,99 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 	default:
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_scope_invalid"})
 	}
+}
+
+// acquireMaintainSettleLock lets tests substitute a shorter lock wait without
+// changing production's standard index lock acquisition.
+var acquireMaintainSettleLock = afs.AcquireIndexLock
+
+// beforeMaintainSettleLock lets tests plant a pending receipt or exchange file
+// in the window between the lock-free pre-check and index-lock acquisition.
+var beforeMaintainSettleLock = func(string) {}
+
+func validateMaintainDispatchArgs(input maintainIn) *Fail {
+	if input.Intent != "" {
+		if input.Intent != maintainIntentCognitionOptimization {
+			return &Fail{Code: errBadArgs, Msg: "maintain_intent_invalid"}
+		}
+		if input.Scope != "" && input.Scope != cognition.ScopeCode {
+			return &Fail{Code: errBadArgs, Msg: "cognition_optimization_scope_must_be_code"}
+		}
+		return nil
+	}
+	if len(input.ObjectRefs) != 0 {
+		return &Fail{Code: errBadArgs, Msg: "maintain_object_refs_require_cognition_optimization"}
+	}
+	if input.BatchID != "" {
+		if input.Scope != "" {
+			return &Fail{Code: errBadArgs, Msg: "maintain_batch_id_takes_no_scope"}
+		}
+		return nil
+	}
+	switch input.Scope {
+	case "", cognition.ScopeCode, cognition.ScopeAll, cognition.ScopeDatabase:
+		return nil
+	default:
+		return &Fail{Code: errBadArgs, Msg: "maintain_scope_invalid"}
+	}
+}
+
+func hasPendingAtomicWriteFiles(root string, paths []string) bool {
+	for _, rel := range paths {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
+			if _, err := os.Lstat(full + suffix); err == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// settleReceiptlessAtomicExchanges clears content-proven AtomicWriteCAS
+// exchange leftovers (.aoci-cas.intent / .aoci-cas.swap) beside guarded formal
+// assets or .aoci/baseline.json when no transaction receipt is pending under
+// .aoci/transactions. Every write happens strictly under the repository index
+// lock after re-verifying that no receipt appeared and re-reading the guarded
+// asset set, so a live writer's in-flight exchange or a receipted transaction
+// is never disturbed. Unprovable leftovers (swap-only or corrupt intent) are
+// left untouched so Maintain still stops with recovery_pending.
+func settleReceiptlessAtomicExchanges(root string, set *cognition.Set) bool {
+	pending, err := cognitiontxn.Pending(root)
+	if err != nil || len(pending) > 0 {
+		return false
+	}
+	if !hasPendingAtomicWriteFiles(root, volumegovernance.GuardedAtomicWritePaths(set)) {
+		return false
+	}
+	beforeMaintainSettleLock(root)
+	lock, lockErr := acquireMaintainSettleLock(root)
+	if lockErr != nil {
+		return false
+	}
+	defer lock.Release()
+
+	// Re-check under the index lock so a receipted transaction or live writer
+	// that entered between the fast pre-check and lock acquisition is respected.
+	pending, err = cognitiontxn.Pending(root)
+	if err != nil || len(pending) > 0 {
+		return false
+	}
+	paths := volumegovernance.GuardedAtomicWritePaths(set)
+	if current, loadFail := loadCognitionCtx(root); loadFail == nil && current != nil && current.set != nil {
+		paths = volumegovernance.GuardedAtomicWritePaths(current.set)
+	}
+	settled := false
+	for _, rel := range paths {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if !hasPendingAtomicWriteFiles(root, []string{rel}) {
+			continue
+		}
+		if settleErr := afs.SettlePendingAtomicWriteCAS(full); settleErr == nil {
+			settled = true
+		}
+	}
+	return settled
 }
 
 // databaseWaitsForCodeSiblings applies the sibling hold to the explicit

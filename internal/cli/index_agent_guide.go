@@ -338,24 +338,36 @@ func applyVolumeBlockedRemediation(guide *volumeAgentGuide, facts *volumegoverna
 			receipt, _ := cognitiontxn.ParseReceiptName(file)
 			actions = append(actions, recoveryPendingAction(receipt.Operation, file))
 		}
-		affected := ".aoci/transactions"
 		if len(files) > 0 {
-			affected = ".aoci/transactions/" + files[0]
-		} else {
-			for _, finding := range facts.Findings {
-				if finding.Code == "recovery_pending" && finding.Cause == "pending_atomic_write" && finding.Target != "" {
-					files = append(files, finding.Target)
-					actions = append(actions, recoveryPendingAction("unknown", finding.Target))
-				}
+			guide.Stop = &volumeGuideStopFacts{
+				AffectedAsset: ".aoci/transactions/" + files[0], Field: "transactions", RuleCode: "recovery_pending",
+				Expected: "no_pending_receipt", Actual: "pending=" + strings.Join(files, ","),
+				Cause:          cliMessage("guide.recovery_pending.cause", strings.Join(files, ", ")),
+				SafeNextAction: strings.Join(actions, " "),
 			}
-			if len(files) > 0 {
-				affected = files[0]
+			guide.Instructions = append(guide.Instructions, actions...)
+			return
+		}
+		for _, finding := range facts.Findings {
+			if finding.Code == "recovery_pending" && finding.Cause == "pending_atomic_write" && finding.Target != "" {
+				files = append(files, finding.Target)
+				actions = append(actions, cliMessage("guide.recovery_pending.atomic_write", finding.Target))
 			}
 		}
+		if len(files) > 0 {
+			guide.Stop = &volumeGuideStopFacts{
+				AffectedAsset: files[0], Field: "atomic_exchange", RuleCode: "recovery_pending",
+				Expected: "no_pending_atomic_write", Actual: "pending=" + strings.Join(files, ","),
+				Cause:          cliMessage("guide.recovery_pending.atomic_write_cause", strings.Join(files, ", ")),
+				SafeNextAction: strings.Join(actions, " "),
+			}
+			guide.Instructions = append(guide.Instructions, actions...)
+			return
+		}
 		guide.Stop = &volumeGuideStopFacts{
-			AffectedAsset: affected, Field: "transactions", RuleCode: "recovery_pending",
-			Expected: "no_pending_receipt", Actual: "pending=" + strings.Join(files, ","),
-			Cause:          cliMessage("guide.recovery_pending.cause", strings.Join(files, ", ")),
+			AffectedAsset: ".aoci/transactions", Field: "transactions", RuleCode: "recovery_pending",
+			Expected: "no_pending_receipt", Actual: "pending=",
+			Cause:          cliMessage("guide.recovery_pending.cause", ""),
 			SafeNextAction: strings.Join(actions, " "),
 		}
 		guide.Instructions = append(guide.Instructions, actions...)

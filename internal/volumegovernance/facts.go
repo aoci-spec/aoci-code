@@ -751,12 +751,10 @@ func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **mana
 	return facts, nil
 }
 
-// assessPendingAtomicExchanges mirrors transaction_guard.go on the read-only
-// governance surfaces (verify, status, Maintain, Guide): a cut AtomicWriteCAS
-// exchange (.aoci-cas.intent or .aoci-cas.swap beside any formal asset or
-// .aoci/baseline.json) must surface as recovery_pending even when no receipt
-// remains under .aoci/transactions, without writing anything on read-only paths.
-func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts) {
+// GuardedAtomicWritePaths returns the deduplicated repository-relative paths
+// whose AtomicWriteCAS exchange files (.aoci-cas.intent and .aoci-cas.swap)
+// guard cognition delivery, governance alignment, and receiptless settlement.
+func GuardedAtomicWritePaths(set *cognition.Set) []string {
 	paths := []string{}
 	seen := map[string]bool{}
 	add := func(rel string) {
@@ -778,7 +776,36 @@ func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts)
 		}
 	}
 	add(".aoci/baseline.json")
-	for _, rel := range paths {
+	return paths
+}
+
+// HasOnlyReceiptlessAtomicWritePending reports that recovery_pending is caused
+// solely by unsettled .aoci-cas.{intent,swap} exchange files beside guarded
+// assets with no pending transaction receipt under .aoci/transactions.
+func (facts *Facts) HasOnlyReceiptlessAtomicWritePending() bool {
+	if facts == nil || !facts.RecoveryPending || facts.PendingTransactions > 0 || len(facts.PendingTransactionFiles) > 0 {
+		return false
+	}
+	found := false
+	for _, finding := range facts.Findings {
+		if finding.Code != "recovery_pending" {
+			continue
+		}
+		if finding.Cause != "pending_atomic_write" {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// assessPendingAtomicExchanges mirrors transaction_guard.go on the read-only
+// governance surfaces (verify, status, Maintain, Guide): a cut AtomicWriteCAS
+// exchange (.aoci-cas.intent or .aoci-cas.swap beside any formal asset or
+// .aoci/baseline.json) must surface as recovery_pending even when no receipt
+// remains under .aoci/transactions, without writing anything on read-only paths.
+func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts) {
+	for _, rel := range GuardedAtomicWritePaths(set) {
 		full := filepath.Join(root, filepath.FromSlash(rel))
 		for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
 			if _, statErr := os.Lstat(full + suffix); statErr == nil {
@@ -1470,7 +1497,7 @@ func (facts *Facts) BlockingRemediation() (string, string) {
 }
 
 func finalize(facts *Facts) {
-	blocked, evidence, authoring := false, false, false
+	blocked, otherBlocked, evidence, authoring := false, false, false, false
 	observedPending := false
 	domains := map[string]bool{}
 	for _, finding := range facts.Findings {
@@ -1496,6 +1523,9 @@ func finalize(facts *Facts) {
 			authoring = true
 		default:
 			blocked = true
+			if finding.Code != "recovery_pending" || finding.Cause != "pending_atomic_write" {
+				otherBlocked = true
+			}
 		}
 	}
 	facts.AffectedDomains = []string{}
@@ -1507,6 +1537,9 @@ func finalize(facts *Facts) {
 	switch {
 	case blocked:
 		facts.Result, facts.NextRequiredAction = ResultBlocked, ResultBlocked
+		if !otherBlocked && facts.HasOnlyReceiptlessAtomicWritePending() {
+			facts.NextRequiredAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
+		}
 	case observedPending:
 		facts.Result, facts.NextRequiredAction = ResultBlocked, machinecontract.ActionReviewObservedEvidence
 	// Evidence collection can run independently. Publishing a Database Volume

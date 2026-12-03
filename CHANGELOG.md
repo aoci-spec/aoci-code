@@ -131,7 +131,17 @@ All notable public changes to AOCI-CODE will be documented in this file.
   also clears its index-role Baseline record. Deleting a managed file, removing
   its Entry, and later recreating the same path with identical bytes now
   surfaces as both `missing` and `unbaselined` until the next Maintain batch
-  re-authors it.
+  re-authors it. Resuming a cut `aoci_remove_entry` or `aoci remove-entry` now
+  settles pending `AtomicWriteCAS` exchanges on both the target Volume and
+  `.aoci/baseline.json` before reading their preimages or postimages, so a
+  hard kill mid-exchange no longer leaves orphaned `.aoci-cas.{intent,swap}`
+  files behind. Read-only governance surfaces (`aoci verify`, `aoci check`,
+  `aoci status`, and `aoci index agent guide`) now report `recovery_pending`
+  (`pending_atomic_write`) when an unsettled `.aoci-cas.intent` or
+  `.aoci-cas.swap` sits beside a formal asset or `.aoci/baseline.json`, and
+  no-argument `aoci_maintain` settles content-proven receiptless leftovers
+  under the repository index lock while leaving unprovable swap-only or
+  corrupt exchange files blocked with accurate guidance.
 
 ## v0.2.0-rc9
 

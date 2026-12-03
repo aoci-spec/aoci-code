@@ -1022,6 +1022,91 @@ def group_c():
             if os.path.exists(stray):
                 os.remove(stray)
 
+    # C4: receiptless CAS exchange leftovers beside a formal asset.
+    # A provable intent must surface as recovery_pending on read-only verify and
+    # Guide without mutating disk, clear in a single no-argument aoci_maintain
+    # call, and emit candidates normally; an unprovable swap-only file must stay
+    # blocked with accurate atomic-exchange guidance (not foreign-receipt text).
+    fx4 = make_fixture("fx-crash-c4", 12)
+    s4_init = Session(fx4)
+    m4_init, _, _ = maintain(s4_init)
+    submit_batch(s4_init, m4_init)
+    s4_init.close()
+    code_file = os.path.join(fx4, "aoci.code.txt")
+    c4_intent = code_file + ".aoci-cas.intent"
+    c4_swap = code_file + ".aoci-cas.swap"
+    s4 = None
+    try:
+        with open(code_file, "rb") as f:
+            code_sha = hashlib.sha256(f.read()).hexdigest()
+        with open(c4_intent, "w", encoding="utf-8") as f:
+            json.dump(
+                {"target": "aoci.code.txt", "expected_sha256": code_sha, "new_sha256": "a" * 64},
+                f,
+            )
+        new_c4_src = os.path.join(fx4, "pkg", "f_c4_new.go")
+        with open(new_c4_src, "w", encoding="utf-8") as f:
+            f.write("package pkg\nfunc Fc4New() int { return 4242 }\n")
+
+        _, v4_out, _, _ = cli(fx4, "verify", "--json")
+        _, g4_out, _, _ = cli(fx4, "index", "agent", "guide", "--agent", "claude-code", "--json")
+        v4 = v4_out if isinstance(v4_out, dict) else {}
+        g4 = g4_out if isinstance(g4_out, dict) else {}
+        v4_gov = v4.get("governance") if isinstance(v4.get("governance"), dict) else {}
+        g4_stop = g4.get("stop") if isinstance(g4.get("stop"), dict) else {}
+        ro_ok = (
+            v4_gov.get("recovery_pending") is True
+            and v4_gov.get("next_required_action") == "call_no_argument_aoci_maintain_for_current_machine_batch"
+            and g4.get("next_action") == "call_no_argument_aoci_maintain_for_current_machine_batch"
+            and g4_stop.get("field") == "atomic_exchange"
+            and g4_stop.get("affected_asset") == "aoci.code.txt.aoci-cas.intent"
+            and os.path.exists(c4_intent)
+        )
+
+        s4 = Session(fx4)
+        m4_settled, _, _ = maintain(s4)
+        c4_cands = [c.get("path", "") for c in (m4_settled.get("candidates") or [])]
+        settled_ok = (
+            m4_settled.get("status") == "repair_required"
+            and m4_settled.get("result") == "authoring_required"
+            and "pkg/f_c4_new.go" in c4_cands
+            and not os.path.exists(c4_intent)
+        )
+        r4_apply, _, _ = submit_batch(s4, m4_settled)
+        al4, _ = fixture_aligned(fx4)
+
+        with open(c4_swap, "w", encoding="utf-8") as f:
+            f.write("unprovable swap only\n")
+        m4_blocked, _, _ = maintain(s4)
+        _, g4_swap_out, _, _ = cli(fx4, "index", "agent", "guide", "--agent", "claude-code", "--json")
+        g4_swap = g4_swap_out if isinstance(g4_swap_out, dict) else {}
+        g4_swap_stop = g4_swap.get("stop") if isinstance(g4_swap.get("stop"), dict) else {}
+        swap_action = str(g4_swap_stop.get("safe_next_action") or "")
+        blocked_ok = (
+            m4_blocked.get("status") == "stopped"
+            and m4_blocked.get("result") == "blocked"
+            and m4_blocked.get("next_action") == "close_pending_recovery"
+            and os.path.exists(c4_swap)
+            and g4_swap_stop.get("field") == "atomic_exchange"
+            and g4_swap_stop.get("affected_asset") == "aoci.code.txt.aoci-cas.swap"
+            and "aoci_maintain" in swap_action
+            and "not a receipt AOCI writes" not in swap_action
+        )
+        c4_ok = ro_ok and settled_ok and r4_apply.get("status") == "applied" and al4 and blocked_ok
+        record(
+            g,
+            "C4.receiptless-cas-leftover-settle-and-block",
+            "PASS" if c4_ok else "FAIL",
+            f"ro={ro_ok} settled={settled_ok} applied={r4_apply.get('status')} "
+            f"aligned={al4} blocked={blocked_ok}",
+        )
+    finally:
+        if s4 is not None:
+            s4.close()
+        for stray in (c4_intent, c4_swap):
+            if os.path.exists(stray):
+                os.remove(stray)
+
 # ================================================================ GROUP D
 def group_d(bigfx=None):
     """Concurrency: racing writers over the same drift, and an index-byte change

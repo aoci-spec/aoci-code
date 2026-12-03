@@ -283,6 +283,81 @@ func TestVolumeRemoveSettlesCutAtomicCASExchangeBeforeRead(t *testing.T) {
 	}
 }
 
+// Post-exchange SIGKILL on .aoci/baseline.json during aoci_remove_entry leaves
+// baseline.json already holding the postimage while .aoci-cas.{intent,swap}
+// remain on disk. Because commitVolumeRemove sees baselineSHA == BaselinePostSHA256
+// and skips writeRemoveBaselineCAS, only the explicit SettlePendingAtomicWriteCAS
+// on baselinePath before reading clears those leftovers and unblocks Overview.
+func TestVolumeRemoveSettlesPostExchangeBaselineCASBeforeRead(t *testing.T) {
+	root := buildVolumeRepo(t, true, false)
+	writeVolumeTestFile(t, root, "aoci.code.txt", cognition.CodeVolumeMarker+"\n===Go sources"+filepath.ToSlash(root)+"/===\n"+
+		"main.go[CD9S]: F:run the fixture | R:- | A:main | S:Keep execution deterministic\n")
+	cfg, err := config.LoadReadOnly(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, _, err := baseline.Snapshot(root, cfg.WalkOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := baseline.Save(root, baseline.NewBaseline(snapshot)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "main.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, fail := planVolumeRemoveEntry(root, "code:main.go", true)
+	if fail != nil {
+		t.Fatalf("planVolumeRemoveEntry: %+v", fail)
+	}
+	receiptFromPlan(t, root, plan)
+
+	// Volume already moved cleanly to postimage; Baseline exchange completed on
+	// disk (target holds postimage, swap holds preimage, intent still present).
+	codePath := filepath.Join(root, "aoci.code.txt")
+	if err := os.WriteFile(codePath, []byte(plan.newText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
+	baselinePre, err := os.ReadFile(baselinePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(baselinePath, []byte(plan.baselinePostimage), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(baselinePath+".aoci-cas.swap", baselinePre, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	blIntent, _ := json.Marshal(struct {
+		Target         string `json:"target"`
+		ExpectedSHA256 string `json:"expected_sha256"`
+		NewSHA256      string `json:"new_sha256"`
+	}{Target: "baseline.json", ExpectedSHA256: plan.baselinePreSHA256, NewSHA256: plan.baselinePostSHA256})
+	if err := os.WriteFile(baselinePath+".aoci-cas.intent", blIntent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	outcome, fail := ApplyRemoveEntry(root, "code:main.go", "agent", true, false)
+	if fail != nil || outcome == nil {
+		t.Fatalf("retry aoci_remove_entry over post-exchange baseline CAS failed: outcome=%#v fail=%+v", outcome, fail)
+	}
+	for _, leftover := range []string{baselinePath + ".aoci-cas.intent", baselinePath + ".aoci-cas.swap"} {
+		if _, statErr := os.Lstat(leftover); !os.IsNotExist(statErr) {
+			t.Fatalf("post-exchange Baseline CAS artifact %s survived resumed aoci_remove_entry", leftover)
+		}
+	}
+	facts := assessVolumeRepo(t, root)
+	if !facts.GovernanceAligned || facts.RecoveryPending {
+		t.Fatalf("expected aligned governance after post-exchange baseline settlement, got %+v", facts.Findings)
+	}
+	overview := callVolumeTool(t, connectMCPClient(t, root), "aoci_overview", nil)
+	if strings.Contains(overview, `"fallback_reason":"recovery_pending"`) || strings.Contains(overview, "pending_atomic_write") {
+		t.Fatalf("aoci_overview still blocked after post-exchange baseline settlement:\n%s", overview)
+	}
+}
+
 // Orphan removal only proves "the source file is really gone" and does not look at whether an R elsewhere still points at it; a dangling annotation
 // left behind is the model's semantic domain. What really must be blocked is Guard drift: when the volume changed before the write, stop with zero writes.
 func TestVolumeOrphanRemoveIgnoresIncomingRelationButBlocksGuardDrift(t *testing.T) {

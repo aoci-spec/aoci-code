@@ -485,6 +485,13 @@ func TestAssessReportsRecoveryPendingOnUnsettledAtomicCASExchangeWithoutReceipt(
 			if !facts.RecoveryPending || facts.GovernanceAligned || facts.Result != ResultBlocked {
 				t.Fatalf("%s must report recovery_pending and not aligned: %#v", rel, facts)
 			}
+			if !facts.HasOnlyReceiptlessAtomicWritePending() {
+				t.Fatalf("%s must report HasOnlyReceiptlessAtomicWritePending=true", rel)
+			}
+			if facts.NextRequiredAction != machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch {
+				t.Fatalf("%s NextRequiredAction = %q, want %q",
+					rel, facts.NextRequiredAction, machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch)
+			}
 			code, action := facts.BlockingRemediation()
 			if code != "recovery_pending" || action != machinecontract.MaintainActionClosePendingRecovery {
 				t.Fatalf("%s blocking remediation = (%q, %q), want (recovery_pending, %q)",
@@ -503,5 +510,47 @@ func TestAssessReportsRecoveryPendingOnUnsettledAtomicCASExchangeWithoutReceipt(
 				t.Fatalf("read-only Assess must not modify or delete %s: %v", rel, statErr)
 			}
 		})
+	}
+}
+
+// GuardedAtomicWritePaths must inspect only formal cognition assets and
+// .aoci/baseline.json: a .aoci-cas.{intent,swap} file beside a non-formal path
+// (such as AGENTS.md or an arbitrary document) must not trigger recovery_pending,
+// and a pending receipt under .aoci/transactions must keep receipt-mode
+// remediation rather than receiptless Maintain settlement.
+func TestAssessIgnoresAtomicCASArtifactsOnNonFormalPathsAndPreservesReceiptPrecedence(t *testing.T) {
+	root, cfg := alignedFixture(t, true, false)
+	for _, rel := range []string{
+		"AGENTS.md.aoci-cas.intent",
+		"AGENTS.md.aoci-cas.swap",
+		"docs/notes.md.aoci-cas.swap",
+	} {
+		writeFixtureFile(t, root, rel, `{"target":"non-formal"}`)
+	}
+	set, err := cognition.Load(root, cfg.IndexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := Assess(root, cfg, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts.RecoveryPending || !facts.GovernanceAligned || facts.Result != ResultAligned {
+		t.Fatalf("non-formal .aoci-cas artifacts must not trigger recovery_pending: %+v", facts.Findings)
+	}
+
+	// Planting a transaction receipt alongside a guarded atomic-write file must
+	// keep HasOnlyReceiptlessAtomicWritePending=false and NextRequiredAction=blocked.
+	writeFixtureFile(t, root, "aoci.code.txt.aoci-cas.intent", `{"target":"aoci.code.txt"}`)
+	writeFixtureFile(t, root, ".aoci/transactions/remove-deadbeef.json", "{}\n")
+	factsWithReceipt, err := Assess(root, cfg, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !factsWithReceipt.RecoveryPending || factsWithReceipt.HasOnlyReceiptlessAtomicWritePending() {
+		t.Fatalf("pending receipt beside atomic write must not classify as receiptless: %+v", factsWithReceipt)
+	}
+	if factsWithReceipt.NextRequiredAction != ResultBlocked {
+		t.Fatalf("pending receipt NextRequiredAction = %q, want %q", factsWithReceipt.NextRequiredAction, ResultBlocked)
 	}
 }

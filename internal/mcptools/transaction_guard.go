@@ -2,12 +2,13 @@ package mcptools
 
 import (
 	"fmt"
-	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
+	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 )
 
 // pendingCognitionDeliveryFail prevents Overview and ordinary local cognition
@@ -35,7 +36,7 @@ func pendingCognitionDeliveryFail(root string, set *cognition.Set) *Fail {
 		}
 	}
 
-	for _, rel := range append(cognitionFormalAssetPaths(set), ".aoci/baseline.json") {
+	for _, rel := range volumegovernance.GuardedAtomicWritePaths(set) {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
 			if _, statErr := os.Lstat(path + suffix); statErr == nil {
