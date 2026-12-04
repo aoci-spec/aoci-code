@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-04T05:00:28Z",
+  "updated_at": "2026-12-04T05:01:46Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "f163350d2ca62600d70f4e3164fbc6e2a67d27fe51c541d887005777dd3bc847",
-      "size": 252452,
-      "normalized_sha256": "f163350d2ca62600d70f4e3164fbc6e2a67d27fe51c541d887005777dd3bc847"
+      "sha256": "395e3ec7b8e62b8a2a39309183c46c9a0415fef7c4d2977d7d741e4fe5753c27",
+      "size": 252474,
+      "normalized_sha256": "395e3ec7b8e62b8a2a39309183c46c9a0415fef7c4d2977d7d741e4fe5753c27"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -8216,9 +8216,9 @@
     },
     "scripts/blackbox/perf_scale.py": {
       "role": "index",
-      "sha256": "a69a88907e9c8f4aa45be7fc3b5e748f2f92a925dae724d4e03f77288657d3bf",
-      "size": 48481,
-      "normalized_sha256": "a69a88907e9c8f4aa45be7fc3b5e748f2f92a925dae724d4e03f77288657d3bf"
+      "sha256": "768aba2f77f75787316a747dd158f9fbd8632348bc0766b823466b44de0c459f",
+      "size": 48545,
+      "normalized_sha256": "768aba2f77f75787316a747dd158f9fbd8632348bc0766b823466b44de0c459f"
     },
     "scripts/blackbox/realrepo-sources.json": {
       "role": "index",
@@ -8282,9 +8282,9 @@
     },
     "scripts/blackbox/test_perf_scale.py": {
       "role": "observe",
-      "sha256": "dc7e953483be5f6b14a64e88134dcc062f1768ce7de04e192bd923b8ede2269a",
-      "size": 16052,
-      "normalized_sha256": "dc7e953483be5f6b14a64e88134dcc062f1768ce7de04e192bd923b8ede2269a"
+      "sha256": "b77a70e894bff80c5e212c79061fde81313e7802f6ba467eb423230257a8151e",
+      "size": 17157,
+      "normalized_sha256": "b77a70e894bff80c5e212c79061fde81313e7802f6ba467eb423230257a8151e"
     },
     "scripts/blackbox/test_realrepo.py": {
       "role": "observe",
