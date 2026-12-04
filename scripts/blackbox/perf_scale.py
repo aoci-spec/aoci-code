@@ -743,6 +743,16 @@ def _build_update_request(maintain_doc):
     return req, len(entries)
 
 
+def _parse_applied_update(raw, context):
+    doc = json.loads(raw)
+    if doc.get("status") != "applied":
+        raise RuntimeError(
+            f"aoci_update_entry failed at {context}: "
+            f"status={doc.get('status')} findings={(doc.get('findings') or [])[:2]}"
+        )
+    return doc
+
+
 def _extract_volume_parse_count(update_doc):
     """Extract deterministic per-batch full-volume parse count if the binary reports it."""
     if not isinstance(update_doc, dict):
@@ -843,7 +853,7 @@ def _count_git_at_checkpoint(upgrade_mod, binary, work, all_go, root_extras, tar
                 req, batch_size = _build_update_request(m_doc)
                 if batch_size > 0:
                     reset_log()
-                    sess.call("aoci_update_entry", req)
+                    _parse_applied_update(sess.call("aoci_update_entry", req), f"--count-git checkpoint {target_e}")
                     upd_git = summarize_git_log(log_path)
                     upd_git["batch_size"] = batch_size
                     counts["update_entry"] = upd_git
@@ -956,12 +966,7 @@ def run_benchmark(opts, upgrade_mod):
                         t_u0 = time.perf_counter()
                         u_raw = sess.call("aoci_update_entry", req)
                         t_u = round(time.perf_counter() - t_u0, 4)
-                        u_doc = json.loads(u_raw)
-                        if u_doc.get("status") != "applied":
-                            raise RuntimeError(
-                                f"aoci_update_entry failed at N={num_repos} E={actual_e} round={r_idx + 1}: "
-                                f"status={u_doc.get('status')} findings={(u_doc.get('findings') or [])[:2]}"
-                            )
+                        u_doc = _parse_applied_update(u_raw, f"N={num_repos} E={actual_e} round={r_idx + 1}")
                         pc = _extract_volume_parse_count(u_doc)
                         if pc is not None:
                             parse_counts.append(pc)

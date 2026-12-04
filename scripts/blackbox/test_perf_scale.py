@@ -221,6 +221,26 @@ class ArgparseAndCheckpointsTests(unittest.TestCase):
             self.assertEqual(PS.read_binary_version("/bin/aoci"), "unknown")
 
 
+class CountedUpdateTests(unittest.TestCase):
+    def test_counted_update_with_zero_applied_entries(self):
+        from unittest.mock import MagicMock, patch
+
+        candidate = {"path": "hello.go", "source_sha256": "a" * 64, "candidate_id": "candidate"}
+        maintain = json.dumps({"code_plan": {"batch_id": "batch"}, "candidates": [candidate]})
+        upgrade = MagicMock()
+        session = upgrade.Session.return_value.__enter__.return_value
+        with tempfile.TemporaryDirectory() as work, patch.object(PS, "_prepare_checkpoint_state"), patch.object(PS, "timed_cli"):
+            def count(status):
+                session.call.side_effect = ["{}", maintain, json.dumps({"status": status, "applied": 0})]
+                return PS._count_git_at_checkpoint(
+                    upgrade, "aoci", work, [], [], 1, False, work, "git", os.path.join(work, "git.jsonl")
+                )
+
+            with self.assertRaisesRegex(RuntimeError, r"--count-git.*repair_required"):
+                count("repair_required")
+            self.assertEqual(count("applied")["update_entry"]["batch_size"], 1)
+
+
 class ReportStructureAndCompareTests(unittest.TestCase):
     def test_report_schema_and_table_rendering(self):
         rep = _sample_report("rc9")
