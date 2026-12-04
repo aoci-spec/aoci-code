@@ -120,9 +120,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/axis-released-020rc11.txt"
+    "evidence": ".aoci/dev-tools/axis-released-020rc12.txt: released v0.2.0-rc12 linux_amd64 binary (checksum-verified) over v0.2.0-rc11,v0.2.0-rc12: RESULT 160 passed, 0 failed"
    }
   },
   {
