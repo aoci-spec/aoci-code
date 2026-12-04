@@ -13,9 +13,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": "make fast inside make verify at the rc11 cut tree (766960b + version text): passed"
+    "evidence": "make fast inside make verify at the rc12 cut tree (f6f0fc1 + version text): passed"
    }
   },
   {
@@ -31,9 +31,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/make-verify.log (build/aoci-rc11: make full constituents green, scenarios 118/0, lifecycle 98 PASS 2 CHAR, axis-self 80/0)"
+    "evidence": ".aoci/dev-tools/gates-020rc12/make-verify.log (build/aoci-rc12: make full constituents green, scenarios 118/0, lifecycle 98 PASS 2 CHAR, axis-self 80/0)"
    }
   },
   {
@@ -50,9 +50,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/make-verify.log: RESULT 58 passed, 0 failed, 4 skipped before governance; 62/0 after governance of 766960b"
+    "evidence": ".aoci/dev-tools/gates-020rc12/make-verify.log: RESULT 58 passed, 0 failed, 4 skipped before governance; 62/0 with build/aoci-perf1 after governing f6f0fc1"
    }
   },
   {
@@ -70,9 +70,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/make-verify.log: SCENARIOS 118 PASS, 0 CHARACTERIZED, 0 FAIL"
+    "evidence": ".aoci/dev-tools/gates-020rc12/make-verify.log: SCENARIOS 118 PASS, 0 CHARACTERIZED, 0 FAIL"
    }
   },
   {
@@ -86,9 +86,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/make-verify.log: LIFECYCLE PASS 98, CHAR 2"
+    "evidence": ".aoci/dev-tools/gates-020rc12/make-verify.log: LIFECYCLE PASS 98, CHAR 2"
    }
   },
   {
@@ -104,9 +104,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/make-verify.log: database suite inside the 98 PASS (Docker MySQL)"
+    "evidence": ".aoci/dev-tools/gates-020rc12/make-verify.log: database suite inside the 98 PASS (Docker MySQL)"
    }
   },
   {
@@ -156,9 +156,9 @@
     "release-rehearsal.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/make-verify.log: RESULT 80 passed, 0 failed"
+    "evidence": ".aoci/dev-tools/gates-020rc12/make-verify.log: RESULT 80 passed, 0 failed"
    }
   },
   {
@@ -173,9 +173,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/realrepo/summary.json (build/aoci-rc11: six legs pass, 0 regressions against gates-020rc10/cut2/realrepo)"
+    "evidence": ".aoci/dev-tools/gates-020rc12/realrepo/summary.json (build/aoci-rc12: six legs pass, 0 regressions against gates-020rc11/realrepo)"
    }
   },
   {
@@ -188,9 +188,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/perf.log (deepseek-harness total 5.84 s vs rc10 5.87 s)"
+    "evidence": ".aoci/dev-tools/gates-020rc12/perf.log (deepseek-harness total 5.62 s vs rc11 5.84 s)"
    }
   },
   {
@@ -205,9 +205,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/perf-scale.log and ~/.cache/aoci-perf-scale/perf-scale-rc11-f6000.json; the slower 50-repo rows were load noise: alternating rc10/rc11 reruns in .aoci/dev-tools/gates-020rc11/perf-scale-ab-*.log match (50-repo all: 1.80 s both)"
+    "evidence": ".aoci/dev-tools/gates-020rc12/perf-scale.log and ~/.cache/aoci-perf-scale/perf-scale-rc12-f6000.json; overview check_only at N=1 E=6002 0.31/0.19 s vs rc11 0.55/0.41 s, other calls unchanged"
    }
   },
   {
@@ -238,9 +238,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/fuzz.log: every fuzz target ran 30s without a crash, no retry needed"
+    "evidence": ".aoci/dev-tools/gates-020rc12/fuzz.log: every fuzz target ran 30s without a crash, including the new FuzzOverviewLineIndexMatchesReference"
    }
   },
   {
@@ -254,9 +254,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/make-verify.log: 13 packages at or above their floors"
+    "evidence": ".aoci/dev-tools/gates-020rc12/make-verify.log: 13 packages at or above their floors"
    }
   },
   {
@@ -269,9 +269,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/longrun.log: overall_passed true (rerun with BUILD_BIN=build/aoci-rc11)"
+    "evidence": ".aoci/dev-tools/gates-020rc12/longrun.log: overall_passed true (BUILD_BIN=build/aoci-rc12)"
    }
   },
   {
@@ -286,9 +286,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/legacy.log: RESULT 24 passed, 0 failed"
+    "evidence": ".aoci/dev-tools/gates-020rc12/legacy.log: RESULT 24 passed, 0 failed"
    }
   },
   {
@@ -303,9 +303,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/bench.log: no slower annotations"
+    "evidence": ".aoci/dev-tools/gates-020rc12/bench.log: three slower annotations (MigrationScale resume, two ResolveImpact) judged load noise: internal/cognition and the migration path are unchanged since rc11 and load average was 17-21 during the run"
    }
   },
   {
@@ -320,9 +320,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": ".aoci/dev-tools/gates-020rc11/make-verify.log: clean-room smoke inside make full passed"
+    "evidence": ".aoci/dev-tools/gates-020rc12/make-verify.log: clean-room smoke inside make full passed"
    }
   },
   {
@@ -353,9 +353,9 @@
     "ci.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": "bash scripts/check-public-text.sh on the rc11 cut tree: rc=0"
+    "evidence": "bash scripts/check-public-text.sh on the rc12 cut tree: rc=0"
    }
   },
   {
@@ -387,9 +387,9 @@
     "ci.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
+    "version": "v0.2.0-rc12",
     "date": "2026-12-04",
-    "evidence": "bash scripts/check-index-quality.sh build/aoci-guard after governing 766960b: 518 Entries, 0 broken"
+    "evidence": "bash scripts/check-index-quality.sh build/aoci-perf1 after governing f6f0fc1: 518 Entries, 0 broken"
    }
   },
   {

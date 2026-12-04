@@ -2,6 +2,19 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## v0.2.0-rc12
+
+The twelfth 0.2.0 candidate takes the one read-path fix from the large-index
+investigation (#224) into 0.2.0 final; the write-path and inventory work from
+that investigation follows in the first release after final.
+
+- Whole-Index Overview locates every Entry line from one linear pass over each
+  volume instead of rescanning from the start of the volume for each Entry, so
+  `aoci_overview` (including `check_only`) on an index with tens of thousands
+  of Entries no longer spends time quadratic in the Entry count. Delivered
+  bytes, chunk boundaries, cursors, Challenge ordinals and digests, and error
+  codes are unchanged.
+
 ## v0.2.0-rc11
 
 The eleventh 0.2.0 candidate makes the team configuration forward compatible
