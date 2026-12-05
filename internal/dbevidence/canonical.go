@@ -102,7 +102,12 @@ func allStringsUTF8(value reflect.Value) bool {
 
 func canonicalizeTable(table *TableEvidence) error {
 	normalizeDefault := normalizeCatalogText
-	if table.Engine == EngineSQLite {
+	switch table.Engine {
+	case EnginePostgreSQL:
+		// pg_get_expr deparses the stored expression. Newlines inside it
+		// can be part of a SQL literal, so preserve the internal bytes.
+		normalizeDefault = strings.TrimSpace
+	case EngineSQLite:
 		normalizeDefault = normalizeSQLiteDefault
 	}
 	for index := range table.Columns {

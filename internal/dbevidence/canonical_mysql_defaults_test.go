@@ -55,7 +55,7 @@ func TestCanonicalMySQLDefaultKeepsExistingEvidence(t *testing.T) {
 }
 
 func TestCanonicalOtherDefaultExpressionsStillNormalize(t *testing.T) {
-	for _, engine := range []Engine{EnginePostgreSQL, EngineOpenGauss, EngineSQLite} {
+	for _, engine := range []Engine{EngineOpenGauss, EngineSQLite} {
 		t.Run(string(engine), func(t *testing.T) {
 			table := fixtureTable("users")
 			table.Engine = engine
