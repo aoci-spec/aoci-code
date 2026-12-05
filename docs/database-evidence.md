@@ -244,6 +244,13 @@ reader's `search_path` previously left unqualified, such as a sequence in a
 saved Snapshot. If name qualification accounts for the change, accept it once
 with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
 
+PostgreSQL column defaults retain the bytes inside the catalog expression.
+CRLF and LF in a text default now yield different fingerprints. Older
+snapshots remain readable. If a previous capture folded a default to LF, the
+first corrected capture can show drift. Review the new Snapshot before
+accepting its digest. Use the corrected binary on all hosts that read the
+source because an older binary rejects new Evidence with a preserved CRLF.
+
 Partition links are checked when either table is selected. Evidence for the
 selected table still names its parent or child when the other table is
 outside the selection.
