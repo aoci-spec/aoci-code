@@ -2,6 +2,19 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- PostgreSQL column defaults keep the bytes inside the catalog expression
+  instead of folding CRLF to LF, so changing a text default between CRLF and LF
+  now registers as drift (#250, thanks @dayebishouji). Saved Evidence still
+  loads with the same digest; the first corrected capture can show the column
+  as changed once. An older binary rejects newly captured Evidence whose
+  default keeps a CRLF, so update every host that reads the source.
+- The SQLite collector no longer refuses a table with an ordinary column named
+  `conflict`; only `ON` followed by `CONFLICT`, with whitespace or comments
+  between them, is treated as the unsupported clause (#251, thanks
+  @dayebishouji). Evidence for previously supported schemas is unchanged.
+
 ## v0.2.0-rc12
 
 The twelfth 0.2.0 candidate takes the one read-path fix from the large-index
