@@ -380,18 +380,33 @@ func sqliteAffinity(native string) string {
 // SQLite identifiers may start with non-ASCII bytes; case folding is ASCII-only.
 func sqliteDDLTokens(ddl string) map[string]bool {
 	tokens := map[string]bool{}
+	afterOn := false
 	for i := 0; i < len(ddl); {
 		switch {
 		case strings.HasPrefix(ddl[i:], "\uFEFF"):
 			i += len("\uFEFF") // SQLite treats a token-leading UTF-8 BOM as whitespace.
+		case strings.ContainsRune(" \t\r\n\f", rune(ddl[i])):
+			i++
 		case ddl[i] >= 'a' && ddl[i] <= 'z' || ddl[i] >= 'A' && ddl[i] <= 'Z' || ddl[i] == '_' || ddl[i] >= 128:
 			start := i
 			for i < len(ddl) && (ddl[i] >= 'a' && ddl[i] <= 'z' || ddl[i] >= 'A' && ddl[i] <= 'Z' || ddl[i] >= '0' && ddl[i] <= '9' || ddl[i] == '_' || ddl[i] == '$' || ddl[i] >= 128) {
 				i++
 			}
-			tokens[sqliteFold(ddl[start:i])] = true
+			word := sqliteFold(ddl[start:i])
+			// A bare conflict identifier is allowed. Only ON CONFLICT
+			// marks an unsupported clause.
+			if word != "conflict" || afterOn {
+				tokens[word] = true
+			}
+			afterOn = word == "on"
 		default:
-			i, _ = sqliteQuotedOrCommentEnd(ddl, i)
+			end, quoted := sqliteQuotedOrCommentEnd(ddl, i)
+			// Comments act like whitespace. A quoted token or ordinary
+			// byte breaks the two-keyword clause.
+			if quoted || end == i+1 {
+				afterOn = false
+			}
+			i = end
 		}
 	}
 	return tokens
