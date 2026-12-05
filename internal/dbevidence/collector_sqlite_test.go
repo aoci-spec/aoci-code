@@ -198,6 +198,31 @@ func TestSQLiteConnectionDeniesBusinessReadsAndWrites(t *testing.T) {
 	}
 }
 
+func TestSQLiteConflictColumnMatchesQuotedIdentifier(t *testing.T) {
+	var first string
+	for _, identifier := range []string{`"conflict"`, "conflict"} {
+		t.Run(identifier, func(t *testing.T) {
+			root, source := sqliteFixture(t, `CREATE TABLE demo (`+identifier+` TEXT DEFAULT 'ON CONFLICT REPLACE');`)
+			_, snapshot, files, err := NewCollectorAtRoot(root).Snapshot(context.Background(), source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var table TableEvidence
+			if err := decodeStrict(files["database://local/main/demo"], &table); err != nil {
+				t.Fatal(err)
+			}
+			if len(table.Columns) != 1 || table.Columns[0].Name != "conflict" {
+				t.Fatalf("unexpected columns: %+v", table.Columns)
+			}
+			if first == "" {
+				first = snapshot.SourceSnapshotSHA256
+			} else if snapshot.SourceSnapshotSHA256 != first {
+				t.Fatal("quoting the column name changed the Evidence fingerprint")
+			}
+		})
+	}
+}
+
 func TestSQLiteUnsupportedCatalogFailsClosed(t *testing.T) {
 	for name, ddl := range map[string]string{
 		"virtual":         `CREATE VIRTUAL TABLE bad USING fts5(body);`,
@@ -211,6 +236,8 @@ func TestSQLiteUnsupportedCatalogFailsClosed(t *testing.T) {
 		"deferred":        `CREATE TABLE bad (id INTEGER REFERENCES bad(id) DEFERRABLE INITIALLY DEFERRED);`,
 		"strict":          `CREATE TABLE bad (id ANY) STRICT;`,
 		"conflict":        `CREATE TABLE bad (id INT UNIQUE ON CONFLICT REPLACE);`,
+		"block conflict":  `CREATE TABLE bad (id INT UNIQUE ON /* gap */ CoNfLiCt REPLACE);`,
+		"line conflict":   "CREATE TABLE bad (id INT UNIQUE ON -- gap\r\nCONFLICT IGNORE);",
 		"without rowid":   `CREATE TABLE bad (id TEXT PRIMARY KEY) WITHOUT ROWID;`,
 	} {
 		t.Run(name, func(t *testing.T) {
