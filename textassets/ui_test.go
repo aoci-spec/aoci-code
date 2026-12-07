@@ -136,7 +136,7 @@ func TestRefreshReadyMessageRequiresAlignmentProofBeforeOverview(t *testing.T) {
 			if strings.Index(message, "terminal_proof") > strings.Index(message, "Overview") {
 				t.Errorf("%s for %s must put alignment proof before Overview: %q", key, locale, message)
 			}
-			for _, retired := range []string{"Verify", "Check", "Guide"} {
+			for _, retired := range []string{"Verify", "Check", "Guide", "cognition_state=uncertain"} {
 				if strings.Contains(message, retired) {
 					t.Errorf("%s for %s still prescribes %s after the final Apply: %q", key, locale, retired, message)
 				}
