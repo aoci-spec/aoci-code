@@ -23,6 +23,12 @@ All notable public changes to AOCI-CODE will be documented in this file.
   the whole saved Snapshot of a source whose new Evidence keeps such a CRLF, so
   update every host that reads the source. openGauss CHECK expressions still
   fold CRLF.
+- A remove receipt that 0.1.x left behind after removing the same object twice
+  (#255) now closes with one `aoci_remove_entry` for that object, also when the
+  index bytes before both removals were identical and when an earlier 0.2.0
+  candidate already retried it once. The Ledger identity is reused only when
+  the receipt's own terminal event is the first one recorded under it, judged
+  exactly as the Ledger write judges it; otherwise the removal gets its own id.
 
 ## v0.2.0-rc12
 
