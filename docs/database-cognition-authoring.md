@@ -113,9 +113,10 @@ timeouts are deliberately not part of selection identity.
 Because Maintain and Apply run offline against saved and accepted Evidence,
 an aligned Code Apply does not inspect a live database. When a repository has
 an enabled collectable database source and the task may have changed schema
-(entities, migrations, DDL scripts, or ORM AutoMigrate), run read-only
-`aoci database verify --source <id>` before closing (with credentials supplied
-by the host for the command). If `verify` reports drift, run
+(entities, migrations, DDL scripts, or ORM AutoMigrate), run
+`aoci database verify --source <id>` before closing to inspect the database
+read-only (without advancing Baseline; credentials supplied by the host for
+the command). If `verify` reports drift, run
 `aoci database snapshot --source <id>`,
 `aoci database baseline accept --source <id> --snapshot-sha <sha>`, and then
 no-argument `aoci_maintain` to bring Database Cognition up to date; if there is

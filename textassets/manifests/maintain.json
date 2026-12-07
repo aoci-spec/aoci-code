@@ -105,9 +105,9 @@
         "terminal_proof",
         "check_passed",
         "guide_complete",
-        "aoci database verify",
-        "aoci database snapshot",
-        "aoci database baseline accept"
+        "aoci database verify --source <id>",
+        "aoci database snapshot --source <id>",
+        "aoci database baseline accept --source <id> --snapshot-sha <sha>"
       ],
       "locale_anchors": {
         "zh-CN": [

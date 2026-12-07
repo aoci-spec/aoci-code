@@ -997,7 +997,7 @@
   "overview.refresh.not_required": "继续复用当前完整认知；局部不确定时先调查源码，只在必要时使用局部召回。",
   "overview.refresh.source_bound": "继续依据源码和测试完成当前任务。本次刷新尝试已结束，请暂缓完整系统认知声明，并停止自动重试 Overview。",
   "overview.refresh.ready": "checkpoint已经aligned，terminal_proof.aligned=true 即表示首建或维护已对齐完成；不要再次Maintain。这里的认知状态只描述本会话手里的证明与当前索引是否对应，不是出错；仅当要在同一会话继续开发（尤其有子代理参与首建）时，才需要再调用一次完整 aoci_overview，否则由Agent决定下一阶段是否需要普通完整Overview。",
-  "overview.refresh.ready_database": "checkpoint已经aligned，terminal_proof.aligned=true 表示对当前已保存并接受的数据库 Evidence 已对齐完成；若本次改动可能改变库结构（实体、迁移、建表脚本），先只读运行 `aoci database verify --source <id>`（有差异再依次执行 `aoci database snapshot` → `aoci database baseline accept --snapshot-sha <sha>` → 无参 aoci_maintain），否则不要再次Maintain。这里的认知状态只描述本会话手里的证明与当前索引是否对应，不是出错；仅当要在同一会话继续开发（尤其有子代理参与首建）时，才需要再调用一次完整 aoci_overview，否则由Agent决定下一阶段是否需要普通完整Overview。",
+  "overview.refresh.ready_database": "checkpoint已经aligned，terminal_proof.aligned=true 表示对当前已保存并接受的数据库 Evidence 已对齐完成；若本次改动可能改变库结构（实体、迁移、建表脚本），先运行 `aoci database verify --source <id>` 只读检查数据库（不推进 Baseline）（有差异再依次执行 `aoci database snapshot --source <id>` → `aoci database baseline accept --source <id> --snapshot-sha <sha>` → 无参 aoci_maintain），否则不要再次Maintain。这里的认知状态只描述本会话手里的证明与当前索引是否对应，不是出错；仅当要在同一会话继续开发（尤其有子代理参与首建）时，才需要再调用一次完整 aoci_overview，否则由Agent决定下一阶段是否需要普通完整Overview。",
   "overview.refresh.reason_invalid": "不支持宿主刷新原因 %q；只能使用 context_compaction 或 phase_transition",
   "planner.artifact_written": "Artifact 已写入 %s",
   "path.rejected.absolute": "拒绝绝对路径: 只接受仓库相对路径",

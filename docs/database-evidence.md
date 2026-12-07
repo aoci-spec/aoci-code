@@ -180,8 +180,9 @@ AOCI Maintain, Apply, Verify, and Check run offline: they compare only the
 saved Snapshot against the accepted Evidence Baseline and never reconnect to a
 database automatically. When a repository has an enabled collectable database
 source and code changes may have altered the live schema (entities, migrations,
-DDL scripts, or ORM AutoMigrate), run a read-only check before treating task
-closing as finished (with credentials supplied by the host for the command):
+DDL scripts, or ORM AutoMigrate), run `aoci database verify --source <id>`
+before treating task closing as finished to inspect the database read-only
+(without advancing Baseline; credentials supplied by the host for the command):
 
 ```bash
 aoci database verify --source <id>
