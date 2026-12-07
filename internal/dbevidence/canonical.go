@@ -179,9 +179,15 @@ func canonicalizeTable(table *TableEvidence) error {
 		return fmt.Errorf("table %s has duplicate foreign key names", table.ObjectRef)
 	}
 	for index := range table.Checks {
-		table.Checks[index].Name = normalizeCatalogText(table.Checks[index].Name)
-		table.Checks[index].Expression = normalizeCatalogText(table.Checks[index].Expression)
-		if table.Checks[index].Name == "" || table.Checks[index].Expression == "" {
+		check := &table.Checks[index]
+		check.Name = normalizeCatalogText(check.Name)
+		if table.Engine == EnginePostgreSQL {
+			// pg_get_constraintdef can emit literal newline bytes in CHECK.
+			check.Expression = strings.TrimSpace(check.Expression)
+		} else {
+			check.Expression = normalizeCatalogText(check.Expression)
+		}
+		if check.Name == "" || check.Expression == "" {
 			return fmt.Errorf("check constraint is incomplete")
 		}
 	}
