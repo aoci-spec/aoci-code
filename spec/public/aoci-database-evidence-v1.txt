@@ -188,20 +188,21 @@ constraints and indexes sort by name; key/FK columns and index elements retain
 ordinal order; partition children sort by canonical identity; partition
 definitions sort by ordinal. Nil repeated collections encode as empty arrays.
 Catalog text preserves engine syntax, trims surrounding whitespace, and folds
-CRLF to LF. PostgreSQL column defaults keep the internal bytes of the
-catalog-rendered expression and trim surrounding whitespace. SQLite column
-defaults preserve all bytes inside quoted strings and quoted identifiers.
+CRLF to LF. PostgreSQL column defaults and CHECK expressions keep the internal
+bytes of the catalog-rendered expression and trim surrounding whitespace.
+SQLite column defaults preserve all bytes inside quoted strings and quoted
+identifiers.
 In SQL layout and comments, a run of CR before LF folds to one LF.
 MySQL COLUMN_DEFAULT can contain an unquoted literal value. Its
 default_expression preserves that exact UTF-8 value, including surrounding
 whitespace and CRLF. It is never rewritten or quoted by a SQL parser or heuristic.
 
 Previously saved PostgreSQL, MySQL, and SQLite Evidence remains readable with
-its existing bytes and digests. A fresh capture corrects an affected default,
-changing its columns, table, and source fingerprints through the existing
-snapshot/accept workflow.
+its existing bytes and digests. A fresh capture corrects an affected default
+or CHECK expression, changing its component, table, and source fingerprints
+through the existing snapshot/accept workflow.
 No JSON field or version changes. A pre-fix binary rejects newly saved Evidence
-containing a preserved default that its canonicalizer would trim or fold, as
+containing a preserved value that its canonicalizer would trim or fold, as
 non-canonical Evidence. Use the corrected binary on every host reading that
 source; an in-flight authoring batch bound to earlier Evidence must be replanned
 when its Evidence changes. No saved Evidence or accepted Baseline is rewritten
