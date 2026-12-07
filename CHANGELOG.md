@@ -29,6 +29,12 @@ All notable public changes to AOCI-CODE will be documented in this file.
   candidate already retried it once. The Ledger identity is reused only when
   the receipt's own terminal event is the first one recorded under it, judged
   exactly as the Ledger write judges it; otherwise the removal gets its own id.
+- When a database source holds an orphan table Entry, or a disabled source
+  still holds Entries, next to missing or stale tables, the Database cognition
+  `next_action` (in `governance.database_cognition` and an explicit
+  `scope=database` Maintain) now says to review those findings, matching the
+  stop Maintain reports, instead of telling the host to call Maintain again.
+  Found by a real-host test of rc12.
 
 ## v0.2.0-rc12
 

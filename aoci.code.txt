@@ -452,7 +452,7 @@ types.go[CG7T]: F:Defines Database bootstrap evidence, preview, recovery, result
 
 ===/<repository>/internal/dbcognition/===
 receipt.go[CG7M]: F:Selects evidence-bounded Database cognition candidates and persists or validates their deterministic complete-batch receipt | R:code:internal/dbcognition/state.go,code:internal/dbevidence/store.go,code:internal/jsonstrict/duplicate.go | A:BuildPlan,PreparePlan,PublishPlan,ValidateSubmission,SaveReceipt,LoadReceipt | S:Identity binds the Database Volume SHA and table Evidence; pages fit the Evidence gate and the transport budget; a short submission answers database_candidate_batch_incomplete naming missing tables
-state.go[CG7M]: F:Derives Database cognition alignment from Volume, evidence, and binding state | R:- | A:- | S:Only the accepted snapshot counts, bindings matching source, version, table, Entry digests; a collector-less source blocks nothing, nor a disabled one no table Entry depends on
+state.go[CG7M]: F:Derives Database cognition alignment from Volume, evidence, and binding state | R:- | A:- | S:Only the accepted snapshot counts, bindings match every digest; collector-less sources block nothing, nor disabled ones without Entries; next_action: Evidence, then orphan/disabled review, Maintain
 types.go[CG7S]: F:Defines Database cognition assessments, evidence-bound receipts and candidates, batch plans, bindings, and submission identities | R:code:internal/dbcognition/state.go,code:internal/dbcognition/receipt.go | A:Assessment,Receipt,Candidate,Plan,Submission | S:-
 
 ===/<repository>/internal/hooks/===
