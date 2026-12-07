@@ -39,7 +39,7 @@ func TestVolumeRemoveReceiptVersionProtectsOlderReaders(t *testing.T) {
 }
 
 func TestVolumeRemoveLedgerIdentityRecovery(t *testing.T) {
-	for _, mode := range []string{"historical removal", "legacy completed", "same removal conflict"} {
+	for _, mode := range []string{"historical removal", "historical removal same volume text", "legacy completed", "v2 same removal conflict"} {
 		t.Run(mode, func(t *testing.T) {
 			root := buildVolumeRepo(t, true, false)
 			if err := os.Remove(filepath.Join(root, "main.go")); err != nil {
@@ -56,19 +56,33 @@ func TestVolumeRemoveLedgerIdentityRecovery(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, ".aoci", "baseline.json"), []byte(plan.baselinePostimage), 0o644); err != nil {
 				t.Fatal(err)
 			}
+			legacyID := removeTransactionID(root, "code:main.go")
 			old := ledger.Event{Op: "remove_entry", Source: ledger.SourceAgent, Result: ledger.ResultOK, AppliedCount: 1,
-				RecoveryTransactionID: removeTransactionID(root, "code:main.go"), PreIndexSHA256: plan.indexHash,
+				RecoveryTransactionID: legacyID, PreIndexSHA256: plan.indexHash,
 				PostIndexSHA256: indexTextHash(plan.newText), IndexSHA256: indexTextHash(plan.newText), BaselineSHA256: plan.baselinePostSHA256}
-			if mode == "historical removal" {
+			switch mode {
+			case "historical removal":
 				old.PreIndexSHA256, old.PostIndexSHA256 = strings.Repeat("a", 64), strings.Repeat("b", 64)
-			} else if mode == "same removal conflict" {
+			case "historical removal same volume text":
+				old.BaselineSHA256 = strings.Repeat("c", 64)
+			case "v2 same removal conflict":
+				receipt, err := loadRemoveRecovery(root, "code:main.go")
+				if err != nil {
+					t.Fatal(err)
+				}
+				receipt.Version = 2
+				receipt.LedgerTransactionID = strings.Repeat("d", 64)
+				if err := saveRemoveRecovery(root, *receipt); err != nil {
+					t.Fatal(err)
+				}
+				old.RecoveryTransactionID = receipt.LedgerTransactionID
 				old.BaselineSHA256 = strings.Repeat("c", 64)
 			}
 			ledger.Append(root, true, old)
 			_, fail = ApplyRemoveEntry(root, "code:main.go", ledger.SourceAgent, true, false)
-			if mode == "same removal conflict" {
+			if mode == "v2 same removal conflict" {
 				if fail == nil || !strings.Contains(fail.Msg, "remove_ledger_completion_failed") || len(pendingRemoveReceipts(t, root)) != 1 {
-					t.Fatalf("same removal conflict was not retained: %+v", fail)
+					t.Fatalf("v2 same removal conflict was not retained: %+v", fail)
 				}
 				return
 			}
@@ -83,11 +97,17 @@ func TestVolumeRemoveLedgerIdentityRecovery(t *testing.T) {
 				}
 			}
 			want := 1
-			if mode == "historical removal" {
+			if mode == "historical removal" || mode == "historical removal same volume text" {
 				want = 2
 			}
-			if len(removals) != want || (want == 2 && removals[0].RecoveryTransactionID == removals[1].RecoveryTransactionID) {
-				t.Fatalf("terminal events: %+v", removals)
+			if len(removals) != want {
+				t.Fatalf("terminal events count=%d want=%d: %+v", len(removals), want, removals)
+			}
+			if want == 2 && (removals[0].RecoveryTransactionID == removals[1].RecoveryTransactionID || removals[1].RecoveryTransactionID == legacyID) {
+				t.Fatalf("new terminal event must not reuse legacy id %s: %+v", legacyID, removals)
+			}
+			if want == 1 && removals[0].RecoveryTransactionID != legacyID {
+				t.Fatalf("completed legacy receipt must reuse legacy id %s: %+v", legacyID, removals)
 			}
 		})
 	}

@@ -485,15 +485,34 @@ func removeTransactionID(root, key string) string {
 }
 
 // The receipt path names the object; the ledger identity must name this removal.
-func volumeRemoveTransactionID(root string, recovery removeRecovery) string {
+// For a legacy version-1 receipt, reuse legacyID only when the ledger already
+// holds this receipt's exact terminal event (matching every field compared by
+// cognitiontxn.EnsureLedger's terminalEventEqual); otherwise derive the v2 ID
+// so a distinct earlier removal of the same object or entry text never triggers
+// a false terminal_event_conflict.
+func volumeRemoveTransactionID(root, source string, recovery removeRecovery) string {
 	if recovery.LedgerTransactionID != "" {
 		return recovery.LedgerTransactionID
 	}
 	legacyID := removeTransactionID(root, recovery.Rel)
+	expected := ledger.Event{
+		Op:                    "remove_entry",
+		Source:                source,
+		Result:                ledger.ResultOK,
+		AppliedCount:          1,
+		RecoveryTransactionID: legacyID,
+		PreIndexSHA256:        recovery.PreIndexSHA256,
+		PostIndexSHA256:       recovery.PostIndexSHA256,
+		IndexSHA256:           recovery.PostIndexSHA256,
+		BaselineSHA256:        recovery.BaselinePostSHA256,
+	}
 	events, _ := ledger.Recent(root, 0)
 	for _, event := range events {
-		if event.Op == "remove_entry" && event.RecoveryTransactionID == legacyID &&
-			event.PreIndexSHA256 == recovery.PreIndexSHA256 && event.PostIndexSHA256 == recovery.PostIndexSHA256 {
+		if event.Op == expected.Op && event.RecoveryTransactionID == expected.RecoveryTransactionID &&
+			event.Result == expected.Result && (expected.Source == "" || event.Source == expected.Source) &&
+			event.AppliedCount == expected.AppliedCount && event.RecoveredCount == expected.RecoveredCount &&
+			event.BaselineSHA256 == expected.BaselineSHA256 && event.IndexSHA256 == expected.IndexSHA256 &&
+			event.PreIndexSHA256 == expected.PreIndexSHA256 && event.PostIndexSHA256 == expected.PostIndexSHA256 {
 			return legacyID
 		}
 	}

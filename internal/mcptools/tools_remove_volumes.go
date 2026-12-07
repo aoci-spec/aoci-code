@@ -230,7 +230,7 @@ func volumeRemovePlanFromRecovery(root string, loaded *cognitionRepoCtx, asset *
 		objectRef: recovery.ObjectRef, volumeID: recovery.VolumeID, guardSHA256: recovery.GuardSHA256,
 		evidenceIdentity: recovery.EvidenceIdentity, baselinePreSHA256: recovery.BaselinePreSHA256,
 		baselinePostSHA256: recovery.BaselinePostSHA256, baselinePostimage: recovery.BaselinePostimage,
-		ledgerTransactionID: volumeRemoveTransactionID(root, *recovery),
+		ledgerTransactionID: recovery.LedgerTransactionID,
 	}
 }
 
@@ -468,6 +468,15 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 		}
 	}
 	transactionID := plan.ledgerTransactionID
+	if transactionID == "" && plan.resumingReceipt {
+		transactionID = volumeRemoveTransactionID(root, source, removeRecovery{
+			Rel:                plan.objectRef,
+			PreIndexSHA256:     plan.indexHash,
+			PostIndexSHA256:    indexTextHash(plan.newText),
+			BaselinePreSHA256:  plan.baselinePreSHA256,
+			BaselinePostSHA256: plan.baselinePostSHA256,
+		})
+	}
 	if transactionID == "" {
 		var nonce [32]byte
 		if _, err := rand.Read(nonce[:]); err != nil {
