@@ -402,7 +402,11 @@
     "a release aoci binary, its accompanying README, and a local real repository clone"
    ],
    "runs_in": [],
-   "last_verified": null
+   "last_verified": {
+    "version": "v0.2.0-rc12",
+    "date": "2026-12-07",
+    "evidence": "day2 on RuoYi-Vue-Plus with a MySQL source, Claude Code host: verify/check aligned, database verify unchanged=82, 0 human interventions, 4 Maintain, 2 update batches; 7 frictions triaged, the one defect fixed in 5e4cef8, wording in 903660b"
+   }
   }
  ]
 }
