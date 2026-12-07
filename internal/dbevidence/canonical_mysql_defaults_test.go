@@ -54,21 +54,17 @@ func TestCanonicalMySQLDefaultKeepsExistingEvidence(t *testing.T) {
 	}
 }
 
-func TestCanonicalOtherDefaultExpressionsStillNormalize(t *testing.T) {
-	for _, engine := range []Engine{EngineOpenGauss, EngineSQLite} {
-		t.Run(string(engine), func(t *testing.T) {
-			table := fixtureTable("users")
-			table.Engine = engine
-			value := "  1\r\n+ 2  "
-			table.Columns[0].DefaultExpression = &value
-			canonical, _, _, _, err := CanonicalTable(table)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := canonical.Columns[0].DefaultExpression; got == nil || *got != "1\n+ 2" {
-				t.Fatalf("existing SQL expression normalization changed: %v", got)
-			}
-		})
+func TestCanonicalSQLiteDefaultStillNormalizesSQLLayout(t *testing.T) {
+	table := fixtureTable("users")
+	table.Engine = EngineSQLite
+	value := "  1\r\n+ 2  "
+	table.Columns[0].DefaultExpression = &value
+	canonical, _, _, _, err := CanonicalTable(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := canonical.Columns[0].DefaultExpression; got == nil || *got != "1\n+ 2" {
+		t.Fatalf("SQLite default normalization changed: %+v", canonical.Columns[0])
 	}
 }
 

@@ -228,10 +228,19 @@ func snapshotHashes(snapshot Snapshot) map[string]string {
 }
 
 func TestCanonicalPostgreSQLDefaultPreservesInternalBytes(t *testing.T) {
+	assertCanonicalDefaultPreservesInternalBytes(t, EnginePostgreSQL)
+}
+
+func TestCanonicalOpenGaussDefaultPreservesInternalBytes(t *testing.T) {
+	assertCanonicalDefaultPreservesInternalBytes(t, EngineOpenGauss)
+}
+
+func assertCanonicalDefaultPreservesInternalBytes(t *testing.T, engine Engine) {
+	t.Helper()
 	makeEvidence := func(value string) (string, ComponentHashes) {
 		t.Helper()
 		input := fixtureTable("users")
-		input.Engine = EnginePostgreSQL
+		input.Engine = engine
 		input.Columns[0].DefaultExpression = &value
 		table, data, digest, hashes, err := CanonicalTable(input)
 		if err != nil {
@@ -250,12 +259,12 @@ func TestCanonicalPostgreSQLDefaultPreservesInternalBytes(t *testing.T) {
 		}
 		_, again, againDigest, againHashes, err := CanonicalTable(reloaded)
 		if err != nil || string(again) != string(data) || againDigest != digest || againHashes != hashes {
-			t.Fatalf("reloading PostgreSQL Evidence changed its encoding: %v", err)
+			t.Fatalf("reloading %s Evidence changed its encoding: %v", engine, err)
 		}
 		return digest, hashes
 	}
 
-	// LF and CRLF in PostgreSQL's deparsed string literal produce different data.
+	// LF and CRLF in a deparsed string literal produce different data.
 	lf, lfHashes := makeEvidence("  'one''two\nthree'::text  ")
 	crlf, crlfHashes := makeEvidence("  'one''two\r\nthree'::text  ")
 	if lf == crlf || lfHashes.Columns == crlfHashes.Columns {
