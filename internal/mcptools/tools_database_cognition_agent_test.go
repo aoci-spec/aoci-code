@@ -591,6 +591,108 @@ func TestDatabaseOrphanUsesExplicitAuditableRemoveWithoutDatabaseAccess(t *testi
 	}
 }
 
+func TestDatabaseOrphanBesideMissingAndStaleAlignsMaintainAndAssessmentNextAction(t *testing.T) {
+	previousLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { _ = textassets.SetActiveLocale(previousLocale) })
+
+	for _, tc := range []struct {
+		name string
+		edit func([]dbevidence.TableEvidence) []dbevidence.TableEvidence
+		want func(summary dbcognition.Summary) bool
+	}{
+		{
+			name: "orphan_plus_missing",
+			edit: func(tables []dbevidence.TableEvidence) []dbevidence.TableEvidence {
+				out := make([]dbevidence.TableEvidence, 0, len(tables))
+				for _, table := range tables {
+					if table.ObjectRef != "database://pgtemp/aoci_d0/documents" {
+						out = append(out, table)
+					}
+				}
+				out = append(out, agentTable(dbevidence.EnginePostgreSQL, "pgtemp", "postgres", "aoci_d0", "audit_logs", []string{"id", "event_name"}, nil))
+				return out
+			},
+			want: func(s dbcognition.Summary) bool { return s.Orphan == 1 && s.Missing == 1 && s.Stale == 0 },
+		},
+		{
+			name: "orphan_plus_stale",
+			edit: func(tables []dbevidence.TableEvidence) []dbevidence.TableEvidence {
+				out := make([]dbevidence.TableEvidence, 0, len(tables)-1)
+				mutatedOne := false
+				for _, table := range tables {
+					if table.ObjectRef == "database://pgtemp/aoci_d0/documents" {
+						continue
+					}
+					if !mutatedOne {
+						table.Columns = append(append([]dbevidence.Column{}, table.Columns...), dbevidence.Column{Ordinal: len(table.Columns) + 1, Name: "nickname", NativeType: "text", CanonicalType: "text", Nullable: true})
+						mutatedOne = true
+					}
+					out = append(out, table)
+				}
+				return out
+			},
+			want: func(s dbcognition.Summary) bool { return s.Orphan == 1 && s.Stale == 1 && s.Missing == 0 },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, tablesBySource, _ := buildDatabaseAgentNativeRepo(t)
+			session := connectMCPClient(t, root)
+			initial := decodeDatabaseMaintain(t, toolCall(t, session, "aoci_maintain", map[string]any{"scope": cognition.ScopeDatabase}))
+			if initial.Plan == nil {
+				t.Fatal("fixture did not produce Database authoring targets")
+			}
+			if output := callVolumeTool(t, session, "aoci_update_entry", databaseAgentBatchArguments(t, initial.Plan, databaseAgentEntries(false))); !strings.Contains(output, `"status":"applied"`) {
+				t.Fatalf("initial Database fixture did not align: %s", output)
+			}
+
+			mutated := tc.edit(append([]dbevidence.TableEvidence{}, tablesBySource["pgtemp"]...))
+			writeAgentSourceEvidence(t, root, agentSourceManifest(dbevidence.EnginePostgreSQL), mutated)
+
+			// 1) Ordinary no-argument Maintain stops for the Database orphan; its embedded
+			// governance.database_cognition.next_action must agree (review_database_cognition_findings,
+			// not call_no_argument_aoci_maintain_for_current_machine_batch).
+			maintainText := callVolumeTool(t, session, "aoci_maintain", map[string]any{})
+			var maintain volumeMaintainResult
+			if err := json.Unmarshal([]byte(maintainText), &maintain); err != nil {
+				t.Fatal(err)
+			}
+			if maintain.Status != autoStatusStopped || maintain.NextAction != machinecontract.MaintainActionExplicitOrphanRemove {
+				t.Fatalf("no-arg maintain did not block on orphan: status=%q next_action=%q", maintain.Status, maintain.NextAction)
+			}
+			if maintain.Governance == nil || !tc.want(maintain.Governance.DatabaseCognition.Summary) {
+				t.Fatalf("unexpected database_cognition summary: %#v", maintain.Governance)
+			}
+			if maintain.Governance.DatabaseCognition.NextAction != machinecontract.DatabaseCognitionActionReviewFindings {
+				t.Fatalf("governance.database_cognition.next_action = %q, want %q",
+					maintain.Governance.DatabaseCognition.NextAction, machinecontract.DatabaseCognitionActionReviewFindings)
+			}
+
+			// 2) Explicit scope=database Maintain also stops with review_database_cognition_findings.
+			dbMaintain := decodeDatabaseMaintain(t, toolCall(t, session, "aoci_maintain", map[string]any{"scope": cognition.ScopeDatabase}))
+			if dbMaintain.Status != autoStatusStopped || dbMaintain.NextAction != machinecontract.DatabaseCognitionActionReviewFindings ||
+				dbMaintain.Assessment.NextAction != machinecontract.DatabaseCognitionActionReviewFindings {
+				t.Fatalf("scope=database maintain mismatch: status=%q next=%q assessment.next=%q",
+					dbMaintain.Status, dbMaintain.NextAction, dbMaintain.Assessment.NextAction)
+			}
+
+			// 3) After removing the orphan explicitly, remaining missing/stale work routes back to Maintain.
+			if _, fail := ApplyRemoveEntry(root, "database://pgtemp/aoci_d0/documents", "agent", true, false); fail != nil {
+				t.Fatalf("remove orphan failed: %+v", fail)
+			}
+			afterText := callVolumeTool(t, session, "aoci_maintain", map[string]any{})
+			var after volumeMaintainResult
+			if err := json.Unmarshal([]byte(afterText), &after); err != nil {
+				t.Fatal(err)
+			}
+			if after.Status != autoStatusRepairRequired || after.Governance == nil ||
+				after.Governance.DatabaseCognition.NextAction != machinecontract.DatabaseCognitionActionMaintain {
+				t.Fatalf("after orphan removal, missing/stale should route to Maintain: status=%q db_next=%q",
+					after.Status, after.Governance.DatabaseCognition.NextAction)
+			}
+		})
+	}
+}
+
 func toolCall(t *testing.T, session *mcp.ClientSession, name string, arguments map[string]any) *mcp.CallToolResult {
 	t.Helper()
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: arguments})
