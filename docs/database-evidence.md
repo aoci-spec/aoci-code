@@ -174,6 +174,29 @@ the status page point at that call. In other modes the Guide binds
 the status page uses that command for bootstrap. Either way the status page
 suggests snapshots for sources whose Evidence is missing or invalid.
 
+### After code changes affect database schema
+
+AOCI Maintain, Apply, Verify, and Check run offline: they compare only the
+saved Snapshot against the accepted Evidence Baseline and never reconnect to a
+database automatically. When a repository has an enabled collectable database
+source and code changes may have altered the live schema (entities, migrations,
+DDL scripts, or ORM AutoMigrate), run a read-only check before treating task
+closing as finished (with credentials supplied by the host for the command):
+
+```bash
+aoci database verify --source <id>
+```
+
+If `verify` reports schema drift, capture and accept the fresh snapshot, then
+run no-argument `aoci_maintain` to update Database Cognition:
+
+```bash
+aoci database snapshot --source <id>
+aoci database baseline accept --source <id> --snapshot-sha <sha>
+```
+
+If `verify` reports no drift, task closing is complete.
+
 ## SQLite collector
 
 The initial collector uses the pure Go ncruces driver and supports ordinary

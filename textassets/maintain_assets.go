@@ -9,6 +9,7 @@ const (
 	ContractMaintainActionApplyRemaining           ID = "contracts/maintain/actions/apply-remaining"
 	ContractMaintainActionApplyDuplicate           ID = "contracts/maintain/actions/apply-duplicate"
 	ContractMaintainActionApplyFinalProof          ID = "contracts/maintain/actions/apply-final-proof"
+	ContractMaintainActionApplyFinalProofDatabase  ID = "contracts/maintain/actions/apply-final-proof-database"
 	ContractMaintainActionApplyDuplicateFinalProof ID = "contracts/maintain/actions/apply-duplicate-final-proof"
 	ContractMaintainActionUpdateRepair             ID = "contracts/maintain/actions/update-repair"
 	ContractMaintainActionUpdateStopped            ID = "contracts/maintain/actions/update-stopped"

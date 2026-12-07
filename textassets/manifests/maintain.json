@@ -94,6 +94,31 @@
       }
     },
     {
+      "id": "contracts/maintain/actions/apply-final-proof-database",
+      "kind": "contract",
+      "path": "contracts/maintain/actions/apply-final-proof-database.txt",
+      "description": "Final Volumes Apply action when an enabled collectable database source is present, qualifying offline Evidence alignment before closing",
+      "used_by": "internal/mcptools/tools_auto_result.go:autoApplyNextAction",
+      "protocol_tokens": [
+        "remaining=0",
+        "aoci_maintain",
+        "terminal_proof",
+        "check_passed",
+        "guide_complete",
+        "aoci database verify",
+        "aoci database snapshot",
+        "aoci database baseline accept"
+      ],
+      "locale_anchors": {
+        "zh-CN": [
+          "已保存并接受的数据库 Evidence",
+          "不得再次调用",
+          "正式认知写入",
+          "终态证明"
+        ]
+      }
+    },
+    {
       "id": "contracts/maintain/actions/apply-duplicate-final-proof",
       "kind": "contract",
       "path": "contracts/maintain/actions/apply-duplicate-final-proof.txt",

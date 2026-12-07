@@ -17,7 +17,7 @@ func TestRenderAutoResultKeepsCriticalZeroCounts(t *testing.T) {
 		Aligned:    true,
 		Receipt:    cognitionReceipt{},
 		Metrics:    autoMetrics{},
-		NextAction: autoApplyNextAction(false, true, 0, 0, false),
+		NextAction: autoApplyNextAction(false, true, 0, 0, false, false),
 	})
 	assertAutoMachineCounts(t, raw, 0, 0, 0, 0, 0)
 	for _, field := range []string{

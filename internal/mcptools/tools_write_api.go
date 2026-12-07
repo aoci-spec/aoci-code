@@ -732,6 +732,7 @@ func handleMCPUpdateBatchReviewed(
 		textassets.ContractMaintainActionApplyRemaining,
 		textassets.ContractMaintainActionApplyDuplicate,
 		textassets.ContractMaintainActionApplyFinalProof,
+		textassets.ContractMaintainActionApplyFinalProofDatabase,
 		textassets.ContractMaintainActionApplyDuplicateFinalProof,
 		textassets.ContractMaintainActionAligned,
 	); err != nil {
@@ -1130,6 +1131,7 @@ func handleMCPUpdateBatchReviewed(
 			applied,
 			duplicate,
 			formalWritesStarted,
+			alignment.hasDatabaseEvidence,
 		),
 		Optimization:  optimization,
 		TerminalProof: alignment.terminalProof,
@@ -1168,7 +1170,7 @@ func handleMCPUpdateBatchReviewed(
 			result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
 		}
 	}
-	applyAutoRefreshOutcome(&result, refreshSession, alignment.semanticRemaining > 0)
+	applyAutoRefreshOutcome(&result, refreshSession, alignment.semanticRemaining > 0, alignment.hasDatabaseEvidence)
 	if optimizationContext == nil && alignment.transportBudget > 0 {
 		return textResult(renderBoundedApplyResult(result, alignment.findings, alignment.transportBudget))
 	}

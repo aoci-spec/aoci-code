@@ -21,6 +21,7 @@ var afterAutoAlignmentVolumesRead = func(string) {}
 
 type autoApplyAlignment struct {
 	aligned             bool
+	hasDatabaseEvidence bool
 	remaining           int
 	semanticRemaining   int
 	findings            []string
@@ -31,6 +32,10 @@ type autoApplyAlignment struct {
 	nextCommands        []string
 	snapshotLockFailure string
 	transportBudget     int
+}
+
+func hasCollectableDatabaseEvidence(facts *volumegovernance.Facts) bool {
+	return facts != nil && facts.DatabaseEvidence.State != "" && facts.DatabaseEvidence.State != "not_applicable"
 }
 
 func inspectAutoAlignment(root, mcpServiceVersion string, outcome *AtomicBatchOutcome, wantProof bool) autoApplyAlignment {
@@ -62,6 +67,7 @@ func inspectAutoAlignment(root, mcpServiceVersion string, outcome *AtomicBatchOu
 		result.terminalProof = proof
 		result.aligned = proof.Aligned
 		if proof.Aligned {
+			result.hasDatabaseEvidence = hasCollectableDatabaseEvidence(facts)
 			result.semanticRemaining = 0
 			codebatch.ClearSoloBuild(root)
 			result.rootOverview = rootOverviewInvitation(loaded, facts)

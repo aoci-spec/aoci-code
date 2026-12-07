@@ -219,7 +219,7 @@ type autoResult struct {
 	Optimization            *cognitionOptimizationStatus `json:"optimization,omitempty"`
 }
 
-func applyAutoRefreshOutcome(result *autoResult, session *cognitionRefreshSession, hasPendingSemanticWork bool) {
+func applyAutoRefreshOutcome(result *autoResult, session *cognitionRefreshSession, hasPendingSemanticWork, hasDatabaseEvidence bool) {
 	if result == nil || session == nil {
 		return
 	}
@@ -228,7 +228,7 @@ func applyAutoRefreshOutcome(result *autoResult, session *cognitionRefreshSessio
 	result.RefreshStatus = status
 	result.RefreshReasons = reasons
 	if result.Aligned && status == machinecontract.RefreshStatusReadyForOverview {
-		result.NextAction = refreshNextAction(status)
+		result.NextAction = refreshNextAction(status, hasDatabaseEvidence)
 	}
 }
 
@@ -292,6 +292,7 @@ func autoApplyNextAction(
 	applied,
 	duplicateApplies int,
 	formalWritesStarted bool,
+	hasDatabaseEvidence bool,
 ) string {
 	if !aligned {
 		return mcpContract(
@@ -302,6 +303,11 @@ func autoApplyNextAction(
 		if applied == 0 && duplicateApplies > 0 && !formalWritesStarted {
 			return mcpContract(
 				textassets.ContractMaintainActionApplyDuplicateFinalProof,
+			)
+		}
+		if hasDatabaseEvidence {
+			return mcpContract(
+				textassets.ContractMaintainActionApplyFinalProofDatabase,
 			)
 		}
 		return mcpContract(

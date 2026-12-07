@@ -65,6 +65,8 @@ func TestMaintainFinalApplyActionsRequireBilingualTerminalProof(t *testing.T) {
 	}{
 		{DefaultLocale, ContractMaintainActionApplyFinalProof, false},
 		{LegacyLocale, ContractMaintainActionApplyFinalProof, false},
+		{DefaultLocale, ContractMaintainActionApplyFinalProofDatabase, false},
+		{LegacyLocale, ContractMaintainActionApplyFinalProofDatabase, false},
 		{DefaultLocale, ContractMaintainActionApplyDuplicateFinalProof, true},
 		{LegacyLocale, ContractMaintainActionApplyDuplicateFinalProof, true},
 	}

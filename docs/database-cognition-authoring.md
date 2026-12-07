@@ -108,6 +108,19 @@ engine, database name, namespaces, and include/exclude filters. Reusing a
 unavailable and invalidates its candidate. Credential environment names and
 timeouts are deliberately not part of selection identity.
 
+### After code changes affect database schema
+
+Because Maintain and Apply run offline against saved and accepted Evidence,
+an aligned Code Apply does not inspect a live database. When a repository has
+an enabled collectable database source and the task may have changed schema
+(entities, migrations, DDL scripts, or ORM AutoMigrate), run read-only
+`aoci database verify --source <id>` before closing (with credentials supplied
+by the host for the command). If `verify` reports drift, run
+`aoci database snapshot --source <id>`,
+`aoci database baseline accept --source <id> --snapshot-sha <sha>`, and then
+no-argument `aoci_maintain` to bring Database Cognition up to date; if there is
+no drift, closing is complete.
+
 ## Batching and atomicity
 
 Targets sort by canonical `object_ref`. A page is bounded by object count, the

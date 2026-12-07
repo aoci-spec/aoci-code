@@ -138,6 +138,7 @@ func (session *cognitionRefreshSession) bindVolumeGovernanceSnapshot(
 
 type semanticChangeFacts struct {
 	baselineSHA256         string
+	hasDatabaseEvidence    bool
 	Count                  int    `json:"semantic_change_count"`
 	Threshold              int    `json:"semantic_change_threshold"`
 	PathSetSHA256          string `json:"semantic_change_paths_sha256"`
@@ -671,7 +672,7 @@ func (session *cognitionRefreshSession) evaluateRefresh(
 	if status == machinecontract.RefreshStatusReadyForOverview {
 		recall = cognitionRecallFull
 	}
-	nextAction, guidance := refreshNextAction(status), ""
+	nextAction, guidance := refreshNextAction(status, facts.hasDatabaseEvidence), ""
 	if input.CheckOnly && status == machinecontract.RefreshStatusNotRequired && !reliable {
 		nextAction = mcpMessage("overview.refresh.source_bound")
 		guidance = machinecontract.OverviewDeliveryGuidanceSourceBound
@@ -719,13 +720,16 @@ func pendingRefreshStatus(aligned, hasPendingSemanticWork, stable bool) string {
 	}
 }
 
-func refreshNextAction(status string) string {
+func refreshNextAction(status string, hasDatabaseEvidence bool) string {
 	switch status {
 	case machinecontract.RefreshStatusDeferredUntilStable:
 		return mcpMessage("overview.refresh.deferred")
 	case machinecontract.RefreshStatusRequired:
 		return mcpMessage("overview.refresh.maintain_required")
 	case machinecontract.RefreshStatusReadyForOverview:
+		if hasDatabaseEvidence {
+			return mcpMessage("overview.refresh.ready_database")
+		}
 		return mcpMessage("overview.refresh.ready")
 	default:
 		return mcpMessage("overview.refresh.not_required")

@@ -539,7 +539,7 @@ func handleRootOverviewUpdate(root, mcpServiceVersion string, in rootOverviewIn,
 		Metrics: metrics, Findings: machineFindings{}, RetryScope: []string{}, NextAction: "none",
 		TerminalProof: proof, RootOverviewResult: written,
 	}
-	applyAutoRefreshOutcome(&result, refreshSession, hasPendingSemantic)
+	applyAutoRefreshOutcome(&result, refreshSession, hasPendingSemantic, hasCollectableDatabaseEvidence(facts))
 	return rootOverviewProgressFields(textResult(renderAutoResult(result)), recovered)
 }
 
