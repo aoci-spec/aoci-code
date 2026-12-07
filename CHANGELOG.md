@@ -35,6 +35,17 @@ All notable public changes to AOCI-CODE will be documented in this file.
   `scope=database` Maintain) now says to review those findings, matching the
   stop Maintain reports, instead of telling the host to call Maintain again.
   Found by a real-host test of rc12.
+- Wording from the rc12 real-host test, before 0.2.0 final. With a database
+  source configured, the final Apply no longer reads as if nothing is left:
+  it says alignment covers the accepted Evidence only and gives the read-only
+  `aoci database verify --source <id>` check, then snapshot, accept, and
+  Maintain on drift; the AGENTS template and database docs say the same. The
+  aligned replies no longer claim `cognition_state=uncertain` only means the
+  index was not read. A Maintain stopped on a `database://` orphan names
+  `aoci_remove_entry`. The README flowchart no longer says a person accepts
+  the Evidence hash. A Host that saves a call's complete output to a file
+  while folding it inline has not truncated it: reading that file to the end
+  counts as received.
 
 ## v0.2.0-rc12
 
