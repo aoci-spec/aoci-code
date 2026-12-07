@@ -718,7 +718,7 @@ AOCI-CODE 可以将数据库结构纳入同一套认知和演进治理，但访�
 显式 database 命令
   → 只读 PostgreSQL/MySQL/openGauss 系统目录，或以只读方式打开的 SQLite 文件
   → Canonical Schema Evidence
-  → 人工接受 Evidence Hash
+  → 显式接受 Evidence Hash（aoci database baseline accept；auto 模式下由 Agent 按 Guide 执行）
   → 宿主模型根据完整证据创作表级 FRAS
   → Cognition 与 Evidence 绑定后进入受治理 Apply
 ```

@@ -743,7 +743,7 @@ AOCI-CODE can bring database structure under the same index and the same governa
 Explicit database command
   → Read-only PostgreSQL/MySQL/openGauss system catalogs, or a SQLite file opened read-only
   → Canonical schema evidence
-  → Human acceptance of the evidence hash
+  → Explicit acceptance of the evidence hash (aoci database baseline accept; in auto mode the Agent runs it per Guide)
   → The host model writes table-level FRAS from complete evidence
   → Entries are bound to the evidence and enter governed apply
 ```
