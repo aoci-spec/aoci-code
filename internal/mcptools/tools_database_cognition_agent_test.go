@@ -554,6 +554,12 @@ func TestDatabaseOrphanUsesExplicitAuditableRemoveWithoutDatabaseAccess(t *testi
 	if !found || maintain.NextAction != "explicit_orphan_remove_or_resolve_blocker" {
 		t.Fatalf("Database orphan was not returned as an explicit action: %#v", maintain)
 	}
+	joinedInstructions := strings.Join(maintain.Instructions, "\n")
+	for _, want := range []string{"aoci_remove_entry", `{"path": "<object_ref>"}`, "aoci_maintain", "aoci_update_entry", "removals"} {
+		if !strings.Contains(joinedInstructions, want) {
+			t.Fatalf("Database orphan blocked instructions missing %q: %#v", want, maintain.Instructions)
+		}
+	}
 	rootBefore := volumeFileText(t, root, "aoci.txt")
 	metaBefore := volumeFileText(t, root, "aoci.meta.txt")
 	codeBefore := volumeFileText(t, root, "aoci.code.txt")

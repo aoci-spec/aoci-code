@@ -600,6 +600,9 @@ func finishVolumeMaintainResult(root string, loaded *cognitionRepoCtx, result *v
 		if instructionErr != nil {
 			return failResult(&Fail{Code: errInternal, Msg: "volume_authoring_contract_invalid"})
 		}
+		if result.NextAction == machinecontract.MaintainActionExplicitOrphanRemove && hasDatabaseOrphanCandidate(result.OrphanRemovals) {
+			result.Instructions = append(result.Instructions, mcpMessage("maintain.database_orphan_remove_instruction"))
+		}
 	}
 	if len(result.Candidates) > 0 {
 		// Whichever arm was taken, a response that names candidates carries the
@@ -1053,6 +1056,15 @@ func databaseOrphans(orphans []string) []string {
 		}
 	}
 	return result
+}
+
+func hasDatabaseOrphanCandidate(orphans []string) bool {
+	for _, orphan := range orphans {
+		if strings.HasPrefix(orphan, "database://") {
+			return true
+		}
+	}
+	return false
 }
 
 // blockedNextAction names the blocker a stopped Maintain wants cleared. The

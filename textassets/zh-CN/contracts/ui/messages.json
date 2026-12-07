@@ -943,6 +943,7 @@
   "maintain.finish_parallel_wave": "完成当前波次：请已领取兄弟批的会话提交各自的批次，并用 batch_id 调用 aoci_maintain 领取尚未交付的兄弟批。最后一个兄弟批的 Apply 会指明如何继续或结束。",
   "maintain.parallel_siblings_instruction": "code_plan.siblings 列出了同一计划下另外 %d 个批次。把每个交给一个独立的 Agent 会话（子代理）：它调用 aoci_maintain {batch_id, include_instructions: true}，写好该批次后用 aoci_update_entry 提交；所有兄弟批次都应用后再调用一次 Maintain。宿主开不了子代理时不要停下也不要询问：写完当前批次并提交，再调用 aoci_maintain。",
   "maintain.orphan_removals_instruction": "orphan_remove_candidates 列出的是文件已不存在或已离开 Index 角色的条目。在同一次 aoci_update_entry 调用里用 removals 删除它们，路径照列表每项一条；没有要创作的条目时单独提交 removals 即可。删除在批次事务里完成，Apply 的 terminal_proof 随后报告 aligned。",
+  "maintain.database_orphan_remove_instruction": "对 orphan_remove_candidates 中列出的每个 database:// 孤儿，调用 aoci_remove_entry {\"path\": \"<object_ref>\"}，然后调用无参 aoci_maintain；Code 孤儿改为放进 aoci_update_entry 的 removals。",
   "mcp.human_approval.hint.preview_path": "请给出暂停的 aoci scope activate 保存在仓库 .aoci 目录下的 preview.json。",
   "mcp.observe_review.acknowledged": "已记录对 %d 个 observe 文件的复核。再调用一次 aoci_maintain 领取剩下的工作。",
   "mcp.observe_review.acknowledged_aligned": "已记录对 %d 个 observe 文件的复核，仓库已经对齐：terminal_proof 带回了结论，本次任务的认知收尾已完成，不需要再调用。",
