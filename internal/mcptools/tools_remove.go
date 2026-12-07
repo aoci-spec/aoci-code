@@ -484,37 +484,42 @@ func removeTransactionID(root, key string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(filepath.Base(removeRecoveryPath(root, key)), "remove-"), ".json")
 }
 
+// volumeRemoveTerminalEvent is the terminal Ledger event a Volume removal
+// records; commitVolumeRemove writes it and volumeRemoveTransactionID predicts
+// it, so both build it here.
+func volumeRemoveTerminalEvent(source, transactionID string, recovery removeRecovery) ledger.Event {
+	return ledger.Event{Op: "remove_entry", Source: source, Result: ledger.ResultOK, AppliedCount: 1,
+		RecoveryTransactionID: transactionID, PreIndexSHA256: recovery.PreIndexSHA256,
+		PostIndexSHA256: recovery.PostIndexSHA256, IndexSHA256: recovery.PostIndexSHA256,
+		BaselineSHA256: recovery.BaselinePostSHA256}
+}
+
 // The receipt path names the object; the ledger identity must name this removal.
-// For a legacy version-1 receipt, reuse legacyID only when the ledger already
-// holds this receipt's exact terminal event (matching every field compared by
-// cognitiontxn.EnsureLedger's terminalEventEqual); otherwise derive the v2 ID
-// so a distinct earlier removal of the same object or entry text never triggers
-// a false terminal_event_conflict.
+// A receipt that carries the path-derived legacy id is treated like a version-1
+// receipt with no id: 0.2.0-rc9 to rc12 rewrote a version-1 receipt to version 2
+// with that id before the Ledger step, and only a resumed version-1 receipt can
+// carry it, because a fresh removal uses a random id and the v2 derivation is
+// domain-prefixed. For such a receipt the legacy id is reused only when the
+// first Ledger event under it is this receipt's own terminal event, judged
+// exactly as cognitiontxn.EnsureLedger judges it; otherwise an earlier, distinct
+// removal of the same object owns that id (#255) and the v2 id is derived. A
+// receipt resumed from another source than the one that wrote its event gets
+// the v2 id and a second terminal event; the Ledger is non-authoritative.
 func volumeRemoveTransactionID(root, source string, recovery removeRecovery) string {
-	if recovery.LedgerTransactionID != "" {
+	legacyID := removeTransactionID(root, recovery.Rel)
+	if recovery.LedgerTransactionID != "" && recovery.LedgerTransactionID != legacyID {
 		return recovery.LedgerTransactionID
 	}
-	legacyID := removeTransactionID(root, recovery.Rel)
-	expected := ledger.Event{
-		Op:                    "remove_entry",
-		Source:                source,
-		Result:                ledger.ResultOK,
-		AppliedCount:          1,
-		RecoveryTransactionID: legacyID,
-		PreIndexSHA256:        recovery.PreIndexSHA256,
-		PostIndexSHA256:       recovery.PostIndexSHA256,
-		IndexSHA256:           recovery.PostIndexSHA256,
-		BaselineSHA256:        recovery.BaselinePostSHA256,
-	}
+	expected := volumeRemoveTerminalEvent(source, legacyID, recovery)
 	events, _ := ledger.Recent(root, 0)
 	for _, event := range events {
-		if event.Op == expected.Op && event.RecoveryTransactionID == expected.RecoveryTransactionID &&
-			event.Result == expected.Result && (expected.Source == "" || event.Source == expected.Source) &&
-			event.AppliedCount == expected.AppliedCount && event.RecoveredCount == expected.RecoveredCount &&
-			event.BaselineSHA256 == expected.BaselineSHA256 && event.IndexSHA256 == expected.IndexSHA256 &&
-			event.PreIndexSHA256 == expected.PreIndexSHA256 && event.PostIndexSHA256 == expected.PostIndexSHA256 {
+		if event.Op != expected.Op || event.RecoveryTransactionID != legacyID {
+			continue
+		}
+		if cognitiontxn.TerminalEventEqual(event, expected) {
 			return legacyID
 		}
+		break
 	}
 	digest := sha256.Sum256([]byte("volume-remove/v2\x00" + recovery.Rel + "\x00" + recovery.PreIndexSHA256 + "\x00" + recovery.PostIndexSHA256 + "\x00" + recovery.BaselinePreSHA256 + "\x00" + recovery.BaselinePostSHA256))
 	return hex.EncodeToString(digest[:])

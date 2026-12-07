@@ -20,7 +20,6 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/index"
-	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 )
@@ -468,7 +467,7 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 		}
 	}
 	transactionID := plan.ledgerTransactionID
-	if transactionID == "" && plan.resumingReceipt {
+	if plan.resumingReceipt && (transactionID == "" || transactionID == removeTransactionID(root, plan.objectRef)) {
 		transactionID = volumeRemoveTransactionID(root, source, removeRecovery{
 			Rel:                plan.objectRef,
 			PreIndexSHA256:     plan.indexHash,
@@ -572,10 +571,7 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 	// A removal changes what work is left: a build one session was marked as
 	// working alone is judged afresh by the next Maintain.
 	codebatch.ClearSoloBuild(root)
-	event := ledger.Event{Op: "remove_entry", Source: source, Result: ledger.ResultOK, AppliedCount: 1,
-		RecoveryTransactionID: transactionID, PreIndexSHA256: recovery.PreIndexSHA256,
-		PostIndexSHA256: recovery.PostIndexSHA256, IndexSHA256: recovery.PostIndexSHA256,
-		BaselineSHA256: recovery.BaselinePostSHA256}
+	event := volumeRemoveTerminalEvent(source, transactionID, recovery)
 	if err := cognitiontxn.EnsureLedger(root, plan.rc.cfg.LedgerEnabled, event); err != nil {
 		return &Fail{Code: errInternal, Msg: "remove_ledger_completion_failed: " + localeSafeWriteDetail(err.Error()),
 			Hint: writeMessage("remove.hint.retry_recovery")}

@@ -473,6 +473,13 @@ func EnsureLedger(root string, enabled bool, expected ledger.Event) error {
 	return fmt.Errorf("cognition_transaction_ledger_terminal_event_missing")
 }
 
+// TerminalEventEqual is the comparison EnsureLedger uses to decide whether a
+// recorded event is the expected terminal event. Callers that must predict
+// EnsureLedger's verdict use it rather than a copy, so the two cannot drift.
+func TerminalEventEqual(actual, expected ledger.Event) bool {
+	return terminalEventEqual(actual, expected)
+}
+
 func terminalEventEqual(actual, expected ledger.Event) bool {
 	return actual.Result == expected.Result && actual.Source == expected.Source &&
 		actual.AppliedCount == expected.AppliedCount && actual.RecoveredCount == expected.RecoveredCount &&
