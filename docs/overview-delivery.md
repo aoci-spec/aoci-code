@@ -109,8 +109,14 @@ Memory, source, Spec, direct `aoci.txt`, historical sessions, and local AOCI
 reads are prohibited as cognition supplements. Each Chunk is requested in its own
 tool call: several Chunks fetched in one script and printed together are the
 usual cause of a truncated Chunk, and a smaller `chunk_tokens` does not cure
-that. A Chunk the Host truncated is requested once more with the same cursor;
-the server returns the identical bytes and `chunk_sha256` proves it. Only when
+that. When a Host collapses inline tool output for display while saving that call's
+complete output to a per-call file, reading that file through its end
+(including the chunk-end marker) counts as received rather than truncated: do
+not stop, lower `chunk_tokens`, or ask the model to hash the spilled file
+itself (a pseudoterminal may normalize line endings). Integrity is still proved
+by `host_delivery_confirmation` and Attestation. Only when bytes are genuinely
+missing with no complete carrier is the same cursor requested once more; the
+server returns the identical bytes and `chunk_sha256` proves it. Only when
 that single Chunk is truncated again does the Agent stop, and the user may set
 a smaller valid `overview_delivery.chunk_tokens` value and restart. AOCI does
 not detect Host capacity or shrink Chunks automatically.
