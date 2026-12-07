@@ -103,9 +103,9 @@ func allStringsUTF8(value reflect.Value) bool {
 func canonicalizeTable(table *TableEvidence) error {
 	normalizeDefault := normalizeCatalogText
 	switch table.Engine {
-	case EnginePostgreSQL:
-		// pg_get_expr deparses the stored expression. Newlines inside it
-		// can be part of a SQL literal, so preserve the internal bytes.
+	case EnginePostgreSQL, EngineOpenGauss:
+		// Both collectors use pg_get_expr. Newlines inside its output can
+		// be part of a SQL literal, so preserve the internal bytes.
 		normalizeDefault = strings.TrimSpace
 	case EngineSQLite:
 		normalizeDefault = normalizeSQLiteDefault

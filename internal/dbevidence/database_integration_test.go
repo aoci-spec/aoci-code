@@ -490,6 +490,58 @@ func openGaussRunProfileAcceptance(t *testing.T, databaseDSN, readerDSN, partial
 		t.Fatalf("openGauss blockchain schema did not fail closed: snapshot=%+v files=%d err=%v", unsupported, len(unsupportedFiles), err)
 	}
 	assertBaselineUnchanged(t, root, baselineBytes)
+
+	t.Run("default literal line endings", func(t *testing.T) {
+		assertOpenGaussDefaultLiteralLineEndings(t, database, collector, source)
+	})
+}
+
+func assertOpenGaussDefaultLiteralLineEndings(t *testing.T, database *sql.DB, collector *Collector, source SourceConfig) {
+	t.Helper()
+	execIntegrationSQL(t, database, []string{
+		`CREATE SCHEMA aoci_og_defaults`,
+		`CREATE TABLE aoci_og_defaults.messages (body text DEFAULT E'first\nsecond')`,
+		`GRANT USAGE ON SCHEMA aoci_og_defaults TO aoci_og_reader`,
+		`GRANT SELECT ON aoci_og_defaults.messages TO aoci_og_reader`,
+	})
+	source.Namespaces = []string{"aoci_og_defaults"}
+	ctx := context.Background()
+	manifest, lf, files, err := collector.Snapshot(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	baseline, baselineBytes := acceptRealSnapshot(t, root, manifest, lf, files)
+
+	execIntegrationSQL(t, database, []string{
+		`ALTER TABLE aoci_og_defaults.messages ALTER COLUMN body SET DEFAULT E'first\r\nsecond'`,
+	})
+	nextManifest, crlf, files, err := collector.Snapshot(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := CompareSnapshot(crlf, baseline, true)
+	if report.Summary != (DriftSummary{Changed: 1}) || report.SourceIdentityChanged || lf.SourceSnapshotSHA256 == crlf.SourceSnapshotSHA256 {
+		t.Fatalf("changing openGauss default literal line endings did not register as drift: %+v", report)
+	}
+	if got := report.Items[0].ChangedComponents; !reflect.DeepEqual(got, []string{"columns"}) {
+		t.Fatalf("unexpected changed components: %v", got)
+	}
+	var table TableEvidence
+	if err := decodeStrict(files["database://"+source.SourceID+"/aoci_og_defaults/messages"], &table); err != nil {
+		t.Fatal(err)
+	}
+	if got := table.Columns[0].DefaultExpression; got == nil || !strings.Contains(*got, "first\r\nsecond") {
+		t.Fatalf("Evidence did not retain the catalog default: %+v", table.Columns[0])
+	}
+	if err := WriteSnapshot(root, nextManifest, crlf, files); err != nil {
+		t.Fatal(err)
+	}
+	_, loaded, exists, err := LoadSnapshot(root, source.SourceID)
+	if err != nil || !exists || loaded.SourceSnapshotSHA256 != crlf.SourceSnapshotSHA256 {
+		t.Fatalf("corrected Evidence did not round-trip: exists=%t err=%v", exists, err)
+	}
+	assertBaselineUnchanged(t, root, baselineBytes)
 }
 
 func assertOpenGaussCatalogProfileDefaults(t *testing.T, database *sql.DB) {
