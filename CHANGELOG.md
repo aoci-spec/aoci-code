@@ -2,7 +2,14 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
-## Unreleased
+## v0.2.0-rc13
+
+The thirteenth 0.2.0 candidate carries the defect fixes found while rc12 was
+under observation: four Database Evidence fixes from contributors, the
+remaining 0.1.x remove-receipt case from #255, and the one defect a real-host
+day-2 test of rc12 turned up. It also takes the wording that test showed
+was steering models wrong, so a database-backed project is not told it is
+done before its schema has been checked.
 
 - PostgreSQL column defaults keep the bytes inside the catalog expression
   instead of folding CRLF to LF, so changing a text default between CRLF and LF
