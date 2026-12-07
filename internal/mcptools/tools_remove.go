@@ -394,8 +394,11 @@ func closeSupersededRemove(root, source string, p *removePlan, objectAbsent func
 		return nil
 	}
 	key := p.receiptKey()
-	transactionID := removeTransactionID(root, key) + "-superseded-" + shortSHA(recovery.PreIndexSHA256)
-	if recovery.LedgerTransactionID != "" {
+	legacyID := removeTransactionID(root, key)
+	transactionID := legacyID + "-superseded-" + shortSHA(recovery.PreIndexSHA256)
+	// A stored legacy id is a version-1 receipt rewritten by rc9-rc12, not an
+	// identity of this removal, so it keeps the version-1 spelling (#255).
+	if recovery.LedgerTransactionID != "" && recovery.LedgerTransactionID != legacyID {
 		transactionID = recovery.LedgerTransactionID + "-superseded"
 	}
 	event := ledger.Event{Op: "remove_entry", Source: source, Result: ledger.ResultOK, RecoveredCount: 1, DuplicateApplies: 1,

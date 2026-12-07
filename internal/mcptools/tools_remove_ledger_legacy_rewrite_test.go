@@ -120,6 +120,9 @@ func TestVolumeRemoveLegacyReceiptFollowsFirstLedgerEvent(t *testing.T) {
 	if pending := pendingRemoveReceipts(t, root); len(pending) != 0 {
 		t.Fatalf("receipt left behind: %v", pending)
 	}
+	if events := removeEvents(t, root); len(events) != 3 || events[2].RecoveryTransactionID == legacy {
+		t.Fatalf("want a third event under a fresh id after the historical one wins, got %+v", events)
+	}
 }
 
 // The receipt's own event written by the CLI does not match a resume through
