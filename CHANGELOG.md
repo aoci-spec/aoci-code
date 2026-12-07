@@ -14,6 +14,15 @@ All notable public changes to AOCI-CODE will be documented in this file.
   `conflict`; only `ON` followed by `CONFLICT`, with whitespace or comments
   between them, is treated as the unsupported clause (#251, thanks
   @dayebishouji). Evidence for previously supported schemas is unchanged.
+- openGauss column defaults (#252) and PostgreSQL CHECK expressions (#253)
+  get the same treatment as PostgreSQL defaults: the bytes inside the catalog
+  expression are kept, so a CRLF/LF-only change registers as drift, and a
+  literal containing `\r\r\n` no longer makes the snapshot fail to save (thanks
+  @dayebishouji). Saved Evidence still loads with the same digest; the first
+  corrected capture can show the table as changed once. An older binary rejects
+  the whole saved Snapshot of a source whose new Evidence keeps such a CRLF, so
+  update every host that reads the source. openGauss CHECK expressions still
+  fold CRLF.
 
 ## v0.2.0-rc12
 

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-05T12:36:39Z",
+  "updated_at": "2026-12-07T04:37:17Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -65,9 +65,9 @@
     },
     "CHANGELOG.md": {
       "role": "index",
-      "sha256": "118df74532e093ff49f22ab049a1296417bd7184a90be8e8c1962d4db68cbdcf",
-      "size": 283433,
-      "normalized_sha256": "118df74532e093ff49f22ab049a1296417bd7184a90be8e8c1962d4db68cbdcf"
+      "sha256": "f232f2197bdb3935594bc18e33f359bc893d22e7f426f17a0bdcb291353e1e48",
+      "size": 284067,
+      "normalized_sha256": "f232f2197bdb3935594bc18e33f359bc893d22e7f426f17a0bdcb291353e1e48"
     },
     "CODE_OF_CONDUCT.md": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "aa53e9c5ee47c2e2c3f61add069cf7afdd7cc0a78cb95729773223702ff9ed0f",
-      "size": 252558,
-      "normalized_sha256": "aa53e9c5ee47c2e2c3f61add069cf7afdd7cc0a78cb95729773223702ff9ed0f"
+      "sha256": "397f2610506c66c73aecfa18d240adb3321fc7ce40bab225b2851fee8b57c1c6",
+      "size": 252567,
+      "normalized_sha256": "397f2610506c66c73aecfa18d240adb3321fc7ce40bab225b2851fee8b57c1c6"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -209,9 +209,9 @@
     },
     "docs/database-evidence.md": {
       "role": "index",
-      "sha256": "fabace110ba42e356f264001605f1f00475648d01e9dd24d62d230575bdbbe15",
-      "size": 27004,
-      "normalized_sha256": "fabace110ba42e356f264001605f1f00475648d01e9dd24d62d230575bdbbe15"
+      "sha256": "2413799ea5ddc59c3061d931ce561fdce181eaa3b5f72effd8260d5fb9f42126",
+      "size": 27485,
+      "normalized_sha256": "2413799ea5ddc59c3061d931ce561fdce181eaa3b5f72effd8260d5fb9f42126"
     },
     "docs/engine-library.md": {
       "role": "index",
@@ -3720,26 +3720,26 @@
     },
     "internal/dbevidence/canonical.go": {
       "role": "index",
-      "sha256": "8d4f1a2fc33a3c804c9dd32328449f5f3df809ab9388de36164678cb27a1d8f8",
-      "size": 17725,
-      "normalized_sha256": "8d4f1a2fc33a3c804c9dd32328449f5f3df809ab9388de36164678cb27a1d8f8",
-      "format_sha256": "8d4f1a2fc33a3c804c9dd32328449f5f3df809ab9388de36164678cb27a1d8f8",
+      "sha256": "7be5c50c2f68036fea5920d7be2b7e2dd572791a4c933886aa7f4c32e65d9edd",
+      "size": 17869,
+      "normalized_sha256": "7be5c50c2f68036fea5920d7be2b7e2dd572791a4c933886aa7f4c32e65d9edd",
+      "format_sha256": "7be5c50c2f68036fea5920d7be2b7e2dd572791a4c933886aa7f4c32e65d9edd",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/canonical_mysql_defaults_test.go": {
       "role": "observe",
-      "sha256": "d8ae8a18d755da85eaf8763ac36efe65364ba6100e323448ed52b2a4677d22c3",
-      "size": 3140,
-      "normalized_sha256": "d8ae8a18d755da85eaf8763ac36efe65364ba6100e323448ed52b2a4677d22c3",
-      "format_sha256": "d8ae8a18d755da85eaf8763ac36efe65364ba6100e323448ed52b2a4677d22c3",
+      "sha256": "62b753ff93655145913a438007ef8131105f75eb05feaab2dd9333f9c42eaf96",
+      "size": 3014,
+      "normalized_sha256": "62b753ff93655145913a438007ef8131105f75eb05feaab2dd9333f9c42eaf96",
+      "format_sha256": "62b753ff93655145913a438007ef8131105f75eb05feaab2dd9333f9c42eaf96",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/canonical_test.go": {
       "role": "observe",
-      "sha256": "ab9f8c6ab1f6af7f8890593db85308796f3f0d86c4aed47b5d46c204f7892529",
-      "size": 9945,
-      "normalized_sha256": "ab9f8c6ab1f6af7f8890593db85308796f3f0d86c4aed47b5d46c204f7892529",
-      "format_sha256": "ab9f8c6ab1f6af7f8890593db85308796f3f0d86c4aed47b5d46c204f7892529",
+      "sha256": "6350f7067ce05ac51b288ddccc5b806fb31e6a3e9de0b7544a6fdd7532250949",
+      "size": 10229,
+      "normalized_sha256": "6350f7067ce05ac51b288ddccc5b806fb31e6a3e9de0b7544a6fdd7532250949",
+      "format_sha256": "6350f7067ce05ac51b288ddccc5b806fb31e6a3e9de0b7544a6fdd7532250949",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/catalog_object.go": {
@@ -3872,10 +3872,10 @@
     },
     "internal/dbevidence/database_integration_test.go": {
       "role": "observe",
-      "sha256": "c81bb9a94a9e3e96777e4fbce5dc8076402105a01e281c17976753113ddde248",
-      "size": 72312,
-      "normalized_sha256": "c81bb9a94a9e3e96777e4fbce5dc8076402105a01e281c17976753113ddde248",
-      "format_sha256": "c81bb9a94a9e3e96777e4fbce5dc8076402105a01e281c17976753113ddde248",
+      "sha256": "32a28f5557d1267101376de480046d8ad848dc012f6130dd6463d6667fd9d491",
+      "size": 74559,
+      "normalized_sha256": "32a28f5557d1267101376de480046d8ad848dc012f6130dd6463d6667fd9d491",
+      "format_sha256": "32a28f5557d1267101376de480046d8ad848dc012f6130dd6463d6667fd9d491",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/drift.go": {
@@ -3940,6 +3940,14 @@
       "size": 1892,
       "normalized_sha256": "d690bd1c4d23b8fdab3efb8b9cb48a42b071f38be52217f78e730bd3329a917a",
       "format_sha256": "d690bd1c4d23b8fdab3efb8b9cb48a42b071f38be52217f78e730bd3329a917a",
+      "format_kind": "gofmt"
+    },
+    "internal/dbevidence/postgresql_check_integration_test.go": {
+      "role": "observe",
+      "sha256": "ad2e9a751654a9bf54a886a593b0a8695e422595a648f988dfeb968341565724",
+      "size": 3256,
+      "normalized_sha256": "ad2e9a751654a9bf54a886a593b0a8695e422595a648f988dfeb968341565724",
+      "format_sha256": "ad2e9a751654a9bf54a886a593b0a8695e422595a648f988dfeb968341565724",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/postgresql_default_integration_test.go": {
@@ -8484,9 +8492,9 @@
     },
     "spec/public/aoci-database-evidence-v1.txt": {
       "role": "index",
-      "sha256": "67de6371bb4c1d8a4e2a693c15ff35c79de79975b9d3ff03cd507e83fbc67c85",
-      "size": 23909,
-      "normalized_sha256": "67de6371bb4c1d8a4e2a693c15ff35c79de79975b9d3ff03cd507e83fbc67c85"
+      "sha256": "60b51aae8e8ad020de6a529e3947c736a0dd590436cfe4f7bbe2d9d828143273",
+      "size": 23987,
+      "normalized_sha256": "60b51aae8e8ad020de6a529e3947c736a0dd590436cfe4f7bbe2d9d828143273"
     },
     "spec/public/aoci-database-table-fras-v1.txt": {
       "role": "index",
