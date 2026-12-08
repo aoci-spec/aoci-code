@@ -4,6 +4,16 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- Clarify closing guidance in `aoci_rules` and the `AGENTS.md` template so they
+  say to wait until the task's final stable state before calling `aoci_maintain`
+  to start closing (rather than maintaining file by file), then follow the
+  returned next steps until aligned and stop once aligned—avoiding the
+  contradiction where a single-call phrasing clashed with multi-batch closing
+  or database orphan removal. Both READMEs also note that
+  `aoci database source access --source <id> --json` returns
+  `connection_string_example` for the engine when the credential environment
+  variable is unset, so binary-release users do not need separate repository
+  docs to see the DSN format.
 - openGauss CHECK expressions now keep the bytes inside the catalog
   expression, as PostgreSQL ones already do, so a CRLF/LF-only change
   registers as drift and a literal containing `\r\r\n` no longer makes the
