@@ -84,6 +84,15 @@ func handleVolumeOverview(
 		// The store could not retain the proof this call carries: the entry is
 		// gone and the inner v1 cursor continues on the live path below.
 		selected = entry.id
+	} else if input.Cursor != "" {
+		if input.CheckOnly {
+			return errResult(errBadArgs, "overview_cursor_requires_full_delivery", "")
+		}
+		if input.HostConfirmation == nil && input.ModelAttestation == nil && !isValidOverviewV1CursorSyntax(input.Cursor) {
+			refreshSession.noteContinuationRejection(owner, nil, "overview_cursor_invalid")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_cursor_invalid", "")
+			return errResult(errBadArgs, "overview_cursor_invalid", "")
+		}
 	}
 	// Proof halves reuse only a complete delivery owned by this Host session.
 	if !input.CheckOnly && input.Cursor == "" && (input.HostConfirmation != nil || input.ModelAttestation != nil) {
@@ -352,6 +361,8 @@ func handleVolumeOverview(
 		// v1 cursor stays and continuation re-runs governance as before.
 		if err := refreshSession.deliveries.put(entry); err != nil {
 			guard, entry = nil, nil
+		} else {
+			renderCtx.DeliveryID = entry.id
 		}
 	}
 	if guard != nil {

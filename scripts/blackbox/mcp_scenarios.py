@@ -368,6 +368,9 @@ def group_a():
         a3_cases = [
             ("id_flip", ":".join(id_parts), "overview_session_unavailable_restart_required"),
             ("mac_flip", ":".join(mac_parts), "overview_cursor_chain_mismatch"),
+            ("uppercase_mac", ":".join([parts[0], parts[1], parts[2], parts[3].upper()]), "overview_cursor_invalid"),
+            ("uppercase_prefix", "V2:" + cur2[3:], "overview_cursor_invalid"),
+            ("leading_space", " " + cur2, "overview_cursor_invalid"),
             ("truncated", ":".join(parts[:-1]), "overview_cursor_invalid"),
             ("extra_segment", cur2 + ":extra", "overview_cursor_invalid"),
             ("legacy_7part", legacy_7part, "overview_cursor_invalid"),
@@ -380,7 +383,7 @@ def group_a():
             if not (is_rejection(ct, cerr) and want_code in ct):
                 a3_failed.append(f"{cname}({ct[:60]})")
         record(g, "A3.tampered-prev-sha", "PASS" if not a3_failed else "FAIL",
-               f"v2 compact cursor (len={len(cur2)}<=60) rejected id_flip, mac_flip, truncated, extra_segment, legacy_7part"
+               f"v2 compact cursor (len={len(cur2)}<=60) rejected id_flip, mac_flip, uppercase_mac, uppercase_prefix, leading_space, truncated, extra_segment, legacy_7part"
                if not a3_failed else f"failed={a3_failed}")
     else:
         sha_parts = parts.copy()

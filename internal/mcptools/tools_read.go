@@ -211,6 +211,15 @@ func registerReadTools(
 						return errResult(errBadArgs, "overview_delta_requires_volumes_v1", "")
 					}
 					repository := loaded.legacyRepo()
+					if input.Cursor != "" && !input.CheckOnly && input.HostConfirmation == nil && input.ModelAttestation == nil && !isValidOverviewV1CursorSyntax(input.Cursor) {
+						currentReceipt := newCognitionReceipt(
+							root, mcpServiceVersion, repository.text, cognitionScopeRepositoryFull,
+						)
+						owner := volumeOwner(request)
+						refreshSession.noteContinuationRejection(owner, nil, "overview_cursor_invalid")
+						recordOverviewContinuationRejected(root, repository.cfg.LedgerEnabled, currentReceipt.IndexSHA256, "", 0, 0, "overview_cursor_invalid", "")
+						return errResult(errBadArgs, "overview_cursor_invalid", "")
+					}
 
 					semantic, semanticFail := inspectSemanticChanges(root, repository)
 					if semanticFail != nil {

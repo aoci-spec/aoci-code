@@ -843,9 +843,37 @@ func encodeOverviewCursor(identity string, chunkTokens, nextOrdinal int, previou
 	return identity + ":" + strconv.Itoa(chunkTokens) + ":" + strconv.Itoa(nextOrdinal) + ":" + previousSHA
 }
 
+func isLowerHex(value string, exactLen int) bool {
+	if len(value) != exactLen {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidOverviewV1CursorSyntax(cursor string) bool {
+	if cursor == "start" {
+		return true
+	}
+	parts := strings.Split(cursor, ":")
+	if len(parts) != 4 || !isLowerHex(parts[0], 64) || !isLowerHex(parts[3], 64) {
+		return false
+	}
+	if _, err := strconv.Atoi(parts[1]); err != nil {
+		return false
+	}
+	ordinal, err := strconv.Atoi(parts[2])
+	return err == nil && ordinal >= 1
+}
+
 func decodeOverviewCursor(cursor, currentIdentity string, currentTokens int) (int, string, error) {
 	parts := strings.Split(cursor, ":")
-	if len(parts) != 4 {
+	if len(parts) != 4 || !isLowerHex(parts[0], 64) {
 		return 0, "", fmt.Errorf("overview_cursor_invalid")
 	}
 	if parts[0] != currentIdentity {
@@ -859,7 +887,7 @@ func decodeOverviewCursor(cursor, currentIdentity string, currentTokens int) (in
 		return 0, "", fmt.Errorf("overview_chunk_tokens_changed")
 	}
 	ordinal, err := strconv.Atoi(parts[2])
-	if err != nil || ordinal < 1 || len(parts[3]) != 64 {
+	if err != nil || ordinal < 1 || !isLowerHex(parts[3], 64) {
 		return 0, "", fmt.Errorf("overview_cursor_invalid")
 	}
 	return ordinal, parts[3], nil

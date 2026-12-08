@@ -196,11 +196,15 @@ func FuzzOverviewCursorChain(f *testing.F) {
 		v2Entry.secret[i] = byte(i + 1)
 	}
 	issuedV2 := map[string]string{}
+	f.Add("v2:0123456789abcdef:46:73ee1eC754869469A29AB9Bd0AeCB4fe")
 	for _, legacyCursor := range chain {
 		if legacyCursor == "" {
 			continue
 		}
-		v2Cursor := v2Entry.cursor(legacyCursor)
+		v2Cursor, err := v2Entry.cursor(legacyCursor)
+		if err != nil {
+			f.Fatalf("v2Entry.cursor(%q): %v", legacyCursor, err)
+		}
 		if len(v2Cursor) > 60 || len(v2Cursor) > machinecontract.OverviewDeliveryCursorMaxBytes {
 			f.Fatalf("v2 cursor exceeds compact bound: len=%d cursor=%q", len(v2Cursor), v2Cursor)
 		}
@@ -211,6 +215,10 @@ func FuzzOverviewCursorChain(f *testing.F) {
 			f.Add(v2Parts[0] + ":" + v2Parts[1][:len(v2Parts[1])-1] + "0:" + v2Parts[2] + ":" + v2Parts[3])
 			f.Add(v2Parts[0] + ":" + v2Parts[1] + ":1:" + v2Parts[3])
 			f.Add(v2Cursor[:len(v2Cursor)-1] + "0")
+			f.Add(v2Parts[0] + ":" + v2Parts[1] + ":" + v2Parts[2] + ":" + strings.ToUpper(v2Parts[3]))
+			f.Add("V2:" + v2Cursor[3:])
+			f.Add(" " + v2Cursor)
+			f.Add(v2Cursor[:len(v2Cursor)-2])
 			f.Add(strings.Join(v2Parts[:3], ":"))
 			f.Add(v2Cursor + ":extra")
 			f.Add("v2:" + v2Entry.id + ":" + legacyCursor + ":" + strings.Repeat("a", 64))

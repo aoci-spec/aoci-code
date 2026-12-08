@@ -90,6 +90,14 @@ func (store *volumeDeliveryStore) put(entry *volumeDelivery) error {
 		delete(store.entries, oldest.id)
 		store.bytes -= oldest.bytes
 	}
+	for _, exists := store.entries[entry.id]; exists; _, exists = store.entries[entry.id] {
+		nonce := make([]byte, overviewDeliveryV2IDBytes)
+		if _, err := rand.Read(nonce); err != nil {
+			return err
+		}
+		entry.id = hex.EncodeToString(nonce)
+		entry.ctx.DeliveryID = entry.id
+	}
 	entry.created, entry.touched = now, now
 	store.entries[entry.id] = entry
 	store.bytes += entry.bytes
@@ -258,12 +266,12 @@ func newVolumeDelivery(owner volumeDeliveryOwner, ctx overviewRenderContext, gua
 	return entry, nil
 }
 
-func (entry *volumeDelivery) cursor(legacy string) string {
+func (entry *volumeDelivery) cursor(legacy string) (string, error) {
 	parts := strings.Split(legacy, ":")
-	if len(parts) != 4 {
-		return legacy
+	if len(parts) != 4 || parts[2] == "" {
+		return "", fmt.Errorf("overview_session_cursor_invalid")
 	}
-	return entry.cursorForOrdinal(parts[2])
+	return entry.cursorForOrdinal(parts[2]), nil
 }
 
 func (entry *volumeDelivery) cursorForOrdinal(nextOrdinal string) string {
@@ -279,6 +287,9 @@ func (entry *volumeDelivery) decode(cursor string) (string, error) {
 	}
 	parts := strings.Split(cursor, ":")
 	if len(parts) != overviewDeliveryV2Parts || parts[0] != machinecontract.OverviewDeliverySessionPrefix || parts[1] != entry.id {
+		return "", fmt.Errorf("overview_cursor_invalid")
+	}
+	if !isLowerHex(parts[3], 2*overviewDeliveryV2MACBytes) {
 		return "", fmt.Errorf("overview_cursor_invalid")
 	}
 	signature, err := hex.DecodeString(parts[3])
@@ -336,7 +347,11 @@ func rewriteVolumeCursor(delivery *overviewRendered, entry *volumeDelivery) erro
 		return err
 	}
 	if next, ok := metadata["next_cursor"].(string); ok && next != "" {
-		metadata["next_cursor"] = entry.cursor(next)
+		compact, err := entry.cursor(next)
+		if err != nil {
+			return err
+		}
+		metadata["next_cursor"] = compact
 	}
 	encoded, err := json.Marshal(metadata)
 	if err != nil {
