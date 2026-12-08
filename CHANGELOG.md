@@ -4,6 +4,14 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- Clarify database credential and close-out wording (`database.error.credential_env_missing`,
+  `apply-final-proof-database`, `overview.refresh.ready_database`, `AGENTS.md`
+  templates, READMEs, and database docs) so when `aoci database verify` cannot
+  run due to a missing credential environment variable, the assistant stops and
+  tells the user that the database part has not been verified (rather than
+  reporting overall alignment based on previously accepted Evidence), while
+  keeping credentials provisioned only outside chat, command arguments, and
+  project files.
 - CLI `aoci update-entry` now immediately rejects `database://` and other
   `<scheme>://` object references before path normalization or Code-dictionary
   validation (exit code 3, `update_entry_code_only`), directing operators to

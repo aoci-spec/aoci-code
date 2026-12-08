@@ -196,7 +196,11 @@ aoci database snapshot --source <id>
 aoci database baseline accept --source <id> --snapshot-sha <sha>
 ```
 
-If `verify` reports no drift, task closing is complete.
+If `verify` reports no drift, task closing is complete. If `verify` cannot run
+(for example because the credential environment variable is missing),
+`terminal_proof` proves alignment only for code and previously accepted
+database Evidence; stop, tell the user that the database part was not verified,
+and do not report overall alignment.
 
 ## SQLite collector
 

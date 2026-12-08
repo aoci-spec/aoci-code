@@ -120,7 +120,10 @@ the command). If `verify` reports drift, run
 `aoci database snapshot --source <id>`,
 `aoci database baseline accept --source <id> --snapshot-sha <sha>`, and then
 no-argument `aoci_maintain` to bring Database Cognition up to date; if there is
-no drift, closing is complete.
+no drift, closing is complete. If `verify` cannot run (for example because the
+credential environment variable is missing), `terminal_proof` proves alignment
+only for code and previously accepted database Evidence; stop, tell the user
+that the database part was not verified, and do not report overall alignment.
 
 ## Batching and atomicity
 
