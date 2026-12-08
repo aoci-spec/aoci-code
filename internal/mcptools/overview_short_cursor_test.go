@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -480,10 +481,42 @@ func TestVolumeDeliveryStorePutRegeneratesCollidingIDAndCursorRejectsMalformed(t
 func TestOverviewCheckOnlyIgnoresNonV2Cursor(t *testing.T) {
 	root := chunkSessionRepo(t)
 	session := newCognitionRefreshSession()
-	for _, cursor := range []string{"garbage", strings.Repeat("a", 64) + ":4000:2:" + strings.Repeat("0", 64)} {
+	for _, cursor := range []string{"garbage", "V2:0123456789abcdef:2:" + strings.Repeat("0", 32), strings.Repeat("a", 64) + ":4000:2:" + strings.Repeat("0", 64)} {
 		res := sessionOverview(t, root, session, "host", overviewIn{Scope: "all", CheckOnly: true, Cursor: cursor})
 		if res.IsError {
 			t.Fatalf("check_only with cursor %q must answer the checkpoint, got %s", cursor, resText(t, res))
+		}
+	}
+}
+
+// A malformed or mis-copied cursor is refused before any governance work. A
+// planted pending Recovery makes governance fail closed, so a cursor that
+// reached it would answer something other than overview_cursor_invalid.
+// (Error results carry no aoci_work counters, so this is how "before
+// governance" is observable.)
+func TestOverviewMalformedCursorRefusedBeforeGovernance(t *testing.T) {
+	root := chunkSessionRepo(t)
+	session := newCognitionRefreshSession()
+	first, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", overviewIn{Scope: "all"}))
+	cursor, _ := first["next_cursor"].(string)
+	if !strings.HasPrefix(cursor, "v2:") {
+		t.Fatalf("expected a compact v2 cursor, got %q", cursor)
+	}
+	txDir := filepath.Join(root, ".aoci", "transactions")
+	if err := os.MkdirAll(txDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(txDir, "remove-deadbeef.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, bad := range map[string]string{
+		"uppercase_prefix": "V" + cursor[1:],
+		"leading_space":    " " + cursor,
+		"uppercase_v1":     strings.Repeat("A", 64) + ":4000:2:" + strings.Repeat("0", 64),
+	} {
+		res := sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: bad})
+		if !res.IsError || !strings.Contains(resText(t, res), "overview_cursor_invalid") {
+			t.Fatalf("%s: must be refused as overview_cursor_invalid before governance, got err=%v text=%s", name, res.IsError, resText(t, res))
 		}
 	}
 }
