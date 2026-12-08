@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-08T07:20:49Z",
+  "updated_at": "2026-12-08T07:25:57Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -59,15 +59,15 @@
     },
     "AGENTS.md": {
       "role": "index",
-      "sha256": "34ca7bff9b6db3e9901336071fd875b293e34f351d5ec04f1333b95a8b6c2d06",
-      "size": 21279,
-      "normalized_sha256": "34ca7bff9b6db3e9901336071fd875b293e34f351d5ec04f1333b95a8b6c2d06"
+      "sha256": "709bc3173d06a5497ed2eff12a6ad6a4556d0cb0a77576a352dae690d858f397",
+      "size": 21399,
+      "normalized_sha256": "709bc3173d06a5497ed2eff12a6ad6a4556d0cb0a77576a352dae690d858f397"
     },
     "CHANGELOG.md": {
       "role": "index",
-      "sha256": "880911b5d9287c1d780bef37016ad9c0205648e5870f85c4e6f2003597d83605",
-      "size": 286650,
-      "normalized_sha256": "880911b5d9287c1d780bef37016ad9c0205648e5870f85c4e6f2003597d83605"
+      "sha256": "13c58df975db4e258df2ab744eb449ad0f828c8e918e0e3e7834d967b50cfb32",
+      "size": 287340,
+      "normalized_sha256": "13c58df975db4e258df2ab744eb449ad0f828c8e918e0e3e7834d967b50cfb32"
     },
     "CODE_OF_CONDUCT.md": {
       "role": "index",
@@ -107,15 +107,15 @@
     },
     "README.md": {
       "role": "index",
-      "sha256": "b7e5e3d00bd4d393c416eb3916e40642a06656c682f2c20d46407d938a604dc2",
-      "size": 80714,
-      "normalized_sha256": "b7e5e3d00bd4d393c416eb3916e40642a06656c682f2c20d46407d938a604dc2"
+      "sha256": "00b75d89d91628193bb18dcad3ab83875795c99ca0dd1840d255b38ef4b91947",
+      "size": 80953,
+      "normalized_sha256": "00b75d89d91628193bb18dcad3ab83875795c99ca0dd1840d255b38ef4b91947"
     },
     "README.zh-CN.md": {
       "role": "index",
-      "sha256": "f9a78502896f88ea5c11d876a949daa8d5a9ade9025e525d3efffb3a38c618d7",
-      "size": 72467,
-      "normalized_sha256": "f9a78502896f88ea5c11d876a949daa8d5a9ade9025e525d3efffb3a38c618d7"
+      "sha256": "e654e91fc493ac10de73b8636b9cf6b884243572343dd5802465bcef645162af",
+      "size": 72682,
+      "normalized_sha256": "e654e91fc493ac10de73b8636b9cf6b884243572343dd5802465bcef645162af"
     },
     "SECURITY.md": {
       "role": "index",
@@ -4656,10 +4656,10 @@
     },
     "internal/hooks/agents_guide_test.go": {
       "role": "observe",
-      "sha256": "2eb8eaaa6b03810917bdccd56d2b6fef5da1e42020221bad2d3b32556dc000bf",
-      "size": 7969,
-      "normalized_sha256": "2eb8eaaa6b03810917bdccd56d2b6fef5da1e42020221bad2d3b32556dc000bf",
-      "format_sha256": "2eb8eaaa6b03810917bdccd56d2b6fef5da1e42020221bad2d3b32556dc000bf",
+      "sha256": "4e679aeb35ef43543774ff9149e938def193788236ab3464a11994057537e178",
+      "size": 7973,
+      "normalized_sha256": "4e679aeb35ef43543774ff9149e938def193788236ab3464a11994057537e178",
+      "format_sha256": "4e679aeb35ef43543774ff9149e938def193788236ab3464a11994057537e178",
       "format_kind": "gofmt"
     },
     "internal/hooks/agents_user_visibility_test.go": {
@@ -5064,10 +5064,10 @@
     },
     "internal/index/query_guide_test.go": {
       "role": "observe",
-      "sha256": "a353a744f0703b1af619168ce74d4ea9806368b65356156c1eccf13ebed0da03",
-      "size": 3805,
-      "normalized_sha256": "a353a744f0703b1af619168ce74d4ea9806368b65356156c1eccf13ebed0da03",
-      "format_sha256": "a353a744f0703b1af619168ce74d4ea9806368b65356156c1eccf13ebed0da03",
+      "sha256": "384e8069b9c30c6c272f08f1f83ef535f6f269f3b6e2b458253c268afcd86224",
+      "size": 3809,
+      "normalized_sha256": "384e8069b9c30c6c272f08f1f83ef535f6f269f3b6e2b458253c268afcd86224",
+      "format_sha256": "384e8069b9c30c6c272f08f1f83ef535f6f269f3b6e2b458253c268afcd86224",
       "format_kind": "gofmt"
     },
     "internal/index/query_runtime_rules_asset_test.go": {
@@ -8974,9 +8974,9 @@
     },
     "textassets/en-US/contracts/runtime-rules.txt": {
       "role": "observe",
-      "sha256": "e3407f33e4af4e9ee1ffa2d8fc758fdf02d31d6d4101177dad85c61c7a7c23f8",
-      "size": 9194,
-      "normalized_sha256": "e3407f33e4af4e9ee1ffa2d8fc758fdf02d31d6d4101177dad85c61c7a7c23f8"
+      "sha256": "7a56de4218957dd4710c7dfd5e6cc3005ade205d31692078ebd503e60e8f23ab",
+      "size": 9310,
+      "normalized_sha256": "7a56de4218957dd4710c7dfd5e6cc3005ade205d31692078ebd503e60e8f23ab"
     },
     "textassets/en-US/contracts/ui/messages.json": {
       "role": "observe",
@@ -8992,9 +8992,9 @@
     },
     "textassets/en-US/templates/AGENTS.md.tmpl": {
       "role": "observe",
-      "sha256": "a6a51c9778c344865c0b02d87b6293b86a2081143cb856ecf1760c32ca67f370",
-      "size": 17709,
-      "normalized_sha256": "a6a51c9778c344865c0b02d87b6293b86a2081143cb856ecf1760c32ca67f370"
+      "sha256": "72bd629c4f22247eaad546d141ce22d2d89a1e4f6b424723dba87eb3a1c49def",
+      "size": 17829,
+      "normalized_sha256": "72bd629c4f22247eaad546d141ce22d2d89a1e4f6b424723dba87eb3a1c49def"
     },
     "textassets/en-US/templates/aoci-gitignore.txt": {
       "role": "observe",
@@ -9588,9 +9588,9 @@
     },
     "textassets/zh-CN/contracts/runtime-rules.txt": {
       "role": "observe",
-      "sha256": "85c67ca6456aa9f2cda201c5a490a6ea2ca17445447bf2ba34b1893e45550ac6",
-      "size": 8555,
-      "normalized_sha256": "85c67ca6456aa9f2cda201c5a490a6ea2ca17445447bf2ba34b1893e45550ac6"
+      "sha256": "c215441d8efc86096cd4f477ae21d64aaf9f3b66640448313dd7e8675f3e36d5",
+      "size": 8634,
+      "normalized_sha256": "c215441d8efc86096cd4f477ae21d64aaf9f3b66640448313dd7e8675f3e36d5"
     },
     "textassets/zh-CN/contracts/ui/messages.json": {
       "role": "observe",
@@ -9606,9 +9606,9 @@
     },
     "textassets/zh-CN/templates/AGENTS.md.tmpl": {
       "role": "observe",
-      "sha256": "033af06fe3cfc58225f346fa5d8661a66a6e9ce0384620f0dc743dd3af0e40d8",
-      "size": 15128,
-      "normalized_sha256": "033af06fe3cfc58225f346fa5d8661a66a6e9ce0384620f0dc743dd3af0e40d8"
+      "sha256": "1dee3e1ddc339dff6d99f05c1aa4e691357f20e98d2ab047e5b2901888785bb9",
+      "size": 15225,
+      "normalized_sha256": "1dee3e1ddc339dff6d99f05c1aa4e691357f20e98d2ab047e5b2901888785bb9"
     },
     "textassets/zh-CN/templates/aoci-gitignore.txt": {
       "role": "observe",
