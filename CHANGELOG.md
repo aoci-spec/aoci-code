@@ -2,6 +2,16 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- openGauss CHECK expressions now keep the bytes inside the catalog
+  expression, as PostgreSQL ones already do, so a CRLF/LF-only change
+  registers as drift and a literal containing `\r\r\n` no longer makes the
+  snapshot fail to save (#256, thanks @dayebishouji). Saved Evidence still
+  loads with the same digest; the first corrected capture can show the table
+  as changed once, and an older binary rejects the whole saved Snapshot of a
+  source whose new Evidence keeps such a CRLF.
+
 ## v0.2.0-rc13
 
 The thirteenth 0.2.0 candidate carries the defect fixes found while rc12 was
