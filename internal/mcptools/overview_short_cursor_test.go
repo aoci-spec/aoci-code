@@ -474,3 +474,16 @@ func TestVolumeDeliveryStorePutRegeneratesCollidingIDAndCursorRejectsMalformed(t
 		t.Fatal("rewriteVolumeCursor silently passed through malformed next_cursor")
 	}
 }
+
+// A check-only request never reads a non-v2 cursor: it answers the checkpoint
+// as it did before compact cursors, on Volumes as on the Legacy path.
+func TestOverviewCheckOnlyIgnoresNonV2Cursor(t *testing.T) {
+	root := chunkSessionRepo(t)
+	session := newCognitionRefreshSession()
+	for _, cursor := range []string{"garbage", strings.Repeat("a", 64) + ":4000:2:" + strings.Repeat("0", 64)} {
+		res := sessionOverview(t, root, session, "host", overviewIn{Scope: "all", CheckOnly: true, Cursor: cursor})
+		if res.IsError {
+			t.Fatalf("check_only with cursor %q must answer the checkpoint, got %s", cursor, resText(t, res))
+		}
+	}
+}

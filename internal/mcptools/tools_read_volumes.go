@@ -84,10 +84,8 @@ func handleVolumeOverview(
 		// The store could not retain the proof this call carries: the entry is
 		// gone and the inner v1 cursor continues on the live path below.
 		selected = entry.id
-	} else if input.Cursor != "" {
-		if input.CheckOnly {
-			return errResult(errBadArgs, "overview_cursor_requires_full_delivery", "")
-		}
+	} else if input.Cursor != "" && !input.CheckOnly {
+		// A check-only request never reads the cursor, as on the Legacy path.
 		if input.HostConfirmation == nil && input.ModelAttestation == nil && !isValidOverviewV1CursorSyntax(input.Cursor) {
 			refreshSession.noteContinuationRejection(owner, nil, "overview_cursor_invalid")
 			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_cursor_invalid", "")

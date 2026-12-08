@@ -478,6 +478,28 @@ func TestContinuationRejectionExemptsDamagedCompactionAttemptOnly(t *testing.T) 
 			},
 		},
 		{
+			// A mis-copied prefix is refused before any governance work, and
+			// that early refusal must still exempt the next compaction reload.
+			name:      "cursor_invalid_uppercase_prefix_pre_governance",
+			wantFault: "overview_cursor_invalid",
+			trigger: func(t *testing.T, root string, session *cognitionRefreshSession, cursor string) {
+				res := sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: "V" + cursor[1:]})
+				if !res.IsError || !strings.Contains(resText(t, res), "overview_cursor_invalid") {
+					t.Fatalf("expected overview_cursor_invalid on V2: prefix, got err=%v text=%s", res.IsError, resText(t, res))
+				}
+			},
+		},
+		{
+			name:      "cursor_invalid_malformed_v1_pre_governance",
+			wantFault: "overview_cursor_invalid",
+			trigger: func(t *testing.T, root string, session *cognitionRefreshSession, cursor string) {
+				res := sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: strings.Repeat("A", 64) + ":4000:2:" + strings.Repeat("0", 64)})
+				if !res.IsError || !strings.Contains(resText(t, res), "overview_cursor_invalid") {
+					t.Fatalf("expected overview_cursor_invalid on malformed v1 cursor, got err=%v text=%s", res.IsError, resText(t, res))
+				}
+			},
+		},
+		{
 			name:      "snapshot_changed",
 			wantFault: "overview_snapshot_changed",
 			trigger: func(t *testing.T, root string, session *cognitionRefreshSession, cursor string) {
