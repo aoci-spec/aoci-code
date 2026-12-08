@@ -364,8 +364,8 @@ func TestMutationCoverageN18DeliveryGoneWhileWaitingMarksAndLogs(t *testing.T) {
 	ev1, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev1")))
 	cur, _ := ev1["next_cursor"].(string)
 	parts := strings.Split(cur, ":")
-	if len(parts) != 7 || parts[0] != "v2" {
-		t.Fatalf("expected 7-part v2 cursor, got %q", cur)
+	if len(parts) != overviewDeliveryV2Parts || parts[0] != "v2" {
+		t.Fatalf("expected %d-part v2 cursor, got %q", overviewDeliveryV2Parts, cur)
 	}
 	owner := volumeDeliveryOwner{direct: "host"}
 	entry := session.deliveries.lookup(parts[1], owner)
@@ -400,7 +400,7 @@ func TestMutationCoverageN18DeliveryGoneWhileWaitingMarksAndLogs(t *testing.T) {
 	}
 }
 
-// Kills N23: when a malformed v2 cursor (len(parts) != 7) still identifies a
+// Kills N23: when a malformed v2 cursor (len(parts) != overviewDeliveryV2Parts) still identifies a
 // known retained delivery, the overview_continuation_rejected Ledger row must
 // record the delivery's ScopeIdentity rather than the request scope's
 // ScopeIdentity.
@@ -412,8 +412,8 @@ func TestMutationCoverageN23MalformedCursorUsesKnownDeliveryScopeIdentity(t *tes
 	allScopeID, _ := allMeta["index_sha256"].(string)
 	cur, _ := allMeta["next_cursor"].(string)
 	parts := strings.Split(cur, ":")
-	if len(parts) != 7 || parts[0] != "v2" {
-		t.Fatalf("expected 7-part v2 cursor, got %q", cur)
+	if len(parts) != overviewDeliveryV2Parts || parts[0] != "v2" {
+		t.Fatalf("expected %d-part v2 cursor, got %q", overviewDeliveryV2Parts, cur)
 	}
 
 	loaded, fail := loadCognitionCtx(root)
@@ -428,7 +428,7 @@ func TestMutationCoverageN23MalformedCursorUsesKnownDeliveryScopeIdentity(t *tes
 		t.Fatalf("test precondition failed: code and all scope identities must differ (%s)", allScopeID)
 	}
 
-	// Truncated v2 cursor (len(parts) == 3 != 7) carrying the known scope=all
+	// Truncated v2 cursor (len(parts) == 3 != overviewDeliveryV2Parts) carrying the known scope=all
 	// delivery ID, submitted on a scope=code request.
 	res := sessionOverview(t, root, session, "host", overviewIn{
 		Scope:  "code",

@@ -174,6 +174,7 @@ func TestOverviewV2CanonicalChunksAndWork(t *testing.T) {
 	expected := frameOverviewBody(root, view.EffectiveScope, view.ScopeIdentity, view.ObjectCount, body)
 	var canonical strings.Builder
 	cursor := ""
+	legacy := ""
 	for ordinal := 1; ordinal < 20; ordinal++ {
 		result := sessionOverview(t, root, session, "host-a", overviewIn{Scope: "all", Cursor: cursor})
 		meta, chunk := chunkMetadata(t, result)
@@ -189,11 +190,6 @@ func TestOverviewV2CanonicalChunksAndWork(t *testing.T) {
 		}
 		if int(meta["chunk_index"].(float64)) != ordinal {
 			t.Fatal("chunk order changed")
-		}
-		legacy := cursor
-		if cursor != "" {
-			parts := strings.Split(cursor, ":")
-			legacy = strings.Join(parts[2:6], ":")
 		}
 		original, err := renderOverviewSent(ctx, overviewIn{Cursor: legacy}, loaded.cfg.OverviewDelivery.ChunkTokens)
 		if err != nil {
@@ -214,6 +210,12 @@ func TestOverviewV2CanonicalChunksAndWork(t *testing.T) {
 		if !strings.HasPrefix(cursor, "v2:") {
 			t.Fatal("not a session cursor")
 		}
+		legacy = encodeOverviewCursor(
+			meta["index_sha256"].(string),
+			int(meta["chunk_tokens"].(float64)),
+			int(meta["last_entry_ordinal"].(float64))+1,
+			meta["chunk_sha256"].(string),
+		)
 	}
 	t.Fatal("never completed")
 }
@@ -346,8 +348,12 @@ func TestOverviewV2IsolationIntegrityRestartAndEviction(t *testing.T) {
 		t.Fatal("evicted session accepted")
 	}
 	// V1 continues to use the documented reconstructable live-validation path.
-	parts := strings.Split(cursor, ":")
-	legacy := strings.Join(parts[2:6], ":")
+	legacy := encodeOverviewCursor(
+		a["index_sha256"].(string),
+		int(a["chunk_tokens"].(float64)),
+		int(a["last_entry_ordinal"].(float64))+1,
+		a["chunk_sha256"].(string),
+	)
 	result := sessionOverview(t, root, newCognitionRefreshSession(), "a", overviewIn{Cursor: legacy})
 	chunkMetadata(t, result)
 	if work := workCounters(t, result); work != (overviewWork{GovernanceEvals: 2, BodyBuilds: 1}) {

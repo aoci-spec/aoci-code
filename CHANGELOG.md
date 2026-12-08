@@ -4,6 +4,15 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- Overview continuation cursors for a retained Volumes delivery are now short
+  opaque tokens of about 55 bytes (`v2:<delivery id>:<ordinal>:<MAC>`, down
+  from about 240), so a model copying `next_cursor` back has far less to get
+  wrong (#237). The server restores the scope, Chunk budget and prior Chunk
+  digest from the delivery it retained, and checks the chain exactly as
+  before. The older seven-part `v2:` tokens, any mis-cased or mis-copied
+  token, and a malformed live cursor are answered `overview_cursor_invalid`
+  before any governance work, instead of being run through the live path and
+  reported as `overview_snapshot_changed`.
 - Clarify closing guidance in `aoci_rules` and the `AGENTS.md` template so they
   say to wait until the task's final stable state before calling `aoci_maintain`
   to start closing (rather than maintaining file by file), then follow the

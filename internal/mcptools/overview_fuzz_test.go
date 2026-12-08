@@ -182,6 +182,41 @@ func FuzzOverviewCursorChain(f *testing.F) {
 	}
 	issued["start"] = issued[""]
 
+	prepared, err := prepareOverview(ctx, chunkTokens)
+	if err != nil {
+		f.Fatal(err)
+	}
+	v2Entry := &volumeDelivery{
+		id:     "0123456789abcdef",
+		ctx:    ctx,
+		tokens: chunkTokens,
+	}
+	v2Entry.ctx.Prepared = prepared
+	for i := range v2Entry.secret {
+		v2Entry.secret[i] = byte(i + 1)
+	}
+	issuedV2 := map[string]string{}
+	for _, legacyCursor := range chain {
+		if legacyCursor == "" {
+			continue
+		}
+		v2Cursor := v2Entry.cursor(legacyCursor)
+		if len(v2Cursor) > 60 || len(v2Cursor) > machinecontract.OverviewDeliveryCursorMaxBytes {
+			f.Fatalf("v2 cursor exceeds compact bound: len=%d cursor=%q", len(v2Cursor), v2Cursor)
+		}
+		issuedV2[v2Cursor] = legacyCursor
+		f.Add(v2Cursor)
+		v2Parts := strings.Split(v2Cursor, ":")
+		if len(v2Parts) == overviewDeliveryV2Parts {
+			f.Add(v2Parts[0] + ":" + v2Parts[1][:len(v2Parts[1])-1] + "0:" + v2Parts[2] + ":" + v2Parts[3])
+			f.Add(v2Parts[0] + ":" + v2Parts[1] + ":1:" + v2Parts[3])
+			f.Add(v2Cursor[:len(v2Cursor)-1] + "0")
+			f.Add(strings.Join(v2Parts[:3], ":"))
+			f.Add(v2Cursor + ":extra")
+			f.Add("v2:" + v2Entry.id + ":" + legacyCursor + ":" + strings.Repeat("a", 64))
+		}
+	}
+
 	for _, cursor := range chain {
 		f.Add(cursor)
 		if cursor == "" {
@@ -201,6 +236,23 @@ func FuzzOverviewCursorChain(f *testing.F) {
 	f.Add("")
 
 	f.Fuzz(func(t *testing.T, cursor string) {
+		if wantLegacy, okV2 := issuedV2[cursor]; okV2 {
+			gotLegacy, v2Err := v2Entry.decode(cursor)
+			if v2Err != nil || gotLegacy != wantLegacy {
+				t.Fatalf("issued v2 cursor %q decoded to (%q, %v), want (%q, nil)", cursor, gotLegacy, v2Err, wantLegacy)
+			}
+		} else {
+			gotLegacy, v2Err := v2Entry.decode(cursor)
+			if v2Err == nil {
+				t.Fatalf("unissued v2 cursor %q accepted as %q", cursor, gotLegacy)
+			}
+			if !overviewCursorErrors[v2Err.Error()] {
+				t.Fatalf("unstructured v2 refusal %q for %q", v2Err.Error(), cursor)
+			}
+			if gotLegacy != "" {
+				t.Fatalf("refused v2 cursor %q yielded %q", cursor, gotLegacy)
+			}
+		}
 		rendered, err := renderOverviewSent(ctx, overviewIn{Cursor: cursor}, chunkTokens)
 		want, valid := issued[cursor]
 		if !valid && err == nil {

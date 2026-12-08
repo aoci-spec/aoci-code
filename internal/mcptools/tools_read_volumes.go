@@ -52,7 +52,7 @@ func handleVolumeOverview(
 		if len(parts) >= 2 {
 			entry = refreshSession.deliveries.lookup(parts[1], owner)
 		}
-		if len(parts) != 7 {
+		if len(parts) != overviewDeliveryV2Parts {
 			chainID, chunkIdx, chunkCnt := refreshSession.noteContinuationRejection(owner, entry, "overview_cursor_invalid")
 			scopeID := view.ScopeIdentity
 			if entry != nil {

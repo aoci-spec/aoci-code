@@ -102,11 +102,13 @@ live-governance path keeps returning Chunks across MCP process restarts; a
 confirmation needs a fresh request in the serving process (see "Full-body
 receipt and Host confirmation").
 
-Eligible Volumes deliveries use an ephemeral v2 cursor. It additionally binds
-an unpredictable delivery id, the originating MCP Host session, and an HMAC
-under a private per-delivery secret. The server retains immutable canonical
-body bytes, Entry sequence, Challenge, and chunk spans; it retains no mutable
-chunk position. Exact replay idempotently returns the same chunk body. A
+Eligible Volumes deliveries use a compact, opaque, ephemeral v2 cursor bound to
+an unpredictable delivery id, the next Entry ordinal, the originating MCP Host
+session, and a truncated HMAC under a private per-delivery secret. The server
+retains immutable canonical body bytes, Entry sequence, Challenge, and chunk
+spans — resolving scope identity, Chunk budget, and prior Chunk digest from the
+retained delivery rather than embedding them in the token — and retains no
+mutable chunk position. Exact replay idempotently returns the same chunk body. A
 foreign Host, changed token, unavailable session, expiry, eviction, or process
 restart fails closed and requires a fresh request at Chunk 1: a changed input
 (a governed source, a configuration, a Baseline) answers

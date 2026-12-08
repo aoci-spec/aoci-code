@@ -31,8 +31,10 @@ in Chunk 1, and only the final Chunk has the end marker. A single Entry larger
 than the configured budget fails without truncation.
 
 The existing `overview-chunk-receipt/v1` proves Chunk order, Entry ordinals,
-bytes, token estimate, SHA, cursor, and completion. A cursor binds the Index,
-Chunk budget, next Entry ordinal, and prior Chunk SHA. Invalid, skipped,
+bytes, token estimate, SHA, cursor, and completion. A reconstructable v1 cursor
+carries the Index, Chunk budget, next Entry ordinal, and prior Chunk SHA; an
+opaque v2 cursor binds the same chain state through the server's retained
+delivery. Invalid, skipped,
 reordered, cross-Index, or cross-configuration chains fail closed; an exact
 replay of a genuine cursor idempotently re-serves the identical Chunk. A Host
 confirmation counts only for a body the server has sent to its end, to that
@@ -52,12 +54,14 @@ inventory listing and, per governed source, one stat against the fingerprint
 cache that scan and Maintain already trust (a changed size or mtime is hashed
 again), instead of repeating the policy evaluation and rebuilding the body, so
 a continuation that took over a minute on a large repository takes seconds,
-and one that reread every source on Windows no longer does. The cursor of such a delivery
-starts with `v2:` and is bound to the MCP Host session: a changed input
-answers `overview_snapshot_changed`, and expiry (15 idle minutes or 60
-minutes in all), eviction, a foreign Host, or a process restart answers
-`overview_session_unavailable_restart_required`. In every such case the Host
-starts again at Chunk 1; nothing is reconstructed from a `v2:` token. The
+and one that reread every source on Windows no longer does. The cursor of such a delivery is a compact opaque token starting with `v2:`
+and bound to the MCP Host session (the server resolves scope identity, Chunk
+budget, and prior Chunk SHA from its retained delivery rather than embedding
+them in the token): a changed input answers `overview_snapshot_changed`, and
+expiry (15 idle minutes or 60 minutes in all), eviction, a foreign Host, or a
+process restart answers `overview_session_unavailable_restart_required`. In
+every such case the Host starts again at Chunk 1; nothing is reconstructed from
+a `v2:` token. The
 proof halves submitted after the chain reuse the same delivery, so the
 Attestation call no longer repeats the assessment either. A repository with
 an enabled Database Volume reuses deliveries too: the guard binds the

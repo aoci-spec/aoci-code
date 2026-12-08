@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,12 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+)
+
+const (
+	overviewDeliveryV2IDBytes  = 8  // 64-bit random delivery ID (16 hex chars)
+	overviewDeliveryV2MACBytes = 16 // 128-bit truncated HMAC-SHA256 (32 hex chars)
+	overviewDeliveryV2Parts    = 4  // v2:<delivery_id>:<next_ordinal>:<mac>
 )
 
 // The store belongs to one MCP server, not a repository-global cache. Each
@@ -226,7 +233,7 @@ func (store *volumeDeliveryStore) holds(entry *volumeDelivery) bool {
 }
 
 func newVolumeDelivery(owner volumeDeliveryOwner, ctx overviewRenderContext, guard *overviewSourceGuard, semantic semanticChangeFacts, identity string, tokens int) (*volumeDelivery, error) {
-	nonce := make([]byte, 16)
+	nonce := make([]byte, overviewDeliveryV2IDBytes)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
@@ -252,10 +259,18 @@ func newVolumeDelivery(owner volumeDeliveryOwner, ctx overviewRenderContext, gua
 }
 
 func (entry *volumeDelivery) cursor(legacy string) string {
-	prefix := machinecontract.OverviewDeliverySessionPrefix + ":" + entry.id + ":" + legacy
+	parts := strings.Split(legacy, ":")
+	if len(parts) != 4 {
+		return legacy
+	}
+	return entry.cursorForOrdinal(parts[2])
+}
+
+func (entry *volumeDelivery) cursorForOrdinal(nextOrdinal string) string {
+	prefix := machinecontract.OverviewDeliverySessionPrefix + ":" + entry.id + ":" + nextOrdinal
 	mac := hmac.New(sha256.New, entry.secret[:])
 	_, _ = mac.Write([]byte(prefix))
-	return prefix + ":" + hex.EncodeToString(mac.Sum(nil))
+	return prefix + ":" + hex.EncodeToString(mac.Sum(nil)[:overviewDeliveryV2MACBytes])
 }
 
 func (entry *volumeDelivery) decode(cursor string) (string, error) {
@@ -263,23 +278,49 @@ func (entry *volumeDelivery) decode(cursor string) (string, error) {
 		return "", fmt.Errorf("overview_cursor_invalid")
 	}
 	parts := strings.Split(cursor, ":")
-	if len(parts) != 7 || parts[0] != machinecontract.OverviewDeliverySessionPrefix || parts[1] != entry.id {
+	if len(parts) != overviewDeliveryV2Parts || parts[0] != machinecontract.OverviewDeliverySessionPrefix || parts[1] != entry.id {
 		return "", fmt.Errorf("overview_cursor_invalid")
 	}
-	signature, err := hex.DecodeString(parts[6])
+	signature, err := hex.DecodeString(parts[3])
 	if err != nil {
 		return "", fmt.Errorf("overview_cursor_invalid")
 	}
 	mac := hmac.New(sha256.New, entry.secret[:])
-	_, _ = mac.Write([]byte(strings.Join(parts[:6], ":")))
-	if !hmac.Equal(signature, mac.Sum(nil)) {
+	_, _ = mac.Write([]byte(strings.Join(parts[:3], ":")))
+	if !hmac.Equal(signature, mac.Sum(nil)[:overviewDeliveryV2MACBytes]) {
 		return "", fmt.Errorf("overview_cursor_chain_mismatch")
 	}
-	legacy := strings.Join(parts[2:6], ":")
+	nextOrdinal, err := strconv.Atoi(parts[2])
+	if err != nil || nextOrdinal < 1 || strconv.Itoa(nextOrdinal) != parts[2] {
+		return "", fmt.Errorf("overview_cursor_invalid")
+	}
+	legacy, err := entry.reconstructLegacyCursor(nextOrdinal)
+	if err != nil {
+		return "", err
+	}
 	if _, _, err := decodeOverviewCursor(legacy, entry.ctx.ScopeIdentity, entry.tokens); err != nil {
 		return "", err
 	}
 	return legacy, nil
+}
+
+func (entry *volumeDelivery) reconstructLegacyCursor(nextOrdinal int) (string, error) {
+	if entry.ctx.Prepared == nil {
+		return "", fmt.Errorf("overview_session_unavailable_restart_required")
+	}
+	chunkIndex := -1
+	for idx, span := range entry.ctx.Prepared.spans {
+		if span.FirstOrdinal == nextOrdinal {
+			chunkIndex = idx
+			break
+		}
+	}
+	if chunkIndex <= 0 {
+		return "", fmt.Errorf("overview_cursor_out_of_order")
+	}
+	priorSpan := entry.ctx.Prepared.spans[chunkIndex-1]
+	digest := sha256.Sum256([]byte(entry.ctx.Prepared.body.Text[priorSpan.Start:priorSpan.End]))
+	return encodeOverviewCursor(entry.ctx.ScopeIdentity, entry.tokens, nextOrdinal, hex.EncodeToString(digest[:])), nil
 }
 
 func rewriteVolumeCursor(delivery *overviewRendered, entry *volumeDelivery) error {

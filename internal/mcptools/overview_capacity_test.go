@@ -470,7 +470,7 @@ func TestContinuationRejectionExemptsDamagedCompactionAttemptOnly(t *testing.T) 
 			wantFault: "overview_cursor_invalid",
 			trigger: func(t *testing.T, root string, session *cognitionRefreshSession, cursor string) {
 				parts := strings.Split(cursor, ":")
-				truncated := strings.Join(parts[:5], ":")
+				truncated := strings.Join(parts[:len(parts)-1], ":")
 				res := sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: truncated})
 				if !res.IsError || !strings.Contains(resText(t, res), "overview_cursor_invalid") {
 					t.Fatalf("expected overview_cursor_invalid on truncated cursor, got err=%v text=%s", res.IsError, resText(t, res))

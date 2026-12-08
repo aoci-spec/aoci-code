@@ -344,24 +344,50 @@ def group_a():
     else:
         record(g, "A1.replayed-cursor", "FAIL", t[:200])
 
-    # A2: tampered ordinal inside the cursor
+    # A2: tampered ordinal inside the cursor (switched to another chunk's ordinal)
     parts = cur2.split(":")
-    # V2 wraps the legacy payload with a session id and MAC. Mutating the
-    # payload must fail without repairing/re-signing its authentication.
     v2 = parts[0] == "v2"
-    ordinal_offset, sha_offset = (4, 5) if v2 else (2, 3)
+    ordinal_offset = 2 if v2 else 2
     ordinal_parts = parts.copy()
-    ordinal_parts[ordinal_offset] = str(int(parts[ordinal_offset]) + 37)
+    # Use chunk 2's first_entry_ordinal (a real other chunk's ordinal; cur2 targets chunk 3).
+    other_ord = m2.get("first_entry_ordinal")
+    ordinal_parts[ordinal_offset] = str(other_ord if other_ord and str(other_ord) != parts[ordinal_offset] else int(parts[ordinal_offset]) + 37)
     bad_ord = ":".join(ordinal_parts)
     t, err = text_of(s.call("aoci_overview", {"cursor": bad_ord}))
-    record(g, "A2.tampered-ordinal", "PASS" if is_rejection(t, err) else "FAIL", t[:150])
+    a2_ok = is_rejection(t, err) and (not v2 or "overview_cursor_chain_mismatch" in t)
+    record(g, "A2.tampered-ordinal", "PASS" if a2_ok else "FAIL", t[:150])
 
-    # A3: tampered previous-chunk sha
-    sha_parts = parts.copy()
-    sha_parts[sha_offset] = "0" * 64
-    bad_sha = ":".join(sha_parts)
-    t, err = text_of(s.call("aoci_overview", {"cursor": bad_sha}))
-    record(g, "A3.tampered-prev-sha", "PASS" if is_rejection(t, err) else "FAIL", t[:150])
+    # A3: v2 tamper coverage (delivery_id flip, mac flip, truncated, extra segment,
+    # legacy 7-part v2 shape); v1 tampered previous-chunk sha.
+    if v2:
+        id_parts = parts.copy()
+        id_parts[1] = id_parts[1][:-1] + ("0" if id_parts[1][-1] != "0" else "1")
+        mac_parts = parts.copy()
+        mac_parts[3] = mac_parts[3][:-1] + ("0" if mac_parts[3][-1] != "0" else "1")
+        legacy_7part = f"v2:{parts[1]}:{m2['index_sha256']}:{m2['chunk_tokens']}:{parts[2]}:{m2['chunk_sha256']}:{'0'*64}"
+        a3_cases = [
+            ("id_flip", ":".join(id_parts), "overview_session_unavailable_restart_required"),
+            ("mac_flip", ":".join(mac_parts), "overview_cursor_chain_mismatch"),
+            ("truncated", ":".join(parts[:-1]), "overview_cursor_invalid"),
+            ("extra_segment", cur2 + ":extra", "overview_cursor_invalid"),
+            ("legacy_7part", legacy_7part, "overview_cursor_invalid"),
+        ]
+        a3_failed = []
+        if len(cur2) > 60:
+            a3_failed.append(f"len({len(cur2)}>60)")
+        for cname, bad_cur, want_code in a3_cases:
+            ct, cerr = text_of(s.call("aoci_overview", {"cursor": bad_cur}))
+            if not (is_rejection(ct, cerr) and want_code in ct):
+                a3_failed.append(f"{cname}({ct[:60]})")
+        record(g, "A3.tampered-prev-sha", "PASS" if not a3_failed else "FAIL",
+               f"v2 compact cursor (len={len(cur2)}<=60) rejected id_flip, mac_flip, truncated, extra_segment, legacy_7part"
+               if not a3_failed else f"failed={a3_failed}")
+    else:
+        sha_parts = parts.copy()
+        sha_parts[3] = "0" * 64
+        bad_sha = ":".join(sha_parts)
+        t, err = text_of(s.call("aoci_overview", {"cursor": bad_sha}))
+        record(g, "A3.tampered-prev-sha", "PASS" if is_rejection(t, err) else "FAIL", t[:150])
 
     # A4: v2 state is intentionally ephemeral and must reject after restart.
     # Legacy v1 remains reconstructable with live governance validation.
@@ -370,8 +396,8 @@ def group_a():
     mx, bx = meta_and_body(t)
     if v2:
         rejected = bx is None and is_rejection(t, err) and "overview_session_unavailable_restart_required" in t
-        # Keep the old wire compatibility promise under the same safety scenario.
-        legacy_cursor = ":".join(parts[2:6])
+        # Keep the old v1 wire compatibility promise using chunk 2's public receipt fields.
+        legacy_cursor = f"{m2['index_sha256']}:{m2['chunk_tokens']}:{parts[2]}:{m2['chunk_sha256']}"
         legacy_text, legacy_err = text_of(s2.call("aoci_overview", {"cursor": legacy_cursor}))
         legacy_meta, legacy_body = meta_and_body(legacy_text)
         original_text, original_err = text_of(s.call("aoci_overview", {"cursor": cur2}))
@@ -657,7 +683,7 @@ def group_a():
     cur_a11 = (first_a11 or {}).get("next_cursor") or ""
     parts_a11 = cur_a11.split(":")
     bad_id_a11 = ""
-    if len(parts_a11) == 7 and parts_a11[1]:
+    if len(parts_a11) == 4 and parts_a11[1]:
         parts_a11[1] = parts_a11[1][:-1] + ("0" if parts_a11[1][-1] != "0" else "1")
         bad_id_a11 = ":".join(parts_a11)
     bad_id_text, bad_id_err = text_of(s.call("aoci_overview", {"cursor": bad_id_a11}))
@@ -1431,7 +1457,7 @@ def group_d(bigfx=None):
         mc, bc = meta_and_body(t)
         if cur.startswith("v2:"):
             stopped = bc is None and is_rejection(t, err) and "overview_snapshot_changed" in t
-            legacy_cursor = ":".join(cur.split(":")[2:6])
+            legacy_cursor = f"{mm['index_sha256']}:{mm['chunk_tokens']}:{mm['last_entry_ordinal'] + 1}:{mm['chunk_sha256']}"
             legacy_text, legacy_err = text_of(sC.call("aoci_overview", {"cursor": legacy_cursor}))
             legacy_meta, legacy_body = meta_and_body(legacy_text)
             compatible = (not legacy_err and legacy_body is not None
