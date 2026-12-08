@@ -188,10 +188,10 @@ constraints and indexes sort by name; key/FK columns and index elements retain
 ordinal order; partition children sort by canonical identity; partition
 definitions sort by ordinal. Nil repeated collections encode as empty arrays.
 Catalog text preserves engine syntax, trims surrounding whitespace, and folds
-CRLF to LF. PostgreSQL and openGauss column defaults and PostgreSQL CHECK
-expressions keep the internal bytes of the catalog-rendered expression and trim
-surrounding whitespace. SQLite column defaults preserve all bytes inside quoted
-strings and quoted identifiers.
+CRLF to LF. PostgreSQL and openGauss keep the internal bytes of catalog-rendered
+column defaults and CHECK expressions and trim surrounding whitespace.
+SQLite column defaults preserve all bytes inside quoted strings and quoted
+identifiers.
 In SQL layout and comments, a run of CR before LF folds to one LF.
 MySQL COLUMN_DEFAULT can contain an unquoted literal value. Its
 default_expression preserves that exact UTF-8 value, including surrounding

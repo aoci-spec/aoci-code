@@ -181,8 +181,9 @@ func canonicalizeTable(table *TableEvidence) error {
 	for index := range table.Checks {
 		check := &table.Checks[index]
 		check.Name = normalizeCatalogText(check.Name)
-		if table.Engine == EnginePostgreSQL {
-			// pg_get_constraintdef can emit literal newline bytes in CHECK.
+		if table.Engine == EnginePostgreSQL || table.Engine == EngineOpenGauss {
+			// Both collectors use pg_get_constraintdef, which can emit literal
+			// newline bytes in CHECK.
 			check.Expression = strings.TrimSpace(check.Expression)
 		} else {
 			check.Expression = normalizeCatalogText(check.Expression)
