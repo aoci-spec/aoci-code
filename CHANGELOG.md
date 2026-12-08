@@ -2,7 +2,12 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
-## Unreleased
+## v0.2.0-rc14
+
+The fourteenth 0.2.0 candidate makes Overview continuation cursors short
+enough for a model to copy back reliably (#237), and takes the two wording
+gaps a real-host day-2 test of rc13 turned up. It also carries one more
+openGauss Database Evidence fix from a contributor.
 
 - Overview continuation cursors for a retained Volumes delivery are now short
   opaque tokens of about 55 bytes (`v2:<delivery id>:<ordinal>:<MAC>`, down
