@@ -333,12 +333,13 @@ represent without translation loss. It verifies the server identity, 6.0.5
 profile, and A/PG compatibility mode before accepting PostgreSQL-style
 identifier case semantics.
 
-Column defaults retain the internal bytes of the catalog expression in both
-compatibility modes. CRLF and LF in a text default yield different fingerprints.
-Existing snapshots remain readable. A first corrected capture can report drift
-if the saved default had its CRLF folded to LF. Review the new Snapshot before
-accepting it. Use the corrected binary on all hosts that read that source
-because an older binary rejects Evidence with newly preserved CRLF.
+Column defaults and CHECK constraints retain the internal bytes of the catalog
+expression in both compatibility modes. CRLF and LF in a quoted value yield
+different fingerprints. Existing snapshots remain readable. A first corrected
+capture can report drift if the saved default or CHECK folded CRLF to LF.
+Review the new Snapshot before accepting it. An older binary rejects Evidence
+with newly preserved CRLF, so use the corrected binary on all hosts that read
+that source.
 
 The openGauss collector uses its own fixed query inventory. It does not route
 through the PostgreSQL collector or retry failed openGauss queries as

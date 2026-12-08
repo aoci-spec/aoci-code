@@ -494,6 +494,66 @@ func openGaussRunProfileAcceptance(t *testing.T, databaseDSN, readerDSN, partial
 	t.Run("default literal line endings", func(t *testing.T) {
 		assertOpenGaussDefaultLiteralLineEndings(t, database, collector, source)
 	})
+	t.Run("CHECK literal line endings", func(t *testing.T) {
+		assertOpenGaussCheckLiteralLineEndings(t, database, collector, source)
+	})
+}
+
+func assertOpenGaussCheckLiteralLineEndings(t *testing.T, database *sql.DB, collector *Collector, source SourceConfig) {
+	t.Helper()
+	execIntegrationSQL(t, database, []string{
+		`CREATE SCHEMA aoci_og_checks`,
+		`CREATE TABLE aoci_og_checks.messages (body text CONSTRAINT body_check CHECK (body = E'first\nsecond'))`,
+		`GRANT USAGE ON SCHEMA aoci_og_checks TO aoci_og_reader`,
+		`GRANT SELECT ON aoci_og_checks.messages TO aoci_og_reader`,
+	})
+	source.Namespaces = []string{"aoci_og_checks"}
+	ctx := context.Background()
+	manifest, lf, files, err := collector.Snapshot(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	baseline, baselineBytes := acceptRealSnapshot(t, root, manifest, lf, files)
+	for _, tc := range []struct {
+		name, sqlLiteral, value string
+	}{
+		{"crlf", `E'first\r\nsecond'`, "first\r\nsecond"},
+		{"double-cr", `E'first\r\r\nsecond'`, "first\r\r\nsecond"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			execIntegrationSQL(t, database, []string{
+				`ALTER TABLE aoci_og_checks.messages DROP CONSTRAINT body_check`,
+				`ALTER TABLE aoci_og_checks.messages ADD CONSTRAINT body_check CHECK (body = ` + tc.sqlLiteral + `)`,
+			})
+			nextManifest, snapshot, files, err := collector.Snapshot(ctx, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteSnapshot(root, nextManifest, snapshot, files); err != nil {
+				t.Fatalf("saving openGauss CHECK Evidence: %v", err)
+			}
+			_, loaded, exists, err := LoadSnapshot(root, source.SourceID)
+			if err != nil || !exists || loaded.SourceSnapshotSHA256 != snapshot.SourceSnapshotSHA256 {
+				t.Fatalf("reloading openGauss CHECK Evidence: exists=%t err=%v", exists, err)
+			}
+			report := CompareSnapshot(snapshot, baseline, true)
+			if report.Summary != (DriftSummary{Changed: 1}) || report.SourceIdentityChanged || snapshot.SourceSnapshotSHA256 == lf.SourceSnapshotSHA256 {
+				t.Fatalf("changing openGauss CHECK literal did not register as drift: %+v", report)
+			}
+			if got := report.Items[0].ChangedComponents; !reflect.DeepEqual(got, []string{"checks"}) {
+				t.Fatalf("unexpected changed components: %v", got)
+			}
+			var table TableEvidence
+			if err := decodeStrict(files["database://"+source.SourceID+"/aoci_og_checks/messages"], &table); err != nil {
+				t.Fatal(err)
+			}
+			if len(table.Checks) != 1 || !strings.Contains(table.Checks[0].Expression, tc.value) {
+				t.Fatalf("Evidence lost CHECK literal bytes: %+v", table.Checks)
+			}
+			assertBaselineUnchanged(t, root, baselineBytes)
+		})
+	}
 }
 
 func assertOpenGaussDefaultLiteralLineEndings(t *testing.T, database *sql.DB, collector *Collector, source SourceConfig) {
