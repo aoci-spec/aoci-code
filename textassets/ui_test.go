@@ -201,3 +201,32 @@ func TestScopeChangeRemediationNeverAdvisesScanInEveryOfficialLocale(t *testing.
 		}
 	}
 }
+
+func TestIndexAgentGuideHintsAlwaysIncludeAgentFlag(t *testing.T) {
+	cases := []struct {
+		locale string
+		want   string
+	}{
+		{DefaultLocale, "aoci index agent guide --agent <host> --json"},
+		{LegacyLocale, "aoci index agent guide --agent <宿主名> --json"},
+	}
+	for _, tc := range cases {
+		catalog, err := uiMessageCatalog(tc.locale)
+		if err != nil {
+			t.Fatalf("load messages for %s: %v", tc.locale, err)
+		}
+		found := 0
+		for key, value := range catalog {
+			if !strings.Contains(value, "index agent guide") {
+				continue
+			}
+			found++
+			if !strings.Contains(value, tc.want) {
+				t.Errorf("%s %s mentions index agent guide without %q: %q", tc.locale, key, tc.want, value)
+			}
+		}
+		if found == 0 {
+			t.Fatalf("%s catalog unexpectedly had no index agent guide messages", tc.locale)
+		}
+	}
+}

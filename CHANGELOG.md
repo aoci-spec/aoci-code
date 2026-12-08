@@ -2,6 +2,18 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- CLI `aoci update-entry` now immediately rejects `database://` and other
+  `<scheme>://` object references before path normalization or Code-dictionary
+  validation (exit code 3, `update_entry_code_only`), directing operators to
+  submit Database Entries through MCP `aoci_update_entry` under an
+  `aoci_maintain`-issued batch.
+- Governance, recovery, check, verify, and troubleshooting hints that suggest
+  running `aoci index agent guide` now include the required `--agent <host>`
+  (`--agent <宿主名>` in `zh-CN`) flag so copied commands succeed without
+  failing on the missing required flag.
+
 ## v0.2.0-rc14
 
 The fourteenth 0.2.0 candidate makes Overview continuation cursors short

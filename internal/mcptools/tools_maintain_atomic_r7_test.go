@@ -452,12 +452,16 @@ func TestPendingAtomicWriteRefusalLocalizedAndSafeRepairAction(t *testing.T) {
 			if res.Status != "stopped" || len(res.Findings) == 0 {
 				t.Fatalf("expected stopped with findings, got:\n%s", raw)
 			}
+			wantGuide := "aoci index agent guide --agent <host> --json"
+			if tc.locale == textassets.LegacyLocale {
+				wantGuide = "aoci index agent guide --agent <宿主名> --json"
+			}
 			for _, field := range []string{res.NextAction, res.Findings[0].SafeRepairAction} {
 				if strings.Contains(field, tc.forbidSubstr) {
 					t.Fatalf("pending_atomic_write refusal must not advise %q: got %q", tc.forbidSubstr, field)
 				}
-				if !strings.Contains(field, tc.wantSubstr) || !strings.Contains(field, "aoci_maintain") || !strings.Contains(field, "aoci index agent guide --json") {
-					t.Fatalf("pending_atomic_write guidance missing expected next steps (%q): got %q", tc.wantSubstr, field)
+				if !strings.Contains(field, tc.wantSubstr) || !strings.Contains(field, "aoci_maintain") || !strings.Contains(field, wantGuide) {
+					t.Fatalf("pending_atomic_write guidance missing expected next steps (%q / %q): got %q", tc.wantSubstr, wantGuide, field)
 				}
 			}
 			if !strings.Contains(res.Findings[0].Cause, "pending_atomic_write") || !strings.Contains(res.Findings[0].Cause, "aoci_maintain") {

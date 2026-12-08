@@ -153,7 +153,7 @@ that edit, and `scan --force` is not a recovery override.
 
 Preserve the current formal assets, Baseline, and transaction evidence before
 attempting recovery. Check that the named asset is readable, then inspect
-`aoci index agent guide --json` for pending Recovery and follow the existing
+`aoci index agent guide --agent <host> --json` for pending Recovery and follow the existing
 receipt-specific resume or rollback route in
 [Overview refuses on a file under `.aoci/transactions`](#overview-refuses-on-a-file-under-aocitransactions).
 Do not discard a
@@ -296,7 +296,7 @@ A `.json` file directly under `.aoci/transactions/` is an unfinished
 transaction receipt, and every surface treats it the same way: Overview,
 Header, and Search refuse full delivery, `aoci verify --json` reports
 `recovery_pending` with the file under `governance.pending_transaction_files`,
-and `aoci index agent guide --json` stops on it with the closure that fits its
+and `aoci index agent guide --agent <host> --json` stops on it with the closure that fits its
 kind. A `remove-*.json` receipt closes through `aoci_remove_entry` for the same
 object: when the Volume has moved past the receipt and the object is absent,
 the receipt completes as superseded and nothing else is written; when the

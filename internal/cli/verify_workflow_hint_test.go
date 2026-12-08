@@ -91,7 +91,7 @@ func TestRenderVerifyOnlyPendingUsesConditionalCurationHint(
 	text := renderVerifyHuman(report)
 
 	for _, anchor := range []string{
-		"请运行aoci index agent guide取得当前真实阶段",
+		"请运行 aoci index agent guide --agent <宿主名> --json 取得当前真实阶段",
 		"Guide将进入Curation Stage",
 		"不能把Pending当作治理完成",
 	} {

@@ -127,7 +127,7 @@ func TestVolumeGovernanceNextStepFollowsFinalizePrecedence(t *testing.T) {
 			NextRequiredAction: machinecontract.ActionReviewObservedEvidence,
 			Findings:           []volumegovernance.Finding{{Code: "observed_pending"}}}, "aoci scope acknowledge"},
 		{"unknown blocker", volumegovernance.Facts{Result: volumegovernance.ResultBlocked,
-			Findings: []volumegovernance.Finding{{Code: "cognition_budget_exceeded"}}}, "aoci index agent guide --json"},
+			Findings: []volumegovernance.Finding{{Code: "cognition_budget_exceeded"}}}, "aoci index agent guide --agent <host> --json"},
 		{"evidence", volumegovernance.Facts{Result: volumegovernance.ResultEvidenceRequired,
 			Findings: []volumegovernance.Finding{{Code: "database_evidence_required"}}}, "aoci database snapshot"},
 		{"bootstrap", volumegovernance.Facts{Result: volumegovernance.ResultEvidenceRequired,

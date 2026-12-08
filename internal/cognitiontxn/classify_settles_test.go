@@ -97,7 +97,7 @@ func TestSettleTargetsDeleteOnlyClearsProvableAndRefusesRollback(t *testing.T) {
 		locale string
 		want   string
 	}{
-		{locale: textassets.DefaultLocale, want: "aoci index agent guide --json"},
+		{locale: textassets.DefaultLocale, want: "aoci index agent guide --agent <host> --json"},
 		{locale: textassets.LegacyLocale, want: "请先调用无参 aoci_maintain"},
 	} {
 		prev := textassets.ActiveLocale()
