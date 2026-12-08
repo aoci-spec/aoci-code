@@ -293,6 +293,7 @@
   "cli.short.status": "Show a compact alignment status (read-only; --deep computes current differences)",
   "cli.short.update_entry": "Write one index Entry through the same pipeline as MCP aoci_update_entry",
   "cli.update_entry.baseline_incomplete": "The index was written, but Baseline is incomplete; repair the runtime failure and replay the same source_sha256",
+  "cli.update_entry.code_only": "aoci update-entry writes Code Entries only and does not accept %q; submit Database Entries via MCP aoci_update_entry under an aoci_maintain-issued batch",
   "cli.update_entry.entry_empty": "Entry content is empty; provide it with --entry or read it from standard input with --stdin",
   "cli.update_entry.hint_prefix": "Next step: ",
   "cli.update_entry.path_required": "--path is required and must name a repository-relative target file",

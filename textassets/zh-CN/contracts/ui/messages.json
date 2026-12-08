@@ -293,6 +293,7 @@
   "cli.short.status": "对齐状态速览(纯读;--deep现算差集)",
   "cli.short.update_entry": "回写单条索引条目(与 MCP aoci_update_entry 同一管线)",
   "cli.update_entry.baseline_incomplete": "索引已写入但Baseline未完成；修复运行故障后以同一source_sha256重放",
+  "cli.update_entry.code_only": "命令行 aoci update-entry 只写 Code 条目，不接受 %q；数据库条目请通过 MCP aoci_update_entry 按 aoci_maintain 签发的批次提交",
   "cli.update_entry.entry_empty": "条目内容为空：用--entry提供，或用--stdin从标准输入读取",
   "cli.update_entry.hint_prefix": "建议: ",
   "cli.update_entry.path_required": "--path必填，且必须是目标文件的仓库相对路径",

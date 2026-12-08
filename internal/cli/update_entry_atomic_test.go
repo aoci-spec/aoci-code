@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
+	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
 func TestUpdateEntryCLIPreviewReturnsSharedRepairFindingJSON(t *testing.T) {
@@ -129,5 +131,111 @@ func TestUpdateEntryCLIFormalWriteStillNeedsSourceBinding(t *testing.T) {
 	}
 	if string(after) != string(before) {
 		t.Fatal("a refused formal write changed the index")
+	}
+}
+
+func TestHasObjectRefScheme(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{"database://primary/ry-vue/sys_notice", true},
+		{"DATABASE://primary/main/users", true},
+		{"  database://primary/main/users  ", true},
+		{"file:///etc/passwd", true},
+		{"http://example.com/main.go", true},
+		{"s3://bucket/key", true},
+		{"custom+v1.0-ref://obj", true},
+		{"main.go", false},
+		{"internal/cli/update_entry.go", false},
+		{"dir/with://colon/file.go", false},
+		{"://missing-scheme", false},
+		{"123://digit-scheme", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := hasObjectRefScheme(tc.raw); got != tc.want {
+			t.Errorf("hasObjectRefScheme(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestUpdateEntryCLIRejectsDatabaseAndOtherSchemePaths(t *testing.T) {
+	root, _ := alignedVolumeCLIFixture(t, true, false)
+	before, err := os.ReadFile(filepath.Join(root, "aoci.code.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevLocale := textassets.ActiveLocale()
+	t.Cleanup(func() { _ = textassets.SetActiveLocale(prevLocale) })
+
+	for _, locale := range []struct {
+		code        string
+		wantSubstrs []string
+	}{
+		{textassets.DefaultLocale, []string{"Code Entries only", "aoci_update_entry", "aoci_maintain"}},
+		{textassets.LegacyLocale, []string{"只写 Code 条目", "aoci_update_entry", "aoci_maintain"}},
+	} {
+		t.Run(locale.code, func(t *testing.T) {
+			cfg, err := config.LoadBase(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Locale = locale.code
+			if err := config.Save(root, cfg); err != nil {
+				t.Fatal(err)
+			}
+			if err := textassets.SetActiveLocale(locale.code); err != nil {
+				t.Fatal(err)
+			}
+			for _, badPath := range []string{
+				"database://primary/ry-vue/sys_notice",
+				"  database://primary/ry-vue/sys_notice",
+				"file:///etc/passwd",
+				"http://example.com/main.go",
+			} {
+				_, stderr, code := runCLI(t, root, "update-entry",
+					"--path", badPath,
+					"--entry", "sys_notice[DT8H]: F:Notices | R:- | A:- | S:-",
+					"--preview",
+				)
+				if code != ExitConfig {
+					t.Fatalf("%s (%s): exit=%d, want %d; stderr=%q", locale.code, badPath, code, ExitConfig, stderr)
+				}
+				for _, want := range locale.wantSubstrs {
+					if !strings.Contains(stderr, want) {
+						t.Fatalf("%s (%s): stderr missing %q: %q", locale.code, badPath, want, stderr)
+					}
+				}
+				for _, forbidden := range []string{"object_tag_dictionary_violation", "impact_candidate_tag_dictionary_violation", "code:database:"} {
+					if strings.Contains(stderr, forbidden) {
+						t.Fatalf("%s (%s): stderr must not leak Code-dictionary error %q: %q", locale.code, badPath, forbidden, stderr)
+					}
+				}
+			}
+
+			// Verify --json reports the explicit machine code and fails before requiring --entry.
+			stdout, stderr, code := runCLI(t, root, "--json", "update-entry",
+				"--path", "database://primary/ry-vue/sys_notice",
+			)
+			if code != ExitConfig {
+				t.Fatalf("%s json: exit=%d, want %d; stdout=%q stderr=%q", locale.code, code, ExitConfig, stdout, stderr)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
+				t.Fatalf("%s json decode failed: %v\nstdout=%q stderr=%q", locale.code, err, stdout, stderr)
+			}
+			if payload["error_code"] != "update_entry_code_only" {
+				t.Fatalf("%s json error_code = %v, want update_entry_code_only", locale.code, payload["error_code"])
+			}
+		})
+	}
+
+	after, err := os.ReadFile(filepath.Join(root, "aoci.code.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("refused database:// update-entry changed aoci.code.txt")
 	}
 }
