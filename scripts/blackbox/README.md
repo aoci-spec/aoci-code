@@ -552,12 +552,17 @@ python3 scripts/blackbox/hosttest.py prepare \
   restarts or reloads after `aoci init` writes `.mcp.json`.
 - `--host=agy` additionally generates a test-preparation workspace plugin at
   `.agents/plugins/aoci/{plugin.json,mcp_config.json}` (with explicit
-  `--repo <isolated-repo>` and a collision-free label-hashed server name
-  pointing at the staged kit binary) and tailors the human-step instructions to
-  opening a fresh Google Antigravity (AGY) conversation in the isolated
-  directory. Google Antigravity (AGY) is simply one host supported by this test
-  harness, and those generated plugin files are harness preparation artifacts,
-  not an AOCI product feature.
+  `--repo <isolated-repo>` and a short collision-resistant label-hashed server
+  name `aoci-ht-<6hex>` pointing at the staged kit binary) and tailors the
+  human-step instructions to opening a fresh Google Antigravity (AGY)
+  conversation in the isolated directory. Antigravity qualifies every MCP tool
+  name as `mcp_<server>_<tool>` and disables any tool exceeding 64 characters;
+  using `aoci-ht-<6hex>` (14 characters) keeps all nine AOCI MCP tools at
+  `<= 36` characters regardless of `--label` length, and `prepare` asserts that
+  every qualified tool name fits within 64 characters (refusing preparation if
+  any exceeds the limit). Google Antigravity (AGY) is simply one host supported
+  by this test harness, and those generated plugin files are harness
+  preparation artifacts, not an AOCI product feature.
 - `--dir-name=<name>` places the isolated repository copy at `<work>/<name>`
   instead of `<work>/<label>`, while keeping `<work>/<label>-kit/`,
   `task-<label>.md`, and `report-<label>.md` named after `--label` (useful when

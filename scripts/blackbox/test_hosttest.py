@@ -1029,6 +1029,66 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
                 readme=str(fake_readme), scenario="first-build", work=str(root / "work"), host="agy",
             )
             self.assertNotEqual(a["agy_plugin"]["server_name"], b["agy_plugin"]["server_name"])
+            for info in (a, b):
+                srv = info["agy_plugin"]["server_name"]
+                self.assertRegex(srv, r"^aoci-ht-[0-9a-f]{6}$")
+                for tool in hosttest.AOCI_MCP_TOOL_NAMES:
+                    self.assertLessEqual(len(f"mcp_{srv}_{tool}"), hosttest.AGY_MCP_TOOL_NAME_MAX_CHARS)
+
+    def test_agy_server_name_keeps_all_nine_tools_within_64_chars_for_long_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src-repo"
+            _init_sample_repo(source)
+            fake_bin = root / "aoci"
+            fake_bin.write_text("bin", encoding="utf-8")
+            fake_readme = root / "README.md"
+            fake_readme.write_text("readme", encoding="utf-8")
+
+            info = hosttest.prepare_hosttest(
+                source=str(source),
+                label="ryplus-d2-rc14-agy-extra-long-scenario-label",
+                binary=str(fake_bin),
+                readme=str(fake_readme),
+                scenario="first-build",
+                work=str(root / "work"),
+                host="agy",
+            )
+            srv = info["agy_plugin"]["server_name"]
+            self.assertRegex(srv, r"^aoci-ht-[0-9a-f]{6}$")
+            self.assertEqual(len(hosttest.AOCI_MCP_TOOL_NAMES), 9)
+            for tool in hosttest.AOCI_MCP_TOOL_NAMES:
+                qualified = f"mcp_{srv}_{tool}"
+                self.assertLessEqual(len(qualified), 64, qualified)
+
+    def test_agy_prepare_refuses_server_name_exceeding_64_char_tool_limit(self):
+        # Reproduces the exact 44-char rc14 name that disabled update/remove/get_entries.
+        overlong = "aoci-hosttest-ryplus-d2-rc14-agy-45c246"
+        # Pad to 44 chars as in the real rc14 run (mcp_<44>_aoci_update_entry = 66 > 64).
+        overlong_44 = overlong + "-1234"
+        self.assertEqual(len(overlong_44), 44)
+        with self.assertRaises(RuntimeError) as ctx:
+            hosttest.assert_agy_tool_names_fit(overlong_44)
+        msg = str(ctx.exception)
+        self.assertIn("64", msg)
+        for tool in ("aoci_update_entry", "aoci_remove_entry", "aoci_get_entries"):
+            self.assertIn(tool, msg)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src-repo"
+            _init_sample_repo(source)
+            fake_bin = root / "aoci"
+            fake_bin.write_text("bin", encoding="utf-8")
+            fake_readme = root / "README.md"
+            fake_readme.write_text("readme", encoding="utf-8")
+            with mock.patch.object(hosttest, "agy_server_name_for_label", return_value=overlong_44):
+                with self.assertRaises(RuntimeError) as prep_ctx:
+                    hosttest.prepare_hosttest(
+                        source=str(source), label="too-long-test", binary=str(fake_bin),
+                        readme=str(fake_readme), scenario="first-build", work=str(root / "work"), host="agy",
+                    )
+            self.assertIn("64", str(prep_ctx.exception))
 
 
 class HosttestCollectTests(unittest.TestCase):

@@ -902,11 +902,50 @@ def clean_aoci_assets(repo_dir, runner=default_command_runner, timeout=DEFAULT_C
     return removed
 
 
+AGY_MCP_TOOL_NAME_MAX_CHARS = 64
+AOCI_MCP_TOOL_NAMES = (
+    "aoci_rules",
+    "aoci_overview",
+    "aoci_header",
+    "aoci_search",
+    "aoci_get_entries",
+    "aoci_maintain",
+    "aoci_update_entry",
+    "aoci_remove_entry",
+    "aoci_report",
+)
+
+
 def sanitize_identifier(label):
     """Build a collision-free lowercase kebab-case identifier from label."""
     slug = re.sub(r"[^a-z0-9-]+", "-", label.lower()).strip("-") or "run"
     digest = hashlib.sha256(label.encode("utf-8")).hexdigest()[:6]
     return f"{slug}-{digest}"
+
+
+def agy_server_name_for_label(label):
+    """Build a short, collision-resistant AGY MCP server name from label.
+
+    Antigravity qualifies each MCP tool as ``mcp_<server>_<tool>`` and disables
+    any tool whose qualified name exceeds 64 characters. Using ``aoci-ht-<6hex>``
+    (14 chars) keeps all nine AOCI tools at <=36 chars regardless of label length.
+    """
+    digest = hashlib.sha256(label.encode("utf-8")).hexdigest()[:6]
+    return f"aoci-ht-{digest}"
+
+
+def assert_agy_tool_names_fit(server_name):
+    """Refuse an AGY server name if any qualified MCP tool name exceeds 64 chars."""
+    too_long = []
+    for tool_name in AOCI_MCP_TOOL_NAMES:
+        qualified = f"mcp_{server_name}_{tool_name}"
+        if len(qualified) > AGY_MCP_TOOL_NAME_MAX_CHARS:
+            too_long.append(f"{qualified} ({len(qualified)}>{AGY_MCP_TOOL_NAME_MAX_CHARS})")
+    if too_long:
+        raise RuntimeError(
+            f"AGY MCP server name {server_name!r} exceeds the {AGY_MCP_TOOL_NAME_MAX_CHARS}-char "
+            f"qualified tool name limit (mcp_<server>_<tool>): {', '.join(too_long)}"
+        )
 
 
 def stage_agy_workspace_plugin(repo_dir, kit_binary, label):
@@ -916,7 +955,8 @@ def stage_agy_workspace_plugin(repo_dir, kit_binary, label):
     only for isolated Google Antigravity (AGY) host tests; they are not an AOCI
     product feature. Refuses to write through any symlink component.
     """
-    unique_name = f"aoci-hosttest-{sanitize_identifier(label)}"
+    unique_name = agy_server_name_for_label(label)
+    assert_agy_tool_names_fit(unique_name)
     plugin_dir = assert_no_symlink_components_under(repo_dir, ".agents/plugins/aoci")
     os.makedirs(plugin_dir, exist_ok=True)
 
@@ -1472,6 +1512,7 @@ def _verify_positive_host_binding(repo_dir, kit_binary, host, expect_claude_hook
         return ".mcp.json" + ("+.claude/settings.json" if expect_claude_hooks else "")
 
     if host == "agy":
+        assert_agy_tool_names_fit(agy_server_name)
         cfg_path = os.path.join(repo_dir, ".agents", "plugins", "aoci", "mcp_config.json")
         if not os.path.isfile(cfg_path) or os.path.islink(cfg_path):
             raise RuntimeError(f"positive self-check failed: missing AGY mcp_config.json in {repo_dir}")
