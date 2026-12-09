@@ -403,9 +403,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc14",
-    "date": "2026-12-08",
-    "evidence": "day2 on RuoYi-Vue-Plus with a MySQL source (one table dropped), Claude Code host (Opus 5.5 then Sonnet 5.5 mid-session): verify/check aligned, database verify unchanged=82, 0 human interventions, 2 Maintain, 1 update batch, Overview 13 chunks attestation 10/10; the two rc13 wording frictions no longer reproduce; 8 frictions triaged, none a code defect, wording and receipt-projection items queued after 0.2.0 final"
+    "version": "v0.2.0-rc15",
+    "date": "2026-12-09",
+    "evidence": "day2 on RuoYi-Vue-Plus with a MySQL source (one table dropped), Claude Code host, Sonnet 5.5: verify/check aligned, database verify unchanged=82, 2 Maintain, 1 update batch (12 items), Overview 13 chunks attestation 10/10; no AOCI defect; the business compile was skipped for lack of a JDK on the host (environment)"
    }
   }
  ]
