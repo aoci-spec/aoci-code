@@ -2,25 +2,30 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
-## Unreleased
+## v0.2.0-rc16
 
+The sixteenth 0.2.0 candidate fixes a misleading hint reported in #257 and
+moves to Go 1.26.12 for three new standard-library advisories.
+
+- During a `cognition_optimization` pass, if a file outside the batch changed
+  before the batch was written, `aoci_update_entry` used to answer
+  `retry_same_cognition_optimization_batch`. Retrying only produced the same
+  stop, so an assistant could loop on it. The batch's writes are already
+  committed at that point, so the answer is now
+  `call_no_argument_aoci_maintain_for_current_machine_batch`: run no-argument
+  `aoci_maintain`, apply what it issues, then continue the pass with
+  `intent=cognition_optimization`. Lock timeouts, Observe review stops, and
+  other failures where retrying the same batch is correct keep their old
+  answer.
+- `docs/troubleshooting.md` explains how to clear an optimization receipt that
+  0.1.x left in `.aoci/transactions/`, which makes every governance write stop
+  with `close_pending_recovery` after the upgrade. It covers only the two cases
+  that were tested: resubmitting the original batch, and moving aside a
+  receipt that a later archived write proves superseded. In any other state,
+  leave the files alone and open an issue.
 - Built with Go 1.26.12, which fixes three `net/http` advisories that
-  govulncheck reports as reachable: GO-2026-7052 (ReverseProxy trailer CPU
-  use), GO-2026-7051 (IDNA CPU use), and GO-2026-7049 (HTTPS-proxy HTTP/2
-  connection pooling). AOCI's only HTTP client checks its own loopback status
-  page.
-- Fix `aoci_update_entry` after a `cognition_optimization` batch commits and
-  archives its receipt while ordinary governance is still unaligned (for
-  example when an outside file was edited mid-batch): instead of returning
-  `next_action: retry_same_cognition_optimization_batch` and looping on the
-  same batch, it now returns
-  `call_no_argument_aoci_maintain_for_current_machine_batch` with guidance to
-  align ordinary governance via no-argument `aoci_maintain` and then continue
-  the optimization pass with `intent=cognition_optimization` (#257).
-  Recovery-cleanup, snapshot-lock, and checkpoint-advance failures continue to
-  return `retry_same_cognition_optimization_batch`. Also document in
-  `docs/troubleshooting.md` how to clear a stale `entries-*.json` optimization
-  receipt left in `.aoci/transactions/` when upgrading from 0.1.x.
+  govulncheck reports as reachable: GO-2026-7052, GO-2026-7051, and
+  GO-2026-7049. AOCI's only HTTP client checks its own loopback status page.
 
 ## v0.2.0-rc15
 
