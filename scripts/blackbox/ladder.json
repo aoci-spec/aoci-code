@@ -403,9 +403,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc15",
-    "date": "2026-12-09",
-    "evidence": "day2 on RuoYi-Vue-Plus with a MySQL source (one table dropped), Claude Code host, Sonnet 5.5: verify/check aligned, database verify unchanged=82, 2 Maintain, 1 update batch (12 items), Overview 13 chunks attestation 10/10; no AOCI defect; the business compile was skipped for lack of a JDK on the host (environment)"
+    "version": "v0.2.0-rc16",
+    "date": "2026-12-11",
+    "evidence": "day2 on RuoYi-Vue-Plus with a MySQL source (one table dropped), Claude Code host, Sonnet 5.5, about 7 minutes, no human intervention: verify/check aligned, database verify unchanged=82, 2 Maintain, 1 applied update batch (12 items) after one zero-write R budget repair, Overview 13 chunks attestation 10/10; business compile passed in a Maven container; no AOCI defect, frictions were wording items"
    }
   }
  ]
