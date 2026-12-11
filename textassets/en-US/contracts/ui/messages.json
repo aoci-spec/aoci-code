@@ -977,7 +977,7 @@
   "onboarding.progress_next": "Next action: %s",
   "onboarding.progress_security": "Business rows read: %d; DDL/DML: %d; network_accessed=%t",
   "onboarding.progress_semantic_authoring": "Project meaning is authored by the Host model and bound to the current plan and evidence.",
-  "optimization.stop.ordinary_drift": "ordinary governance is not aligned after the optimization batch: %s. Any writes in this batch are already committed and their transaction receipt is archived, so retrying this same batch will not resolve the drift. Call no-argument aoci_maintain, apply the batch it issues until aligned, then continue the same optimization pass with aoci_maintain (intent=cognition_optimization).",
+  "optimization.stop.ordinary_drift": "ordinary governance is not aligned after the optimization batch: %s. Any writes in this batch are already committed and no transaction receipt is left pending, so retrying this same batch will not resolve the drift. Call no-argument aoci_maintain, apply the batch it issues until aligned, then continue the same optimization pass with aoci_maintain (intent=cognition_optimization).",
   "overview.cognition_level.cognition_governed.message": "Project cognition delivery, strict Challenge verification, and governance alignment are complete.",
   "overview.cognition_level.cognition_verified.message": "Project cognition delivery and strict Challenge verification are complete; governance is not yet aligned.",
   "overview.cognition_level.delivery_verified.message": "Project cognition is loaded and delivery is verified, but complete cognition verification is not complete.",

@@ -365,38 +365,37 @@ In 0.1.x releases, if an outside source file changed while a
 `cognition_optimization` batch was being authored, `aoci_update_entry` could
 commit the batch's Code Volume and Baseline writes, stop on ordinary governance
 drift, and leave its `entries-*.json` receipt under `.aoci/transactions/`
-instead of archiving it into `.aoci/transactions/history/` (fixed from
-0.2.0-rc15). After upgrading to 0.2.0, `aoci verify` and `aoci_maintain` stop
-with `close_pending_recovery` while that receipt remains in
-`.aoci/transactions/`.
+instead of archiving it into `.aoci/transactions/history/` (fixed in 0.2.0).
+After upgrading to 0.2.0, `aoci verify` and `aoci_maintain` stop with
+`close_pending_recovery` while that receipt remains in `.aoci/transactions/`.
 
-Inspect the pending `.aoci/transactions/entries-*.json` receipt and compare
-its recorded `aoci.code.txt` postimage hash (`assets[].post_sha256` for
-`aoci.code.txt`, also recorded as `post_index_sha256`) against the current
-`sha256sum aoci.code.txt`:
+Open the pending `.aoci/transactions/entries-*.json` receipt and find the
+`assets[]` item for `aoci.code.txt`. Compare its `post_sha256` with the output
+of `sha256sum aoci.code.txt`. Use the per-file `assets[]` hashes only; the
+receipt's `pre_index_sha256` and `post_index_sha256` are composite index
+digests and do not equal a file hash.
 
-1. **Current `aoci.code.txt` SHA-256 equals the receipt's `post_sha256`, and
-   you still have the original submitted batch payload**: resubmit that exact
-   batch payload verbatim once via `aoci_update_entry`. AOCI verifies the proven
-   postimage and archives the receipt automatically.
-2. **Original payload is unavailable or `aoci.code.txt` has already moved
-   forward**: check `.aoci/transactions/history/entries-*.json` for an archived
-   receipt whose `assets[].pre_sha256` for `aoci.code.txt` (also recorded as
-   `pre_index_sha256`) equals the pending receipt's `assets[].post_sha256`.
-   That hash link proves subsequent committed writes built directly on the
-   pending receipt's postimage, so the pending file is an already-superseded
-   leftover. Move only that pending `entries-*.json` file out of
-   `.aoci/transactions/` to a backup directory outside the repository—do not
-   edit or delete `aoci.code.txt`, `.aoci/baseline.json`, or
+1. **Current `aoci.code.txt` equals the receipt's `post_sha256`, and you still
+   have the original submitted batch payload**: resubmit that exact batch
+   payload once via `aoci_update_entry`. AOCI verifies the proven postimage
+   and archives the receipt automatically.
+2. **Current `aoci.code.txt` has moved past the receipt's `post_sha256`**:
+   look in `.aoci/transactions/history/entries-*.json` for an archived receipt
+   whose `assets[]` item for `aoci.code.txt` has a `pre_sha256` equal to the
+   pending receipt's `post_sha256`. That hash link proves a later committed
+   write built directly on the pending receipt's result, so the pending file
+   is a superseded leftover. Move only that pending `entries-*.json` file out
+   of `.aoci/transactions/` to a backup directory outside the repository. Do
+   not edit or delete `aoci.code.txt`, `.aoci/baseline.json`, or
    `.aoci/drafts/code-cognition/optimization-active.json`. Then call
-   no-argument `aoci_maintain`, apply the ordinary batch(es) it issues until
-   aligned, and resume the pass with `aoci_maintain`
-   (`intent=cognition_optimization`).
-3. **Neither condition holds** (current `aoci.code.txt` does not match
-   `post_sha256` and no archived receipt in `.aoci/transactions/history/`
-   chains from `post_sha256`): do not delete, edit, or move any file. Preserve
-   the repository state as-is and file an issue with the pending receipt's
-   `pre_sha256`, `post_sha256`, and the current `sha256sum aoci.code.txt`.
+   no-argument `aoci_maintain`, apply the batches it issues until aligned, and
+   resume the pass with `aoci_maintain` (`intent=cognition_optimization`).
+3. **Any other state**, including a current `aoci.code.txt` that equals
+   `post_sha256` when the original payload is gone, or a moved file with no
+   archived receipt chaining from `post_sha256`: do not delete, edit, or move
+   any file. Keep the repository as it is and file an issue with the pending
+   receipt's `assets[]` `pre_sha256` and `post_sha256` for `aoci.code.txt` and
+   the current `sha256sum aoci.code.txt`.
 
 ## Files appear under the Host's own data directory
 

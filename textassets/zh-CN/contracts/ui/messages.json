@@ -977,7 +977,7 @@
   "onboarding.progress_next": "下一动作：%s",
   "onboarding.progress_security": "读取业务行：%d；DDL/DML：%d；network_accessed=%t",
   "onboarding.progress_semantic_authoring": "项目语义由 Host 模型创作，并绑定当前 Plan 与 Evidence。",
-  "optimization.stop.ordinary_drift": "优化批次之后普通治理未对齐：%s。本批次已产生的写入均已提交且事务收据已归档，重试同一批次无法解决该漂移。请先调用无参 aoci_maintain，按其下发的批次应用至对齐，再以 aoci_maintain（intent=cognition_optimization）继续同一轮优化。",
+  "optimization.stop.ordinary_drift": "优化批次之后普通治理未对齐：%s。本批次已产生的写入均已提交，且没有留下待恢复的事务收据，重试同一批次无法解决该漂移。请先调用无参 aoci_maintain，按其下发的批次应用至对齐，再以 aoci_maintain（intent=cognition_optimization）继续同一轮优化。",
   "overview.cognition_level.cognition_governed.message": "项目认知交付、严格Challenge验证和治理对齐均已完成。",
   "overview.cognition_level.cognition_verified.message": "项目认知交付和严格Challenge验证已完成，但治理尚未对齐。",
   "overview.cognition_level.delivery_verified.message": "已加载项目认知且交付已验证，但完整认知验证尚未完成。",
