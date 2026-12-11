@@ -1,6 +1,6 @@
 module example.invalid/aoci-engine-embed
 
-go 1.26.11
+go 1.26.12
 
 require github.com/aoci-spec/aoci-code v0.0.0
 

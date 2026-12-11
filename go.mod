@@ -1,6 +1,6 @@
 module github.com/aoci-spec/aoci-code
 
-go 1.26.11
+go 1.26.12
 
 require (
 	gitcode.com/opengauss/openGauss-connector-go-pq v1.0.8

@@ -4,6 +4,11 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- Built with Go 1.26.12, which fixes three `net/http` advisories that
+  govulncheck reports as reachable: GO-2026-7052 (ReverseProxy trailer CPU
+  use), GO-2026-7051 (IDNA CPU use), and GO-2026-7049 (HTTPS-proxy HTTP/2
+  connection pooling). AOCI's only HTTP client checks its own loopback status
+  page.
 - Fix `aoci_update_entry` after a `cognition_optimization` batch commits and
   archives its receipt while ordinary governance is still unaligned (for
   example when an outside file was edited mid-batch): instead of returning
