@@ -21,6 +21,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/cognitionoptimization"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/index"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/managedscope"
@@ -78,6 +79,7 @@ type optimizationUpdatePayload struct {
 	FormalWritesStarted bool                         `json:"formal_writes_started"`
 	Optimization        *optimizationProgressPayload `json:"optimization"`
 	NextAction          string                       `json:"next_action"`
+	Findings            []json.RawMessage            `json:"findings"`
 }
 
 func TestCognitionOptimizationOrdinaryMaintainDoesNotCreateCheckpoint(t *testing.T) {
@@ -538,7 +540,8 @@ func TestCognitionOptimizationCheckpointAdvanceFailureResumesExistingTransaction
 
 	first := callCognitionOptimizationUpdate(t, session, arguments)
 	if first.Status != autoStatusStopped || first.Aligned || first.Optimization == nil ||
-		first.Optimization.State != "checkpoint_recovery_required" || first.Applied != 1 || !first.FormalWritesStarted {
+		first.Optimization.State != "checkpoint_recovery_required" || first.Applied != 1 || !first.FormalWritesStarted ||
+		first.NextAction != "retry_same_cognition_optimization_batch" {
 		t.Fatalf("checkpoint failure did not preserve an explicit retry boundary: %#v", first)
 	}
 	if after := readOptimizationTestFile(t, checkpoint); !reflect.DeepEqual(after, checkpointBefore) {
@@ -562,6 +565,166 @@ func TestCognitionOptimizationCheckpointAdvanceFailureResumesExistingTransaction
 	assertOptimizationCheckpointCounts(t, root, 2, 1, 1, true)
 	assertNoActiveOptimizationRecovery(t, root)
 	assertManagedOptimizationRoleBehavior(t, root, nil, 2)
+	assertOrdinaryVolumeGovernanceAligned(t, root)
+}
+
+func TestCognitionOptimizationOutsideEditMidBatchRoutesToOrdinaryMaintain(t *testing.T) {
+	root := buildCognitionOptimizationRepo(t, 4)
+	cfg, err := config.LoadBase(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.CodeCognitionBatchEntries = 2
+	if err := config.Save(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	session := connectMCPClient(t, root)
+	batch1 := callCognitionOptimizationMaintain(t, session, nil)
+	if batch1.Status != autoStatusApplied || !batch1.Aligned || batch1.CodePlan == nil || len(batch1.Candidates) != 2 ||
+		batch1.Optimization == nil || batch1.Optimization.TotalTargets != 4 || batch1.Optimization.Remaining != 2 {
+		t.Fatalf("unexpected initial 2-item optimization batch: %#v", batch1)
+	}
+
+	// Pick a managed file outside batch1 and modify it before submitting batch1.
+	inBatch1 := make(map[string]bool, len(batch1.Candidates))
+	for _, candidate := range batch1.Candidates {
+		inBatch1[candidate.Path] = true
+	}
+	var outsideRel string
+	for i := 0; i < 4; i++ {
+		rel := fmt.Sprintf("optimized/%04d.go", i)
+		if !inBatch1[rel] {
+			outsideRel = rel
+			break
+		}
+	}
+	if outsideRel == "" {
+		t.Fatal("failed to pick a managed file outside batch1")
+	}
+	outsidePath := filepath.Join(root, filepath.FromSlash(outsideRel))
+	outsideBytes := readOptimizationTestFile(t, outsidePath)
+	if err := os.WriteFile(outsidePath, append(outsideBytes, []byte("// edited outside active optimization batch\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	arguments := optimizationUpdateArguments(batch1, func(_ int, candidate optimizationCandidatePayload) string {
+		return refinedOptimizationEntry(t, candidate.ExistingEntry)
+	})
+	stopped := callCognitionOptimizationUpdate(t, session, arguments)
+	if stopped.Status != autoStatusStopped || stopped.Aligned || stopped.Applied != 2 || !stopped.FormalWritesStarted ||
+		stopped.Optimization == nil || stopped.Optimization.State != "checkpoint_recovery_required" {
+		t.Fatalf("outside edit mid-batch did not stop with committed writes: %#v", stopped)
+	}
+	if stopped.NextAction != machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch {
+		t.Fatalf("next_action = %q, want %q", stopped.NextAction, machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch)
+	}
+	assertNoActiveOptimizationRecovery(t, root)
+	var findingTexts []string
+	for _, rawFinding := range stopped.Findings {
+		var text string
+		if err := json.Unmarshal(rawFinding, &text); err == nil {
+			findingTexts = append(findingTexts, text)
+		} else {
+			findingTexts = append(findingTexts, string(rawFinding))
+		}
+	}
+	joinedFindings := strings.Join(findingTexts, "\n")
+	for _, want := range []string{"stale: " + outsideRel, "aoci_maintain", "intent=cognition_optimization"} {
+		if !strings.Contains(joinedFindings, want) {
+			t.Fatalf("findings missing %q: %v", want, findingTexts)
+		}
+	}
+
+	// Replaying the same batch while the outside file is still stale must keep
+	// routing to ordinary Maintain with zero duplicate writes.
+	replayed := callCognitionOptimizationUpdate(t, session, arguments)
+	if replayed.Status != autoStatusStopped || replayed.Aligned || replayed.Applied != 0 || replayed.FormalWritesStarted ||
+		replayed.NextAction != machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch {
+		t.Fatalf("replayed batch under ordinary drift did not stay zero-write and route to ordinary Maintain: %#v", replayed)
+	}
+	assertNoActiveOptimizationRecovery(t, root)
+
+	// Follow next_action: call no-argument aoci_maintain, align the stale outside file,
+	// then resume the same optimization pass with intent=cognition_optimization.
+	ordinary := maintainVolumeBatch(t, session)
+	if ordinary.Status != autoStatusRepairRequired || ordinary.Aligned || len(ordinary.Candidates) != 1 || ordinary.Candidates[0].Path != outsideRel {
+		t.Fatalf("ordinary Maintain did not issue the stale outside file: %#v", ordinary)
+	}
+	ordinaryUpdateRaw := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+		"code_batch_id": ordinary.CodePlan.BatchID,
+		"entries": []map[string]any{{
+			"path":          ordinary.Candidates[0].Path,
+			"source_sha256": ordinary.Candidates[0].SourceSHA256,
+			"candidate_id":  ordinary.Candidates[0].CandidateID,
+			"new_entry":     refinedOptimizationEntry(t, ordinary.Candidates[0].ExistingEntry),
+		}},
+	})
+	var ordinaryUpdate optimizationUpdatePayload
+	if err := json.Unmarshal([]byte(ordinaryUpdateRaw), &ordinaryUpdate); err != nil {
+		t.Fatal(err)
+	}
+	if ordinaryUpdate.Status != autoStatusApplied || !ordinaryUpdate.Aligned {
+		t.Fatalf("ordinary update did not realign repository: %#v", ordinaryUpdate)
+	}
+
+	resumed := callCognitionOptimizationMaintain(t, session, nil)
+	if resumed.Optimization == nil || resumed.Optimization.OptimizationID != batch1.Optimization.OptimizationID {
+		t.Fatalf("resumed pass did not continue the same optimization_id: before=%#v resumed=%#v", batch1.Optimization, resumed.Optimization)
+	}
+	for {
+		updated := callCognitionOptimizationUpdate(t, session, optimizationUpdateArguments(resumed, nil))
+		if updated.Status != autoStatusApplied || !updated.Aligned || updated.Optimization == nil {
+			t.Fatalf("resumed optimization batch failed: %#v", updated)
+		}
+		if updated.Optimization.State == "complete" {
+			break
+		}
+		resumed = callCognitionOptimizationMaintain(t, session, nil)
+	}
+	assertNoActiveOptimizationRecovery(t, root)
+	assertOrdinaryVolumeGovernanceAligned(t, root)
+}
+
+func TestCognitionOptimizationSnapshotLockFailureKeepsRetryAction(t *testing.T) {
+	root := buildCognitionOptimizationRepo(t, 2)
+	session := connectMCPClient(t, root)
+	maintain := callCognitionOptimizationMaintain(t, session, cognitionOptimizationObjectRefs(2))
+	arguments := optimizationUpdateArguments(maintain, func(position int, candidate optimizationCandidatePayload) string {
+		if position == 0 {
+			return refinedOptimizationEntry(t, candidate.ExistingEntry)
+		}
+		return candidate.ExistingEntry
+	})
+
+	originalAcquire := acquireAutoAlignmentLock
+	failOnce := true
+	acquireAutoAlignmentLock = func(lockRoot string) (*afs.Lock, error) {
+		if lockRoot == root && failOnce {
+			failOnce = false
+			return nil, afs.ErrLockTimeout
+		}
+		return originalAcquire(lockRoot)
+	}
+	t.Cleanup(func() { acquireAutoAlignmentLock = originalAcquire })
+
+	first := callCognitionOptimizationUpdate(t, session, arguments)
+	if first.Status != autoStatusStopped || first.Aligned || first.Applied != 1 || !first.FormalWritesStarted ||
+		first.Optimization == nil || first.Optimization.State != "checkpoint_recovery_required" {
+		t.Fatalf("snapshot lock timeout did not stop with checkpoint_recovery_required: %#v", first)
+	}
+	if first.NextAction != "retry_same_cognition_optimization_batch" {
+		t.Fatalf("snapshot lock timeout next_action = %q, want %q", first.NextAction, "retry_same_cognition_optimization_batch")
+	}
+	assertNoActiveOptimizationRecovery(t, root)
+
+	// Once lock contention clears, retrying the exact same batch advances idempotently.
+	retry := callCognitionOptimizationUpdate(t, session, arguments)
+	assertOptimizationProgress(t, retry.Optimization, "complete", 2, 2, 1, 1, 0, false)
+	if retry.Status != autoStatusApplied || !retry.Aligned || retry.Applied != 0 || retry.FormalWritesStarted {
+		t.Fatalf("same-batch retry after lock contention was not idempotent: %#v", retry)
+	}
+	assertNoActiveOptimizationRecovery(t, root)
 	assertOrdinaryVolumeGovernanceAligned(t, root)
 }
 

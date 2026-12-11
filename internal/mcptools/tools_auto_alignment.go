@@ -18,6 +18,7 @@ import (
 
 var beforeAutoAlignmentSnapshot = func(string) {}
 var afterAutoAlignmentVolumesRead = func(string) {}
+var acquireAutoAlignmentLock = afs.AcquireIndexLock
 
 type autoApplyAlignment struct {
 	aligned             bool
@@ -43,7 +44,7 @@ func inspectAutoAlignment(root, mcpServiceVersion string, outcome *AtomicBatchOu
 	// between. Hold the same lock from the first read through the proof so
 	// the Volumes, Baseline, and sibling records describe one committed state.
 	beforeAutoAlignmentSnapshot(root)
-	lock, err := afs.AcquireIndexLock(root)
+	lock, err := acquireAutoAlignmentLock(root)
 	if err != nil {
 		return autoApplyAlignment{
 			snapshotLockFailure: mcpMessage("entry.batch.alignment_snapshot_unavailable", maintainLockFailure(err).Msg),

@@ -1015,6 +1015,7 @@ func handleMCPUpdateBatchReviewed(
 	}
 	var optimization *cognitionOptimizationStatus
 	var optimizationErr error
+	ordinaryDriftAfterOptimization := false
 	if optimizationContext != nil && !alignment.aligned {
 		// Name the facts the inspector saw; a bare sentence sent one user
 		// through the same retry five times without learning why (#90).
@@ -1025,7 +1026,16 @@ func handleMCPUpdateBatchReviewed(
 		if len(sample) > 5 {
 			sample = append(append([]string{}, sample[:5]...), fmt.Sprintf("(+%d more)", len(sample)-5))
 		}
-		optimizationErr = fmt.Errorf("ordinary governance is not aligned after the optimization batch: %s", strings.Join(sample, "; "))
+		if alignment.snapshotLockFailure == "" && reviewBlocked == nil && reviewFail == nil {
+			// The Entries write is durable and its receipt is already archived
+			// in history/. Ordinary governance drift (such as an outside file
+			// edited mid-batch) cannot be cleared by replaying this same
+			// optimization batch (#257).
+			ordinaryDriftAfterOptimization = true
+			optimizationErr = errors.New(mcpMessage("optimization.stop.ordinary_drift", strings.Join(sample, "; ")))
+		} else {
+			optimizationErr = fmt.Errorf("ordinary governance is not aligned after the optimization batch: %s", strings.Join(sample, "; "))
+		}
 	}
 	if optimizationErr == nil {
 		optimization, optimizationErr = advanceCognitionOptimizationUpdate(root, optimizationContext)
@@ -1059,6 +1069,8 @@ func handleMCPUpdateBatchReviewed(
 				nextAction = machinecontract.MaintainActionClosePendingRecovery
 				nextCommands = scopeCommands
 			}
+		} else if ordinaryDriftAfterOptimization {
+			nextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
 		}
 		findings = append(findings, genericMachineFinding("cognition_optimization_checkpoint_advance_failed", optimizationErr.Error()))
 		return textResult(renderAutoResult(autoResult{

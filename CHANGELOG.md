@@ -2,6 +2,21 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- Fix `aoci_update_entry` after a `cognition_optimization` batch commits and
+  archives its receipt while ordinary governance is still unaligned (for
+  example when an outside file was edited mid-batch): instead of returning
+  `next_action: retry_same_cognition_optimization_batch` and looping on the
+  same batch, it now returns
+  `call_no_argument_aoci_maintain_for_current_machine_batch` with guidance to
+  align ordinary governance via no-argument `aoci_maintain` and then continue
+  the optimization pass with `intent=cognition_optimization` (#257).
+  Recovery-cleanup, snapshot-lock, and checkpoint-advance failures continue to
+  return `retry_same_cognition_optimization_batch`. Also document in
+  `docs/troubleshooting.md` how to clear a stale `entries-*.json` optimization
+  receipt left in `.aoci/transactions/` when upgrading from 0.1.x.
+
 ## v0.2.0-rc15
 
 The fifteenth 0.2.0 candidate takes three fixes that real-host tests of rc14

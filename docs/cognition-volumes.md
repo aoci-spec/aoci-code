@@ -272,6 +272,14 @@ the model looks at where the object's behaviour is decided and either authors
 the constraint or returns the Entry unchanged, and an all-unchanged batch is a
 valid result. `aoci verify` and `aoci check` report S coverage per C band and
 suggest this pass when more than a quarter of the C7+ Entries carry `S:-`.
+If an optimization batch commits its writes and archives its `entries-*.json`
+receipt, but post-commit inspection finds ordinary governance drift outside the
+batch (for example an outside file edited mid-batch, with no snapshot-lock
+failure or attached Observe review stop), `aoci_update_entry` stops with
+`next_action: call_no_argument_aoci_maintain_for_current_machine_batch` so the
+caller aligns ordinary governance first and then resumes the same pass with
+`intent=cognition_optimization`; recovery-cleanup, snapshot-lock, and
+checkpoint-advance failures keep `next_action: retry_same_cognition_optimization_batch`.
 
 The projected CognitionSet must pass the same loader, FRAS-v2, Volume boundary,
 Meta dictionary, identity, and single-Entry relation form checks before the existing Diff/P-23,

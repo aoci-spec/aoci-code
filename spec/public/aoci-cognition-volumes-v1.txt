@@ -283,7 +283,15 @@ Entry, never a judgement that a change is owed. The program still
 generates no semantics, truncates nothing, and lowers no C value; review
 batches close through the existing Update, Baseline, and Recovery authorities,
 an all-no-change batch advances with zero formal writes, and an altered replay
-of a completed batch fails before Apply. A request with object_refs while a
+of a completed batch fails before Apply. When a committed optimization batch
+has already archived its Entries transaction receipt into history but
+post-commit inspection finds ordinary governance drift (with no snapshot-lock
+failure or attached Observe review stop), `aoci_update_entry` stops with
+`next_action=call_no_argument_aoci_maintain_for_current_machine_batch` so
+no-argument Maintain aligns ordinary governance before resuming
+`intent=cognition_optimization`; recovery-cleanup failure, snapshot-lock
+timeout, and checkpoint-advance failure keep
+`next_action=retry_same_cognition_optimization_batch`. A request with object_refs while a
 pass is open replaces that pass: the checkpoint is draft progress, so no
 Entry changes, the answer reports dropped_open_pass with the Entries the
 dropped pass had left, and the dropped pass's issued batch is retired under
