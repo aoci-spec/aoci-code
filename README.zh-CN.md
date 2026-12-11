@@ -106,6 +106,18 @@ AOCI-CODE 通过 `aoci` CLI 和 MCP Server 将这套方法落实到项目中。
 
 本文中的名称分工如下：**AOCI** 指认知范式和协议，**AOCI-CODE** 指承载该方法的项目与索引本身。
 
+## 🔁 从 0.1.x 升级
+
+升级只是替换二进制，不会重写索引。切换时：
+
+- 先用 0.1.x 的二进制收尾未完成的 AOCI 工作：Guide 报告有待恢复的事务或未完成的写入时，让那个版本把它做完。旧布局的索引头回执（`.aoci/transactions/header-*.json`）只能由写下它的 0.1.x 版本关闭，0.2.0 没有命令处理它，它还会挡住迁移。
+- 同一个仓库的所有机器一起升级。由 0.2.0 初始化的仓库，旧版本会按不同的规则读取。
+- 切换后，在仍运行旧二进制的宿主里重启或刷新 AOCI 的 MCP 服务，再运行 `verify` 和 `check`。
+
+如果你的 `aoci.txt` 自带索引头和条目、没有 `#AOCI-ROOT-MANIFEST` 这一行，它用的是旧的单文件布局。0.2.0 仍能读取，但要先用 `aoci cognition onboard start --json` 迁移到 Cognition Volumes 才能写入，步骤见 [Migrating a Legacy repository](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/upgrading.md#migrating-a-legacy-repository-step-by-step)。
+
+如果升级后所有治理写入都停住，并且 `.aoci/transactions/` 下留着一个 `entries-*.json` 回执，请看 [Stale optimization receipt left after upgrading from 0.1.x](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/troubleshooting.md#stale-optimization-receipt-left-in-aocitransactions-after-upgrading-from-01x)。完整清单见 [Upgrading](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/upgrading.md)。
+
 ## ⚙️ AOCI 如何工作
 
 在当前 Volume-first 布局中，AOCI-CODE 将索引组织为随项目保存、受治理的纯文本认知资产：
@@ -915,6 +927,7 @@ aoci --repo . index agent guide --agent codex --json
 | --- | --- |
 | 第一次使用 | [Getting Started](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/getting-started.md) |
 | 安装、升级与回滚 | [Install](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/install.md) · [Upgrade](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/upgrading.md) · [Rollback](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/rollback.md) · [Uninstall](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/uninstall.md) |
+| 排错 | [Troubleshooting](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/troubleshooting.md) |
 | AI Agent 与宿主 | [Agent Integrations](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/agent-integrations.md) · [Windows Host Agent](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/windows-host-agent.md) |
 | Whole-Index 与刷新 | [Overview Delivery](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/overview-delivery.md) · [Cognition Refresh](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/cognition-refresh.md) |
 | Cognition Volumes | [Volumes](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/cognition-volumes.md) · [Volumes Contract](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/spec/public/aoci-cognition-volumes-v1.txt) |

@@ -27,13 +27,13 @@ https://github.com/user-attachments/assets/31636873-3e05-401f-849a-1f1ea87cd0a4
 
 ## What it looks like
 
-One line per file, written by the model from the actual source. This is a real entry from this repository's own index:
+One line per file, written by the model from the actual source. This entry comes from this repository's own index at v0.2.0:
 
 ```text
-atomic.go[CG9L]: F:Provides durable replace CAS, create CAS, atomic writes, and no-clobber recovery moves | R:code:internal/fs/atomic_exchange_linux.go,code:internal/fs/atomic_exchange_windows.go,code:internal/fs/lock.go | A:AtomicWrite,AtomicWriteCAS,AtomicCreateCAS,AtomicMoveCAS | S:Native publication never degrades to an overwriting rename; on a race, unsafe type, or unverifiable bytes, preserve third-party state
+lock.go[CG7L]: F:Provides repository write locking with owner identity, stale-lock detection, safe release, and holder diagnostics on a timeout | R:code:internal/fs/process_identity_linux.go | A:AcquireIndexLock,ErrLockTimeout,LockTimeoutError | S:Reclaim needs age, dead owner and same-inode proof; dir locks never reclaim; Release spares a successor; file stays pid, token, created_at, process_identity; timeouts never claim death
 ```
 
-**F** is what the file is responsible for, **R** is what you have to read along with it, **A** is what callers depend on, and **S** is what you cannot infer from the code but must not get wrong. The tag `[CG9L]` places the file by layer, domain, importance, and size. A few hundred lines like this cover a whole system, and an agent can read them in one pass. [The entry format](#what-one-entry-records-fras) explains each field.
+**F** is what the file is responsible for, **R** is what you have to read along with it, **A** is what callers depend on, and **S** is what you cannot infer from the code but must not get wrong. The tag `[CG7L]` places the file by layer, domain, importance, and size. A few hundred lines like this cover a whole system, and an agent can read them in one pass. [The entry format](#what-one-entry-records-fras) explains each field.
 
 ## How is this different from CodeGraph?
 
@@ -104,6 +104,18 @@ If the context has been compacted, or you want the agent to rebuild its picture 
 ```text
 Using only AOCI, establish whole-framework cognition of this project, tell me your mastery of each area as a percentage, and whether you can take over development.
 ```
+
+## Upgrading from 0.1.x
+
+An upgrade replaces the binary; it does not rewrite the index. When you switch:
+
+- Close any pending AOCI work with the 0.1.x binary first. If the guide reports a recovery or an unfinished transaction, let that binary finish it. A Legacy header receipt (`.aoci/transactions/header-*.json`) can only be closed by the 0.1.x binary that wrote it; 0.2.0 has no command for it, and it blocks the migration too.
+- Upgrade every machine that works on the repository together. A repository initialized by 0.2.0 is read differently by older binaries.
+- After the switch, restart or refresh the AOCI MCP server in each host that still runs the old binary, then run `verify` and `check`.
+
+If your `aoci.txt` holds its own header and entries, with no `#AOCI-ROOT-MANIFEST` line, it uses the older single-file layout. 0.2.0 still reads it, but writes only after you migrate it to Cognition Volumes with `aoci cognition onboard start --json`. [Migrating a Legacy repository](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/upgrading.md#migrating-a-legacy-repository-step-by-step) walks through it.
+
+If every governance write stops after the upgrade and an `entries-*.json` receipt is left under `.aoci/transactions/`, see [Stale optimization receipt left after upgrading from 0.1.x](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/troubleshooting.md#stale-optimization-receipt-left-in-aocitransactions-after-upgrading-from-01x). [Upgrading](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/upgrading.md) has the full checklist.
 
 ## How it works
 
@@ -957,6 +969,7 @@ No. The current capability is a narrow relation projection, not an independent g
 | --- | --- |
 | First use | [Getting Started](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/getting-started.md) |
 | Installation, upgrade, and rollback | [Install](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/install.md) · [Upgrade](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/upgrading.md) · [Rollback](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/rollback.md) · [Uninstall](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/uninstall.md) |
+| Troubleshooting | [Troubleshooting](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/troubleshooting.md) |
 | Agents and hosts | [Agent Integrations](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/agent-integrations.md) · [Windows Host Agent](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/windows-host-agent.en.md) |
 | Whole-Index and refresh | [Overview Delivery](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/overview-delivery.md) · [Cognition Refresh](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/cognition-refresh.md) |
 | Cognition Volumes | [Volumes](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/docs/cognition-volumes.md) · [Volumes Contract](https://github.com/aoci-spec/aoci-code/blob/v0.2.0-rc16/spec/public/aoci-cognition-volumes-v1.txt) |
