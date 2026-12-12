@@ -482,6 +482,17 @@ func TestCognitionOptimizationSourceDriftBlocksWithoutAdvancingCheckpoint(t *tes
 	}
 }
 
+func TestOptimizationReceiptSupersededByLaterWrite(t *testing.T) {
+	recorded := []byte("entry postimage v1\n")
+	if optimizationReceiptSuperseded(recorded, recorded) {
+		t.Fatal("matching postimage was marked superseded")
+	}
+	later := []byte("entry postimage v2\n")
+	if !optimizationReceiptSuperseded(recorded, later) {
+		t.Fatal("missing current postimage did not mark the receipt superseded")
+	}
+}
+
 func TestCognitionOptimizationRebindsStaleCurrentBatchAfterOrdinaryRealignment(t *testing.T) {
 	root := buildCognitionOptimizationRepo(t, 3)
 	session := connectMCPClient(t, root)

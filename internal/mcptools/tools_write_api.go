@@ -49,6 +49,13 @@ type updateRemovalIn struct {
 	Path string `json:"path"`
 }
 
+// optimizationReceiptSuperseded reports whether a recorded optimization
+// receipt postimage no longer matches the current on-disk postimage. A later
+// write supersedes the receipt, so it must not pin governance recovery.
+func optimizationReceiptSuperseded(recorded, current []byte) bool {
+	return string(recorded) != string(current)
+}
+
 var requiredEntryWriteMessages = map[string][]any{
 	"entry.write.localized_detail_unavailable":                          nil,
 	"entry.write.localized_detail_with_facts":                           {"facts"},
