@@ -120,9 +120,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/axis-released-020rc16.txt: released v0.2.0-rc16 linux_amd64 binary (checksum verified against SHA256SUMS) over v0.2.0-rc15 and v0.2.0-rc16: RESULT 160 passed, 0 failed"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": "~/.cache/aoci-axis-020-released.log: AOCI_BIN=released v0.2.0 linux binary (16 assets and manifest verified), mcp_upgrade.py --versions v0.2.0-rc16,v0.2.0: RESULT 160 passed, 0 failed"
    }
   },
   {
