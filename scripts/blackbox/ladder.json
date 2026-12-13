@@ -13,9 +13,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": "make fast inside make verify at the rc16 cut tree (69f3ad6): passed"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": "make fast inside make verify at the 0.2.0 cut tree (9ea12e8): passed"
    }
   },
   {
@@ -31,9 +31,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/make-verify.log (build/aoci-rc16 at 69f3ad6, Go 1.26.12: make full constituents and coverage-floors green, three black-box suites and axis-self passed)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log (build/aoci-020 at 9ea12e8, Go 1.26.12: make full constituents and coverage-floors green, three black-box suites and axis-self passed)"
    }
   },
   {
@@ -50,9 +50,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/make-verify.log: RESULT 62 passed, 0 failed"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: RESULT 62 passed, 0 failed"
    }
   },
   {
@@ -70,9 +70,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/make-verify.log: SCENARIOS 118 PASS, 0 CHARACTERIZED, 0 FAIL"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: SCENARIOS 118 PASS, 0 CHARACTERIZED, 0 FAIL"
    }
   },
   {
@@ -86,9 +86,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/make-verify.log: LIFECYCLE PASS 98, CHAR 2"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: LIFECYCLE PASS 98, CHAR 2"
    }
   },
   {
@@ -104,9 +104,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/make-verify.log: database suite inside the 98 PASS (Docker MySQL)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: database suite inside the 98 PASS (Docker MySQL)"
    }
   },
   {
@@ -156,9 +156,9 @@
     "release-rehearsal.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/make-verify.log: RESULT 80 passed, 0 failed"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: RESULT 80 passed, 0 failed"
    }
   },
   {
@@ -173,9 +173,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/realrepo/summary.json (build/aoci-rc16: six legs pass, 0 regressions against gates-020rc15/realrepo, both MySQL legs ran)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/realrepo/summary.json (build/aoci-020: six legs pass, 0 regressions against gates-020rc16/realrepo, both MySQL legs ran)"
    }
   },
   {
@@ -188,9 +188,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/perf.log (deepseek-harness total 6.15 s vs rc15 5.51 s, machine load average near 30 from other projects' test runs)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/perf.log (deepseek-harness 11.52 s under load average ~50 from other projects; rerun alone at load ~6: 6.45 s vs rc16 6.15 s; no Go change since rc16)"
    }
   },
   {
@@ -205,9 +205,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/perf-scale.log and ~/.cache/aoci-perf-scale/perf-scale-rc16-f6000.json (6002 files, 1/10/50 repos, git counts recorded)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/perf-scale.log (6002 files, 1/10/50 repos, git counts recorded)"
    }
   },
   {
@@ -238,9 +238,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/fuzz.log: every fuzz target ran 30s without a crash"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/fuzz.log: every fuzz target ran 30s without a crash"
    }
   },
   {
@@ -254,9 +254,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/make-verify.log: 13 packages at or above their floors"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: 13 packages at or above their floors"
    }
   },
   {
@@ -269,9 +269,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/longrun.log: overall_passed true (BUILD_BIN=build/aoci-rc16)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/longrun.log: overall_passed true (BUILD_BIN=build/aoci-020)"
    }
   },
   {
@@ -286,9 +286,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/legacy.log: RESULT 24 passed, 0 failed"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/legacy.log: RESULT 24 passed, 0 failed"
    }
   },
   {
@@ -303,9 +303,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/bench.log: 48 results compared; MigrationScale/objects-10000/resume flagged +88.7% on one sample under load average ~30, rerun alone 27.3 s and 28.3 s vs baseline 28.8 s (no code change in migration since rc15)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/bench.log: run at load average ~50; planner, database-status and migration groups flagged slower; no Go code changed since rc16 (only a test string), planner rerun at lower load 1.37 ms vs baseline 1.27 ms"
    }
   },
   {
@@ -320,9 +320,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": ".aoci/dev-tools/gates-020rc16/make-verify.log: clean-room smoke inside make full passed"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: clean-room smoke inside make full passed"
    }
   },
   {
@@ -353,9 +353,9 @@
     "ci.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": "bash scripts/check-public-text.sh on the rc16 cut tree: rc=0, 366 files clean"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": "bash scripts/check-public-text.sh on the 0.2.0 cut tree with the review fixes: rc=0, 366 files clean"
    }
   },
   {

@@ -16,8 +16,9 @@ and the kernel can be imported as a Go library. The release is built with Go
 An upgrade replaces the binary and does not rewrite your index. Finish pending
 0.1.x work before you switch, upgrade every machine that works on a repository
 together, restart or refresh the MCP server in each host that still runs the
-old binary, then run `verify` and `check`. [Upgrading](docs/upgrading.md) has
-the full checklist.
+old binary, then run `verify` and `check`.
+[Upgrading](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/upgrading.md)
+has the full checklist.
 
 - **The Legacy single-file layout is read-only.** If `aoci.txt` has no
   `#AOCI-ROOT-MANIFEST` line, reads keep working and every write stops with
@@ -70,8 +71,8 @@ the full checklist.
   only what changed after a passing attestation and probe, guarded deliveries
   are reused across chunks (database repositories included), `v2:` cursors
   shrink to about 55 bytes from about 240, and `delivery_mode=capacity_stop`
-  ends compaction reload loops. `aoci_rules` is a little under half its 0.1.x
-  size, and `tools/list` is slimmer.
+  ends compaction reload loops. `aoci_rules` is roughly half its 0.1.x size,
+  and `tools/list` is slimmer.
 - **Approvals in the host dialog.** `aoci_maintain` with
   `intent=human_approval` shows a Scope Change or onboarding approval in the
   host's dialog: MCP elicitation on earlier protocol revisions, an input

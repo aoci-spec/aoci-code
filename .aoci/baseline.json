@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-13T16:08:15Z",
+  "updated_at": "2026-12-13T16:52:55Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -65,9 +65,9 @@
     },
     "CHANGELOG.md": {
       "role": "index",
-      "sha256": "5d8a162ba53e5c08ef6fdd457e23e878e7ed416a70a119b045e67219ad31bb13",
-      "size": 297952,
-      "normalized_sha256": "5d8a162ba53e5c08ef6fdd457e23e878e7ed416a70a119b045e67219ad31bb13"
+      "sha256": "87e4d2b2b93ac977dd1a4ab4b0ca620ee77e0f2d682b9c38cb8917f63bc01522",
+      "size": 297996,
+      "normalized_sha256": "87e4d2b2b93ac977dd1a4ab4b0ca620ee77e0f2d682b9c38cb8917f63bc01522"
     },
     "CODE_OF_CONDUCT.md": {
       "role": "index",
@@ -8188,9 +8188,9 @@
     },
     "scripts/blackbox/ladder.json": {
       "role": "index",
-      "sha256": "8c3711d870a07400a86d452af5f00f100116d6a0361d16cb648554104d8da2b6",
-      "size": 17711,
-      "normalized_sha256": "8c3711d870a07400a86d452af5f00f100116d6a0361d16cb648554104d8da2b6"
+      "sha256": "020b58bd06c0bce5434f95bec56b5bf846ba846936bc0bd02e051b7124540649",
+      "size": 17560,
+      "normalized_sha256": "020b58bd06c0bce5434f95bec56b5bf846ba846936bc0bd02e051b7124540649"
     },
     "scripts/blackbox/ladder.py": {
       "role": "index",
