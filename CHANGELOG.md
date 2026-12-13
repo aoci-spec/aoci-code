@@ -2,6 +2,124 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## v0.2.0
+
+AOCI-CODE 0.2.0 promotes `v0.2.0-rc16` to the stable release and sums up the
+sixteen candidates since 0.1.x. Cognition Volumes becomes the only layout you
+can write, first builds and everyday maintenance take fewer and faster rounds,
+SQLite joins the database engines, approvals can run in the host's own dialog,
+and the kernel can be imported as a Go library. The release is built with Go
+1.26.12 and carries every security fix of the candidates.
+
+### Upgrading from 0.1.x
+
+An upgrade replaces the binary and does not rewrite your index. Finish pending
+0.1.x work before you switch, upgrade every machine that works on a repository
+together, restart or refresh the MCP server in each host that still runs the
+old binary, then run `verify` and `check`. [Upgrading](docs/upgrading.md) has
+the full checklist.
+
+- **The Legacy single-file layout is read-only.** If `aoci.txt` has no
+  `#AOCI-ROOT-MANIFEST` line, reads keep working and every write stops with
+  `legacy_read_only_migrate_required`. Migrate with
+  `aoci cognition onboard start --json`. Close a pending `header-*.json`
+  receipt with your 0.1.x binary first; 0.2.0 has no command for it, and it
+  blocks the migration too.
+- **Retired commands.** `ai`, `index build`, `index update`, `index entries`,
+  `index header draft|diff|apply`, `index agent plan|stage|header|curation`,
+  `doctor --net`, and `baseline scope` are gone; `aoci scope` replaces
+  `baseline scope`. Finish a pending `baseline scope` transaction before you
+  upgrade.
+- **`logs` and `run` are no longer built-in exclusions.** Tracked directories
+  with those names become missing entries until you author them, or add them
+  to `exclude_dirs` and run `aoci scope activate`.
+- **Database sources now count before their Volume exists.** A declared,
+  enabled source that 0.1.x left without Evidence now answers
+  `evidence_required` until you snapshot and accept it. Collection is stricter
+  on every engine, so the first `aoci database verify` after the upgrade may
+  report a one-time drift; accept the new snapshot. MySQL tables with
+  subpartitions or a `NOT ENFORCED` CHECK constraint are refused, so leave
+  them out of the source.
+- **Non-Git containers honour each child repository's `.gitignore`.** Files a
+  child repository ignores leave the inventory at the next `scan`.
+- **Repositories initialized by 0.2.0 need 0.2.0 everywhere.** They persist
+  `sensitive_name_rules: "v2"` and may declare SQLite sources; an older binary
+  answers `scope_change_required` or refuses the declaration, and an older
+  server rejects `aoci_update_entry` batches that omit `source_sha256` and
+  `candidate_id`.
+- **A stale 0.1.x optimization receipt.** If writes stop with
+  `close_pending_recovery` on a leftover `.aoci/transactions/entries-*.json`
+  receipt, follow `docs/troubleshooting.md`.
+
+### Highlights
+
+- **Parallel batches and faster governance.** When Code work spans more than
+  one batch, as a first build does, Maintain issues up to
+  `code_cognition_parallel_batches` sibling batches (default `3`, ceiling
+  `4`); a single session falls back to one batch at a time. On a 13,850-file
+  tree, Maintain, verify, and the guide run two and a half to three times
+  faster than in 0.1.x. Each round carries more candidates within the default 24 KiB
+  transport budget, a Code batch is cut before 20,000 source lines (a larger
+  file travels alone), and Overview reads the Volumes in one linear pass.
+- **Fewer closing round trips.** The final `aoci_update_entry` carries
+  `terminal_proof`, so you no longer run `verify`, `check`, and the guide to
+  close. Code orphan `removals` and a pending `observe_review` ride inside the
+  batch, items may omit `source_sha256` and `candidate_id`, and an aligned
+  repository can author its `root_overview` lines.
+- **Incremental Overview and safe compaction reloads.** `delta_since` delivers
+  only what changed after a passing attestation and probe, guarded deliveries
+  are reused across chunks (database repositories included), `v2:` cursors
+  shrink to about 55 bytes from about 240, and `delivery_mode=capacity_stop`
+  ends compaction reload loops. `aoci_rules` is a little under half its 0.1.x
+  size, and `tools/list` is slimmer.
+- **Approvals in the host dialog.** `aoci_maintain` with
+  `intent=human_approval` shows a Scope Change or onboarding approval in the
+  host's dialog: MCP elicitation on earlier protocol revisions, an input
+  request on sessionless MCP `2026-07-28`. Terminal prompts take a plain
+  `yes` instead of a 64-character phrase.
+- **SQLite and smoother database onboarding.** Constrained, explicit SQLite
+  file sources join PostgreSQL, MySQL 5.7.6+ (not MariaDB), and constrained
+  openGauss 6.0.5 LTS for read-only catalog Evidence, in pure Go. Under
+  `automation.mode=auto`, Maintain creates the Database Volume once Code is
+  aligned. `aoci database source access --json` returns a
+  `connection_string_example` when the credential variable is unset, and the
+  closing rules tell an assistant to run `aoci database verify` and to stop,
+  not claim alignment, when it cannot.
+- **More hosts, layouts, and locales.** `init --agent pi`, a Locale switch on
+  Volumes repositories that rewrites no Entry, checkout-neutral
+  `/<repository>` section roots (`aoci index relocate` converts older
+  indexes), child repositories inside non-Git containers, optional
+  `recurse_submodules`, and thirteen more starter `observe` rules for newly
+  initialized repositories (existing ones keep theirs).
+- **Clearer diagnostics and crash safety.** `verify` and `check` list drift by
+  path with the next command, and `status` adds a governance line; `doctor`
+  checks host binary bindings and `AGENTS.md` drift; leftovers of an
+  interrupted atomic write are settled and never indexed; `.aoci/config.json`
+  keeps keys it does not know and enforces `min_aoci_version`.
+- **An importable engine.** `github.com/aoci-spec/aoci-code/engine` loads a
+  repository, frames the Overview, reports governance, and hosts the nine
+  tools in process or over stdio (`examples/engine-embed`).
+
+### Known limitations
+
+- Windows ReFS, Dev Drive included, refuses the atomic exchange; governed
+  writes stop with `atomic_exchange_unsupported_filesystem[ReFS]` and write
+  nothing. Keep repositories on NTFS.
+- MongoDB sources can be declared but not collected
+  (`database_engine_not_implemented`).
+- A non-Git root still prints a `git -C` restore hint for an unreadable formal
+  asset; restore it from your own copy.
+- Without `cognition-state/v2`, `check_only` can report
+  `refresh_ready_for_overview` while unaligned. An MCP restart can re-register
+  a consumed compaction event, and two hosts on one server share one pending
+  reload.
+- If an optimization batch is interrupted by an Observe review and you reopen
+  the pass instead of retrying the batch, the checkpoint loses that batch's
+  `replaced` count.
+- CLI writes check `min_aoci_version` before taking the lock; a custom
+  `.aoci/.gitignore` without `backups/` lets `git add` stage `AGENTS.md`
+  backups; write-path and inventory scaling from #224 follows after 0.2.0.
+
 ## v0.2.0-rc16
 
 The sixteenth 0.2.0 candidate fixes a misleading hint reported in #257 and
