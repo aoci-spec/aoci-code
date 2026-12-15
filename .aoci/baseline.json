@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-13T18:08:15Z",
+  "updated_at": "2026-12-15T04:37:35Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "1a4dae45b9620d3f39ff55b28a6f4f1a09801dbcf2758349f78f6200061f1dbc",
-      "size": 252918,
-      "normalized_sha256": "1a4dae45b9620d3f39ff55b28a6f4f1a09801dbcf2758349f78f6200061f1dbc"
+      "sha256": "408870109e2ddd681d3680eaf190e02dd8e0605b3ecbaab82c2d1da2f5808d64",
+      "size": 252955,
+      "normalized_sha256": "408870109e2ddd681d3680eaf190e02dd8e0605b3ecbaab82c2d1da2f5808d64"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -7046,6 +7046,14 @@
       "format_sha256": "eb9b340fef331136b067be48a6553329f2e99ee604d0caa3474c34e130b66512",
       "format_kind": "gofmt"
     },
+    "internal/mcptools/tools_write_preflight_test.go": {
+      "role": "observe",
+      "sha256": "554384a0732719e270767380714ff47d7d045302fd56c470859aefc4287fbd76",
+      "size": 3477,
+      "normalized_sha256": "554384a0732719e270767380714ff47d7d045302fd56c470859aefc4287fbd76",
+      "format_sha256": "554384a0732719e270767380714ff47d7d045302fd56c470859aefc4287fbd76",
+      "format_kind": "gofmt"
+    },
     "internal/mcptools/tools_write_repair_findings.go": {
       "role": "index",
       "sha256": "01b16f7ced2171394cfcafae91e029acc0b3d41ba10e80789260ed3c6f9cca98",
@@ -7072,10 +7080,10 @@
     },
     "internal/mcptools/tools_write_volume_commit.go": {
       "role": "index",
-      "sha256": "d650deb7774b13e92d7edccc515ba020f7e55af135ab87d08675ec48f9663a3e",
-      "size": 100689,
-      "normalized_sha256": "d650deb7774b13e92d7edccc515ba020f7e55af135ab87d08675ec48f9663a3e",
-      "format_sha256": "d650deb7774b13e92d7edccc515ba020f7e55af135ab87d08675ec48f9663a3e",
+      "sha256": "cdd8668cce650075c513d990b7684a1a9078309c1e57bdf52bc4f2eadbd699c7",
+      "size": 103767,
+      "normalized_sha256": "cdd8668cce650075c513d990b7684a1a9078309c1e57bdf52bc4f2eadbd699c7",
+      "format_sha256": "cdd8668cce650075c513d990b7684a1a9078309c1e57bdf52bc4f2eadbd699c7",
       "format_kind": "gofmt"
     },
     "internal/mcptools/tools_write_volume_escale_test.go": {
