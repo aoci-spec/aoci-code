@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-13T18:08:15Z",
+  "updated_at": "2026-12-15T06:04:06Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "1a4dae45b9620d3f39ff55b28a6f4f1a09801dbcf2758349f78f6200061f1dbc",
-      "size": 252918,
-      "normalized_sha256": "1a4dae45b9620d3f39ff55b28a6f4f1a09801dbcf2758349f78f6200061f1dbc"
+      "sha256": "adb260c914f267335ec28333273be82258c90c09ae107ff5efa9645164569623",
+      "size": 252833,
+      "normalized_sha256": "adb260c914f267335ec28333273be82258c90c09ae107ff5efa9645164569623"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -3840,18 +3840,18 @@
     },
     "internal/dbevidence/collector_sqlite.go": {
       "role": "index",
-      "sha256": "2fa4a55ba3c0f8d901203321aaaddda08b69265eee0c62ff74ebe68843a86a09",
-      "size": 15399,
-      "normalized_sha256": "2fa4a55ba3c0f8d901203321aaaddda08b69265eee0c62ff74ebe68843a86a09",
-      "format_sha256": "2fa4a55ba3c0f8d901203321aaaddda08b69265eee0c62ff74ebe68843a86a09",
+      "sha256": "08e4d35411f5744d7a7fbc29b14d3deffff89f0437233043116f60624725de2b",
+      "size": 15394,
+      "normalized_sha256": "08e4d35411f5744d7a7fbc29b14d3deffff89f0437233043116f60624725de2b",
+      "format_sha256": "08e4d35411f5744d7a7fbc29b14d3deffff89f0437233043116f60624725de2b",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/collector_sqlite_test.go": {
       "role": "observe",
-      "sha256": "d1bf8465cce8b24e199ed7ec1fe1669e8627f02357d278ae80a6892c5d73a4b1",
-      "size": 18801,
-      "normalized_sha256": "d1bf8465cce8b24e199ed7ec1fe1669e8627f02357d278ae80a6892c5d73a4b1",
-      "format_sha256": "d1bf8465cce8b24e199ed7ec1fe1669e8627f02357d278ae80a6892c5d73a4b1",
+      "sha256": "aa56e039a4c0827c82959439c5457f2534bc03411b8c780f51cb3cfe3148bea4",
+      "size": 18879,
+      "normalized_sha256": "aa56e039a4c0827c82959439c5457f2534bc03411b8c780f51cb3cfe3148bea4",
+      "format_sha256": "aa56e039a4c0827c82959439c5457f2534bc03411b8c780f51cb3cfe3148bea4",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/collector_test.go": {
