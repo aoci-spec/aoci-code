@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-13T18:08:15Z",
+  "updated_at": "2026-12-15T03:36:46Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -23,9 +23,9 @@
     },
     ".github/workflows/ci.yml": {
       "role": "index",
-      "sha256": "41959b58c0211bc7fe8da801ebca4a7fff10fa625d8a2237b88a61bcbf0d23a5",
-      "size": 12458,
-      "normalized_sha256": "41959b58c0211bc7fe8da801ebca4a7fff10fa625d8a2237b88a61bcbf0d23a5"
+      "sha256": "4860cfffc0b06c9f880818e61996ab9215ee5c78da7682c99d547353de1989de",
+      "size": 13917,
+      "normalized_sha256": "4860cfffc0b06c9f880818e61996ab9215ee5c78da7682c99d547353de1989de"
     },
     ".github/workflows/full-confidence.yml": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "1a4dae45b9620d3f39ff55b28a6f4f1a09801dbcf2758349f78f6200061f1dbc",
-      "size": 252918,
-      "normalized_sha256": "1a4dae45b9620d3f39ff55b28a6f4f1a09801dbcf2758349f78f6200061f1dbc"
+      "sha256": "7f93fc93cc575b702ac057f30981dacd9e2e5e80b8d500dc8c7c00349b691704",
+      "size": 253054,
+      "normalized_sha256": "7f93fc93cc575b702ac057f30981dacd9e2e5e80b8d500dc8c7c00349b691704"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -245,9 +245,9 @@
     },
     "docs/mongodb-collection-evidence-profile.md": {
       "role": "index",
-      "sha256": "8c95cb88ec6f9ca26f9d04f36ae5bf34bb3ba4016ed95240001b20d3a046d795",
-      "size": 9308,
-      "normalized_sha256": "8c95cb88ec6f9ca26f9d04f36ae5bf34bb3ba4016ed95240001b20d3a046d795"
+      "sha256": "4f55d8cc0619957dfe4496dfc5eff52ab1c52661e4f673d65ccd0ef2a4590a9d",
+      "size": 9242,
+      "normalized_sha256": "4f55d8cc0619957dfe4496dfc5eff52ab1c52661e4f673d65ccd0ef2a4590a9d"
     },
     "docs/overview-delivery.md": {
       "role": "index",
@@ -269,9 +269,9 @@
     },
     "docs/supply-chain.md": {
       "role": "index",
-      "sha256": "e8240a5e8b5bf10da04634fda0bd39d68549b7689d6a11b805f2c938fb9dd5e3",
-      "size": 12258,
-      "normalized_sha256": "e8240a5e8b5bf10da04634fda0bd39d68549b7689d6a11b805f2c938fb9dd5e3"
+      "sha256": "de70505fba7baab1accd9020bd27aeaa87082471061a2a42a93760f4814d1b15",
+      "size": 12611,
+      "normalized_sha256": "de70505fba7baab1accd9020bd27aeaa87082471061a2a42a93760f4814d1b15"
     },
     "docs/troubleshooting.md": {
       "role": "index",
@@ -453,15 +453,15 @@
     },
     "go.mod": {
       "role": "index",
-      "sha256": "109bf32812a574bdadfc19db2aaaa8462a25854502fd515e2718a9c5f4888129",
-      "size": 1378,
-      "normalized_sha256": "109bf32812a574bdadfc19db2aaaa8462a25854502fd515e2718a9c5f4888129"
+      "sha256": "1dd282e428749d2c62e4360aabc6f5fef38708898f115658f5e4ac428af3c149",
+      "size": 1635,
+      "normalized_sha256": "1dd282e428749d2c62e4360aabc6f5fef38708898f115658f5e4ac428af3c149"
     },
     "go.sum": {
       "role": "index",
-      "sha256": "dcf933f534f27a004d8e879806d4b847b67b16b039539db6eae0819ce5fe272e",
-      "size": 14433,
-      "normalized_sha256": "dcf933f534f27a004d8e879806d4b847b67b16b039539db6eae0819ce5fe272e"
+      "sha256": "4de757734b1bce279098d736bd9bdb9ca19197868cc28020fc5d4aa8c588d716",
+      "size": 16773,
+      "normalized_sha256": "4de757734b1bce279098d736bd9bdb9ca19197868cc28020fc5d4aa8c588d716"
     },
     "internal/authoringcontract/contract.go": {
       "role": "index",
@@ -3924,6 +3924,22 @@
       "size": 10101,
       "normalized_sha256": "c5bb5747ab5b7c5e8cfae3e314ceef795ab0753c7636df3cb188c915251fb846",
       "format_sha256": "c5bb5747ab5b7c5e8cfae3e314ceef795ab0753c7636df3cb188c915251fb846",
+      "format_kind": "gofmt"
+    },
+    "internal/dbevidence/mongocatalog/catalog.go": {
+      "role": "index",
+      "sha256": "171141e5a67a516a2e8f548756fec1365723b8a92ecfbbf20024d62a20d6811b",
+      "size": 4890,
+      "normalized_sha256": "171141e5a67a516a2e8f548756fec1365723b8a92ecfbbf20024d62a20d6811b",
+      "format_sha256": "171141e5a67a516a2e8f548756fec1365723b8a92ecfbbf20024d62a20d6811b",
+      "format_kind": "gofmt"
+    },
+    "internal/dbevidence/mongocatalog/catalog_integration_test.go": {
+      "role": "observe",
+      "sha256": "b7eb80ee438253dd7b114712852fc08e5a06db9cfaa60a8a2cb0819c9e8645dd",
+      "size": 9452,
+      "normalized_sha256": "b7eb80ee438253dd7b114712852fc08e5a06db9cfaa60a8a2cb0819c9e8645dd",
+      "format_sha256": "b7eb80ee438253dd7b114712852fc08e5a06db9cfaa60a8a2cb0819c9e8645dd",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/mongodb_source_test.go": {
@@ -8372,9 +8388,9 @@
     },
     "scripts/check-deps.sh": {
       "role": "index",
-      "sha256": "c7723d226b46af9fb2eb1ca8c1882d07ef7225500b6dc29d9b71f2f95b903663",
-      "size": 5375,
-      "normalized_sha256": "c7723d226b46af9fb2eb1ca8c1882d07ef7225500b6dc29d9b71f2f95b903663"
+      "sha256": "4d58ef78301d2be15223a455049c0202c46f027099fef63ece378a19570f8727",
+      "size": 5457,
+      "normalized_sha256": "4d58ef78301d2be15223a455049c0202c46f027099fef63ece378a19570f8727"
     },
     "scripts/check-index-quality.sh": {
       "role": "index",
