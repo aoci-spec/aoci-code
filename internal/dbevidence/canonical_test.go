@@ -227,6 +227,36 @@ func snapshotHashes(snapshot Snapshot) map[string]string {
 	return result
 }
 
+func TestCanonicalPostgreSQLGenerationExpressionLiteralLineEndings(t *testing.T) {
+	var lfDigest, lfColumns string
+	for _, newline := range []string{"\n", "\r\n", "\r\r\n"} {
+		input := fixtureTable("users")
+		expr := "(email || 'first" + newline + "second'::text)"
+		input.Columns[2].Generated = "ALWAYS"
+		input.Columns[2].GenerationExpression = "  " + expr + "  "
+		table, data, digest, hashes, err := CanonicalTable(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := table.Columns[2].GenerationExpression; got != expr {
+			t.Errorf("generation expression = %q, want %q", got, expr)
+		}
+		if newline == "\n" {
+			lfDigest, lfColumns = digest, hashes.Columns
+		} else if digest == lfDigest || hashes.Columns == lfColumns {
+			t.Errorf("generation expression with %q shares an LF fingerprint", newline)
+		}
+		var reloaded TableEvidence
+		if err := decodeStrict(data, &reloaded); err != nil {
+			t.Fatal(err)
+		}
+		_, again, againDigest, againHashes, err := CanonicalTable(reloaded)
+		if err != nil || string(again) != string(data) || againDigest != digest || againHashes != hashes {
+			t.Errorf("reloading generation expression with %q changed Evidence: %v", newline, err)
+		}
+	}
+}
+
 func TestCanonicalPostgreSQLDefaultPreservesInternalBytes(t *testing.T) {
 	assertCanonicalDefaultPreservesInternalBytes(t, EnginePostgreSQL)
 }
