@@ -716,6 +716,18 @@ func ReceiptSourcesCurrent(root string, receipt Receipt) bool {
 // reproduce by replay. allowPostimage is the recovery path's own proof and
 // skips the replay as it skips the identity checks of a single batch.
 func ValidateParallelSubmission(root, repoRoot, batchID string, ids ParallelIdentities, submissions []Submission, allowPostimage bool) (Receipt, *ParallelPlan, error) {
+	return validateParallelSubmission(root, repoRoot, batchID, ids, submissions, allowPostimage, false)
+}
+
+// ValidateParallelSubmissionLatest is ValidateParallelSubmission under the
+// repository index lock: it proves via ReplayProves that the current Code
+// Volume equals the plan's latest state (preimage plus every applied sibling),
+// refusing any rollback to an earlier state or out-of-band edit.
+func ValidateParallelSubmissionLatest(root, repoRoot, batchID string, ids ParallelIdentities, submissions []Submission, allowPostimage bool) (Receipt, *ParallelPlan, error) {
+	return validateParallelSubmission(root, repoRoot, batchID, ids, submissions, allowPostimage, true)
+}
+
+func validateParallelSubmission(root, repoRoot, batchID string, ids ParallelIdentities, submissions []Submission, allowPostimage, requireLatest bool) (Receipt, *ParallelPlan, error) {
 	receipt, err := LoadReceipt(root, batchID)
 	if err != nil {
 		return Receipt{}, nil, err
@@ -728,15 +740,21 @@ func ValidateParallelSubmission(root, repoRoot, batchID string, ids ParallelIden
 		return Receipt{}, nil, err
 	}
 	if plan == nil || plan.LogicalPlan != receipt.LogicalPlan || !plan.HasSibling(batchID) || receipt.CodeVolumePath != plan.CodeVolumePath {
-		return Receipt{}, nil, fmt.Errorf("code_candidate_plan_stale")
+		return Receipt{}, nil, ErrPlanStale
 	}
 	if !allowPostimage {
 		if !plan.PlanHolds(ids) {
-			return Receipt{}, nil, fmt.Errorf("code_candidate_plan_stale")
+			return Receipt{}, nil, ErrPlanStale
 		}
-		proven, replayErr := ReplayProvesReached(root, repoRoot, plan, ids.CodeVolumeSHA256)
+		var proven bool
+		var replayErr error
+		if requireLatest {
+			proven, replayErr = ReplayProves(root, repoRoot, plan, ids.CodeVolumeSHA256)
+		} else {
+			proven, replayErr = ReplayProvesReached(root, repoRoot, plan, ids.CodeVolumeSHA256)
+		}
 		if replayErr != nil || !proven {
-			return Receipt{}, nil, fmt.Errorf("code_candidate_volume_preimage_stale")
+			return Receipt{}, nil, ErrVolumePreimageStale
 		}
 	}
 	if AppliedBatchIDs(root, plan)[batchID] && !allowPostimage {

@@ -468,3 +468,73 @@ func TestAutoBootstrapTreatsConcurrentLandingAsNothingToDo(t *testing.T) {
 		t.Fatal("failures other than the replay mismatch must pass through")
 	}
 }
+
+func TestApplyRefusesReceiptlessRollbackSwapBeforeSavingReceipt(t *testing.T) {
+	for _, rel := range []string{"aoci.txt", ".aoci/baseline.json"} {
+		t.Run(rel, func(t *testing.T) {
+			root := codeOnlyFixture(t)
+			preview, err := Prepare(root, time.Unix(1_700_000_000, 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			txID := preview.PreviewDigest[:32]
+			target := filepath.Join(root, filepath.FromSlash(rel))
+			cur := mustRead(t, target)
+			planted := []byte("PLANTED third-party bytes for " + rel + "\n")
+			intent, err := json.Marshal(map[string]string{
+				"target":          filepath.Base(target),
+				"expected_sha256": cognitiontxn.SHA256([]byte("some other version\n")),
+				"new_sha256":      cognitiontxn.SHA256(cur),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target+".aoci-cas.intent", intent, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target+".aoci-cas.swap", planted, 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			assertProtected := func(step string) {
+				t.Helper()
+				got := mustRead(t, target)
+				if string(got) != string(cur) {
+					t.Fatalf("%s modified %s (planted=%v)", step, rel, string(got) == string(planted))
+				}
+				for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
+					if _, err := os.Lstat(target + suffix); err != nil {
+						t.Fatalf("%s removed %s%s: %v", step, rel, suffix, err)
+					}
+				}
+				if entries, err := os.ReadDir(filepath.Join(root, ".aoci", "transactions")); err == nil {
+					for _, e := range entries {
+						if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+							t.Fatalf("%s left pending transaction receipt %s", step, e.Name())
+						}
+					}
+				}
+			}
+
+			if _, err := Apply(root, preview); err == nil {
+				t.Fatalf("fresh apply must refuse planted rollback swap on %s", rel)
+			}
+			assertProtected("fresh apply")
+
+			if _, err := Apply(root, preview); err == nil {
+				t.Fatalf("second apply must refuse planted rollback swap on %s", rel)
+			}
+			assertProtected("apply again")
+
+			if _, err := Resume(root, txID); err == nil {
+				t.Fatalf("resume without receipt must fail on %s", rel)
+			}
+			assertProtected("resume")
+
+			if _, err := Rollback(root, txID); err == nil {
+				t.Fatalf("rollback without receipt must fail on %s", rel)
+			}
+			assertProtected("rollback")
+		})
+	}
+}

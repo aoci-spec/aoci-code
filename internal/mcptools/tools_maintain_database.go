@@ -2,6 +2,7 @@ package mcptools
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -10,7 +11,10 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/codebatch"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
+	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/dbcognition"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
@@ -179,6 +183,12 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 	if fail == nil && loaded.set.LayoutMode == cognition.LayoutVolumesV1 {
 		switch input.Scope {
 		case "", cognition.ScopeCode, cognition.ScopeAll:
+			if settleReceiptlessAtomicExchanges(root, loaded.cfg, loaded.set) {
+				loaded, fail = loadCognitionCtx(root)
+				if fail != nil {
+					return failResult(fail)
+				}
+			}
 			return handleVolumeMaintain(root, mcpServiceVersion, input.Scope, input.IncludeInstructions, loaded, refreshSession)
 		case cognition.ScopeDatabase:
 			return handleDatabaseMaintainWithSession(root, mcpServiceVersion, input.Scope, refreshSession)
@@ -203,6 +213,85 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 	default:
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_scope_invalid"})
 	}
+}
+
+// acquireMaintainSettleLock lets tests substitute a shorter lock wait without
+// changing production's standard index lock acquisition.
+var acquireMaintainSettleLock = afs.AcquireIndexLock
+
+// beforeMaintainSettleLock lets tests plant a pending receipt or exchange file
+// in the window between the lock-free pre-check and index-lock acquisition.
+var beforeMaintainSettleLock = func(string) {}
+
+// beforeMaintainSettleCAS lets tests mutate an exchange file in the window
+// between the under-lock read-only view and the delete-only CAS lock.
+var beforeMaintainSettleCAS = func(string) {}
+
+func hasSettleableAtomicWriteFiles(root string, paths []string) bool {
+	for _, rel := range paths {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if settleable, pending := afs.CanSettleAtomicWriteCASWithoutContentChange(full); pending && settleable {
+			return true
+		}
+	}
+	return false
+}
+
+// settleReceiptlessAtomicExchanges clears content-proven AtomicWriteCAS
+// exchange leftovers (.aoci-cas.intent / .aoci-cas.swap) beside guarded formal
+// assets or .aoci/baseline.json when no transaction receipt is pending under
+// .aoci/transactions. Every write happens strictly under the repository index
+// lock after re-verifying that no receipt appeared, re-reading the guarded
+// asset set, and proving via CanSettleAtomicWriteCASWithoutContentChange that
+// settling only deletes exchange files and never modifies any guarded asset's
+// bytes. Unprovable or content-changing leftovers are left untouched so
+// Maintain stays blocked.
+func settleReceiptlessAtomicExchanges(root string, cfg *config.Config, set *cognition.Set) bool {
+	pending, err := cognitiontxn.Pending(root)
+	if err != nil || len(pending) > 0 {
+		return false
+	}
+	if !hasSettleableAtomicWriteFiles(root, volumegovernance.GuardedAtomicWritePaths(set)) {
+		return false
+	}
+	beforeMaintainSettleLock(root)
+	lock, lockErr := acquireMaintainSettleLock(root)
+	if lockErr != nil {
+		return false
+	}
+	defer lock.Release()
+
+	// Re-check under the index lock so a receipted transaction or live writer
+	// that entered between the fast pre-check and lock acquisition is respected.
+	pending, err = cognitiontxn.Pending(root)
+	if err != nil || len(pending) > 0 {
+		return false
+	}
+	paths := volumegovernance.GuardedAtomicWritePaths(set)
+	if current, loadFail := loadCognitionCtx(root); loadFail == nil && current != nil && current.set != nil {
+		paths = volumegovernance.GuardedAtomicWritePaths(current.set)
+	}
+	removedFiles := 0
+	for _, rel := range paths {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		settleable, isPending := afs.CanSettleAtomicWriteCASWithoutContentChange(full)
+		if !isPending || !settleable {
+			continue
+		}
+		beforeMaintainSettleCAS(full)
+		if removed, settleErr := afs.SettlePendingAtomicWriteCASDeleteOnly(full); settleErr == nil && removed > 0 {
+			removedFiles += removed
+		}
+	}
+	if removedFiles > 0 && cfg != nil {
+		ledger.Append(root, cfg.LedgerEnabled, ledger.Event{
+			Op:         "maintain_settle_atomic_exchange",
+			Source:     ledger.SourceAgent,
+			Result:     ledger.ResultOK,
+			PathsCount: removedFiles,
+		})
+	}
+	return removedFiles > 0
 }
 
 // databaseWaitsForCodeSiblings applies the sibling hold to the explicit

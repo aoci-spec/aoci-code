@@ -76,6 +76,7 @@ func semanticFactsFromVolumeGovernance(
 ) semanticChangeFacts {
 	result := semanticChangeFacts{
 		baselineSHA256:         facts.BaselineSHA256,
+		hasDatabaseEvidence:    hasCollectableDatabaseEvidence(facts),
 		Threshold:              loaded.cfg.CognitionRefreshThreshold,
 		SemanticStale:          len(facts.CodeDrift.Stale),
 		ActionableMissing:      len(facts.CodeDrift.Missing),

@@ -210,13 +210,16 @@ Evidence and current bindings; AOCI never connects to obtain them.
 
 For an enabled, collectable source with accepted Evidence and no Database
 Volume, the shared decision keeps Code authoring and required Observe review
-ahead of bootstrap_database_cognition. Auto acceptance and Database Cognition
+ahead of Database Cognition Bootstrap. Auto acceptance and Database Cognition
 status project the shared next action for pending work, including missing Code
 Baseline, missing Evidence for another source, and formal asset restoration.
 A disabled source contributes a blocker only for formal table Entries that
 depend on it. Outstanding Code siblings still
-complete through their issued batches. Closing Code reports Bootstrap as the
-next step and keeps governance unaligned until Database authoring completes.
+complete through their issued batches. Closing Code keeps governance unaligned
+(evidence_required) until Database authoring completes: in auto mode the shared
+next action is call_no_argument_aoci_maintain_for_current_machine_batch with no
+CLI bootstrap command (the next no-argument Maintain runs Bootstrap itself),
+while non-auto modes report bootstrap_database_cognition with its CLI command.
 
 Volume Verify distinguishes structure_valid from governance_aligned and never
 advances Baseline, Binding, or Evidence. Volume Check returns ok=true and
@@ -225,6 +228,18 @@ budget, transaction, recovery, or third-party blocker remains. Guide collapses
 the same facts into exactly aligned, authoring_required, evidence_required, or
 blocked. It does not create a state for each finding and does not write formal
 state.
+
+The shared governance facts carry `code_drift_status` (`evaluated`,
+`not_evaluated_due_to_blocker`, or `not_applicable`) and, when status is
+`not_evaluated_due_to_blocker`, `code_drift_status_reason`
+(`scope_change_required`, `managed_scope_invalid`, or
+`code_drift_unavailable`). When no active Baseline exists yet, both fields are
+omitted. Verify, Check, Status, Scope Status, Guide,
+Maintain, and the embedded engine project those same tokens so unevaluated
+Code drift is never presented as zero drift; human outputs include an
+explicit caveat whenever Code drift was not evaluated. Pending Observe review
+(`observed_pending`) does not block Code drift evaluation and reports
+`code_drift_status=evaluated`.
 
 Whenever authoring is required, Volume Guide and ordinary no-argument Maintain
 use one runtime assembler to deliver the exact current formal Meta bytes (the
@@ -268,7 +283,15 @@ Entry, never a judgement that a change is owed. The program still
 generates no semantics, truncates nothing, and lowers no C value; review
 batches close through the existing Update, Baseline, and Recovery authorities,
 an all-no-change batch advances with zero formal writes, and an altered replay
-of a completed batch fails before Apply. A request with object_refs while a
+of a completed batch fails before Apply. When a committed optimization batch
+has already archived its Entries transaction receipt into history but
+post-commit inspection finds ordinary governance drift (with no snapshot-lock
+failure or attached Observe review stop), `aoci_update_entry` stops with
+`next_action=call_no_argument_aoci_maintain_for_current_machine_batch` so
+no-argument Maintain aligns ordinary governance before resuming
+`intent=cognition_optimization`; recovery-cleanup failure, snapshot-lock
+timeout, and checkpoint-advance failure keep
+`next_action=retry_same_cognition_optimization_batch`. A request with object_refs while a
 pass is open replaces that pass: the checkpoint is draft progress, so no
 Entry changes, the answer reports dropped_open_pass with the Entries the
 dropped pass had left, and the dropped pass's issued batch is retired under
@@ -603,7 +626,13 @@ observe_review_list_exceeds_mcp_listing: the Scope transaction acknowledges
 only the complete set and a Host confirms only what it was shown, so that
 list goes through scope status and scope acknowledge.
 aoci_maintain with intent=observe_review and observe_review {review_digest,
-reviewed_by} recomputes the list before anything else. A digest the current
+reviewed_by} recomputes the list before anything else. Over MCP (on both
+aoci_maintain and aoci_update_entry), `reviewed_by` is schema-validated as
+`^[A-Za-z0-9][A-Za-z0-9._@-]{1,127}$` (`minLength: 2`, `maxLength: 128`, for
+example `codex-agent`), rejecting leading or trailing whitespace, non-ASCII
+characters, and punctuation outside `._@-` before the handler runs; CLI
+`scope acknowledge` and `scope activate` continue accepting flexible human
+`--reviewed-by` names. A digest the current
 list does not have answers status=stale with the current listing and
 next_action review_current_observe_evidence, and writes nothing; no pending
 evidence answers not_pending. A current digest runs the Scope transaction
@@ -766,6 +795,37 @@ Projected validation must complete before any formal write; a rejected normal
 candidate batch leaves Index, Volumes, Baseline, Binding, and successful
 Application state unchanged.
 
+Stopped `write_conflict` answers on `aoci_update_entry` (including
+`root_overview` lock timeouts) return `status=stopped`,
+`formal_writes_started=false`, and `applied=0`, with localized guidance in
+`next_action` and `findings[].safe_repair_action` separating two conflict
+classes:
+- Retryable concurrency: stale plan, receipt, or preimage conflicts
+  (`code_candidate_plan_stale`, `code_candidate_volume_preimage_stale`,
+  `code_candidate_receipt_stale`, `database_candidate_volume_stale`,
+  `database_candidate_volume_preimage_stale`,
+  `database_candidate_receipt_stale`),
+  candidate source changes between Maintain and Update, and normal index lock
+  timeouts instruct the caller to wait briefly and call no-argument
+  `aoci_maintain` rather than resubmitting the stale batch. Lock timeouts keep
+  the existing stale-reclaim rules and distinguish a PID not running in this
+  process's view (exited or in another container/PID namespace, with estimated
+  seconds until stale reclaim), a PID-reused dead holder, a verified live
+  holder past the stale threshold (reporting held minutes and advising
+  termination only when recorded process identity matches), and an unverified
+  long-held holder (reporting held minutes and inspecting `.aoci/lock`).
+- Conservative stop: a directory lock that cannot auto-reclaim points to
+  inspecting `.aoci/lock` instead of looping on `aoci_maintain`; formal-asset
+  restoration blockers (such as an out-of-band Volume edit or hand-deleted
+  Entry) keep `restore_formal_assets_from_one_commit` consistent across
+  `next_action` and `findings[].safe_repair_action`; pending Recovery and
+  third-party byte conflicts retain their conservative stop guidance.
+
+When `aoci_maintain` itself times out waiting for the index lock (for example
+while persisting a parallel plan), it returns an MCP tool error (`isError=true`)
+prefixed with `[write_conflict]` carrying the lock diagnostic and `Next step:`
+guidance rather than a JSON stopped envelope.
+
 Only model candidates add a Volume to Write. R is model-authored semantics, not
 a machine constraint: AOCI never checks one Entry's relations against another
 Entry. A relation that names an object which does not exist, is not managed, is
@@ -823,6 +883,61 @@ order with the existing AtomicWriteCAS and clears the active receipt. Unknown or
 third-party bytes hard-block; rollback never guesses. Receipt or Ledger failure
 after Baseline advancement resumes the same transaction instead of rolling
 back an unproven Baseline.
+
+Unsettled AtomicWriteCAS exchange files (`.aoci-cas.intent`, `.aoci-cas.swap`,
+`.aoci-cas.swap.capture`, or `.aoci-cas.swap.exchange-backup`) beside a guarded
+formal asset (`Root`, `Meta`, declared Volumes, or `.aoci/baseline.json`) block
+Overview delivery and surface on shared governance surfaces (`verify`, `check`,
+`status`, Guide, Maintain) as a `recovery_pending` finding with
+`cause=pending_atomic_write` even when no transaction receipt remains under
+`.aoci/transactions`. Both read-only inspection and write-path CAS recovery
+Lstat exchange artifacts first, refuse non-regular files (symlinks, FIFOs,
+directories, devices) without opening or following them (and platforms lacking
+a non-blocking, no-follow open primitive fail closed rather than falling back
+to plain `os.Open`), bound intent reads to 4 KiB, and hash regular files with
+fixed-buffer streaming SHA-256. Status views that classify an active receipted
+transaction (`SettledAtomicWriteCASSHA256`) impose no file-size cap on regular
+target or swap files, so legitimate large assets (such as a >16 MiB Baseline or
+Volume) classify normally. Read-only settlement checks and delete-only
+settlement bound swap reads relative to the guarded asset's size
+(`max(16 MiB, 4 * target_size + 1 MiB)`), so legitimate large-asset swaps
+remain settleable on receipt-less paths unless a single write changes an asset's
+size by more than `4x + 1 MiB` past `16 MiB` while its receipt is absent
+(receipted resumes and rollbacks impose no size cap), while hostile or
+disproportionately oversized exchange artifacts fail closed as `blocked` within
+bounded time and memory across both read-only and non-receipted write paths.
+Full CAS recovery (including rollback exchange) runs only when resuming or
+rolling back an active transaction receipt that explicitly names the target (or
+handling an in-flight exchange error within the same `AtomicWriteCAS` call);
+every other call site — including `AtomicWriteCAS` pre-write checks, fresh
+`aoci_remove_entry`, CLI `remove-entry`, fresh `aoci_update_entry`, fresh
+transactional `Apply` paths, and ordinary `aoci_maintain` — uses delete-only
+settlement and refuses with zero formal writes whenever delete-only settlement
+cannot prove the leftover safe to delete. Direct write tools and transactional
+delete-only gates refuse with `recovery_pending`/`pending_atomic_write` (with
+localized next-step guidance), while `scope activate`, `database baseline
+accept`, and `root overview` refuse earlier with their own contract codes
+(`third_party_conflict`, `database_bootstrap_stopped`, and
+`root_overview_requires_aligned_index`); a refused locale switch may leave its
+staging directory `.aoci/transactions/locale-<id>/` without creating a receipt,
+and zero formal writes holds everywhere. Delete-only settlement
+operates under the repository index lock and target CAS lock, proves that the
+swap matches `expected` or `new` and that the target itself holds `expected` or
+`new` (refusing when the target holds unrelated bytes), and deletes only proven
+exchange files without modifying any guarded asset's bytes. When no receipt is
+pending under `.aoci/transactions`, ordinary Volumes `aoci_maintain` (no
+arguments, `scope=code`, or `scope=all`; never `scope=database`,
+`intent=cognition_optimization`, `batch_id`, invalid arguments, or Legacy
+layouts) invokes this delete-only settlement and records a
+`maintain_settle_atomic_exchange` Ledger event (recording only `paths_count`,
+never asset paths or contents) only when one or more exchange files were
+actually deleted. When every pending exchange file is delete-only settleable,
+governance routes to ordinary `aoci_maintain`; when any pending exchange file
+is not delete-only settleable, governance stays `blocked` and Guide
+distinguishes per-file Maintain-settleable, oversize (marking only the
+artifact(s) that exceeded their size bound, never a normal-sized companion), and
+unprovable
+manual-removal instructions.
 
 Code source_sha256 binds the current source file. The compatible C3 Database
 path uses source_sha256 for the raw Database Volume preimage only. D1 instead

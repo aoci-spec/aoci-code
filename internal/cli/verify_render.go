@@ -28,6 +28,9 @@ func renderVerifyHuman(
 		cliMessage("verify.repository", report.Root, report.IndexEntries, report.DiskFiles, report.BaselineExists),
 	)
 	fmt.Fprintln(&builder, cliMessage("legacy.read_only_hint"))
+	if report.GenerationNotice != nil {
+		fmt.Fprintln(&builder, report.GenerationNotice.Message)
+	}
 
 	if report.CurationSHA256 != "" {
 		fmt.Fprintln(

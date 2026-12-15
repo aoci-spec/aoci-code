@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/dbcognition"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/managedscope"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
@@ -125,12 +127,23 @@ func TestVolumeGovernanceNextStepFollowsFinalizePrecedence(t *testing.T) {
 			NextRequiredAction: machinecontract.ActionReviewObservedEvidence,
 			Findings:           []volumegovernance.Finding{{Code: "observed_pending"}}}, "aoci scope acknowledge"},
 		{"unknown blocker", volumegovernance.Facts{Result: volumegovernance.ResultBlocked,
-			Findings: []volumegovernance.Finding{{Code: "cognition_budget_exceeded"}}}, "aoci index agent guide --json"},
+			Findings: []volumegovernance.Finding{{Code: "cognition_budget_exceeded"}}}, "aoci index agent guide --agent <host> --json"},
 		{"evidence", volumegovernance.Facts{Result: volumegovernance.ResultEvidenceRequired,
 			Findings: []volumegovernance.Finding{{Code: "database_evidence_required"}}}, "aoci database snapshot"},
 		{"bootstrap", volumegovernance.Facts{Result: volumegovernance.ResultEvidenceRequired,
 			NextRequiredAction: machinecontract.DatabaseCognitionActionBootstrapVolume,
 			Findings:           []volumegovernance.Finding{{Code: "database_evidence_bootstrap_required"}}}, "aoci database cognition bootstrap"},
+		{"bootstrap auto", volumegovernance.Facts{
+			AutomationMode:     config.AutomationModeAuto,
+			Layout:             cognition.LayoutVolumesV1,
+			Result:             volumegovernance.ResultEvidenceRequired,
+			StructureValid:     true,
+			Code:               volumegovernance.AssetState{AssetState: cognition.AssetPresent},
+			ManagedScope:       volumegovernance.ManagedScopeFacts{Aligned: true},
+			DatabaseCognition:  dbcognition.Assessment{NextAction: machinecontract.DatabaseCognitionActionBootstrapVolume},
+			NextRequiredAction: machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch,
+			Findings:           []volumegovernance.Finding{{Code: "database_evidence_bootstrap_required"}},
+		}, "aoci_maintain"},
 		{"authoring", volumegovernance.Facts{Result: volumegovernance.ResultAuthoringRequired,
 			Findings: []volumegovernance.Finding{{Code: "code_stale"}}}, "aoci_maintain"},
 	} {

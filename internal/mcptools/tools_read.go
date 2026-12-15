@@ -211,6 +211,15 @@ func registerReadTools(
 						return errResult(errBadArgs, "overview_delta_requires_volumes_v1", "")
 					}
 					repository := loaded.legacyRepo()
+					if input.Cursor != "" && !input.CheckOnly && input.HostConfirmation == nil && input.ModelAttestation == nil && !isValidOverviewV1CursorSyntax(input.Cursor) {
+						currentReceipt := newCognitionReceipt(
+							root, mcpServiceVersion, repository.text, cognitionScopeRepositoryFull,
+						)
+						owner := volumeOwner(request)
+						refreshSession.noteContinuationRejection(owner, nil, "overview_cursor_invalid")
+						recordOverviewContinuationRejected(root, repository.cfg.LedgerEnabled, currentReceipt.IndexSHA256, "", 0, 0, "overview_cursor_invalid", "")
+						return errResult(errBadArgs, "overview_cursor_invalid", "")
+					}
 
 					semantic, semanticFail := inspectSemanticChanges(root, repository)
 					if semanticFail != nil {
@@ -259,7 +268,7 @@ func registerReadTools(
 						if planErr != nil {
 							return errResult(errBadArgs, planErr.Error(), "")
 						}
-						compact := renderOverviewCheckpoint(assessment, input, true, probe, probeResult, &measured, refreshSession.capacityFacts(owner, measured.EstimatedTokens))
+						compact := renderOverviewCheckpoint(assessment, input, true, probe, probeResult, &measured, refreshSession.capacityFacts(owner, measured.EstimatedTokens), mcpOverviewGenerationWarning(root, mcpServiceVersion))
 						recordCapacityEvents(root, repository.cfg.LedgerEnabled, currentReceipt.IndexSHA256, assessment.Interruption, nil, overviewDeliveryPlan{}, nil)
 						ledger.Append(root, repository.cfg.LedgerEnabled, ledger.Event{
 							Op:              "cognition_check",
@@ -318,11 +327,20 @@ func registerReadTools(
 						EstimatedTokens: len(repository.text) / 3,
 						Receipt:         deliveredReceipt, Assessment: assessment,
 						Sequence: sequence, Session: refreshSession, Owner: owner, LedgerEnabled: loaded.cfg.LedgerEnabled,
+						GenerationWarning: mcpOverviewGenerationWarning(root, mcpServiceVersion),
 					}, input, loaded.cfg.OverviewDelivery.ChunkTokens)
 					if resourceErr != nil {
+						if input.Cursor != "" {
+							refreshSession.noteContinuationRejectionLocked(owner, nil, resourceErr.Error())
+							recordOverviewContinuationRejected(root, repository.cfg.LedgerEnabled, currentReceipt.IndexSHA256, "", 0, 0, resourceErr.Error(), "")
+						}
 						return errResult(errBadArgs, resourceErr.Error(), "")
 					}
 					if snapshotFail := confirmCognitionSnapshot(root, loaded.set); snapshotFail != nil {
+						if input.Cursor != "" {
+							refreshSession.noteContinuationRejectionLocked(owner, nil, "overview_snapshot_changed")
+							recordOverviewContinuationRejected(root, repository.cfg.LedgerEnabled, currentReceipt.IndexSHA256, "", 0, 0, "overview_snapshot_changed", "cognition_snapshot_changed")
+						}
 						return failResult(snapshotFail)
 					}
 					delivery.evidence.commit()

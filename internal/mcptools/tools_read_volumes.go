@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/index"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
@@ -42,21 +43,38 @@ func handleVolumeOverview(
 			return errResult(errBadArgs, "overview_cursor_requires_full_delivery", "")
 		}
 		if len(input.Cursor) > machinecontract.OverviewDeliveryCursorMaxBytes {
+			refreshSession.noteContinuationRejection(owner, nil, "overview_cursor_invalid")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_cursor_invalid", "")
 			return errResult(errBadArgs, "overview_cursor_invalid", "")
 		}
 		parts := strings.Split(input.Cursor, ":")
-		if len(parts) != 7 {
+		var entry *volumeDelivery
+		if len(parts) >= 2 {
+			entry = refreshSession.deliveries.lookup(parts[1], owner)
+		}
+		if len(parts) != overviewDeliveryV2Parts {
+			chainID, chunkIdx, chunkCnt := refreshSession.noteContinuationRejection(owner, entry, "overview_cursor_invalid")
+			scopeID := view.ScopeIdentity
+			if entry != nil {
+				scopeID = entry.ctx.ScopeIdentity
+			}
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, scopeID, chainID, chunkIdx, chunkCnt, "overview_cursor_invalid", "")
 			return errResult(errBadArgs, "overview_cursor_invalid", "")
 		}
-		entry := refreshSession.deliveries.lookup(parts[1], owner)
 		if entry == nil {
+			refreshSession.noteContinuationRejection(owner, nil, "overview_session_unavailable_restart_required")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_session_unavailable_restart_required", "")
 			return errResult(errBadArgs, "overview_session_unavailable_restart_required", "")
 		}
 		legacy, err := entry.decode(input.Cursor)
 		if err != nil {
+			chainID, chunkIdx, chunkCnt := refreshSession.noteContinuationRejection(owner, entry, err.Error())
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, chainID, chunkIdx, chunkCnt, err.Error(), "")
 			return errResult(errBadArgs, err.Error(), "")
 		}
-		if entry.ctx.ScopeIdentity != view.ScopeIdentity || entry.ctx.RequestedScope != view.RequestedScope || entry.ctx.EffectiveScope != view.EffectiveScope || entry.tokens != loaded.cfg.OverviewDelivery.ChunkTokens {
+		if mismatchKind := volumeEntrySnapshotMismatchKind(entry, view, loaded.cfg.OverviewDelivery.ChunkTokens); mismatchKind != "" {
+			chainID, chunkIdx, chunkCnt := refreshSession.noteContinuationRejection(owner, entry, "overview_snapshot_changed")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, chainID, chunkIdx, chunkCnt, "overview_snapshot_changed", mismatchKind)
 			return overviewSnapshotFailure()
 		}
 		input.Cursor = legacy
@@ -66,6 +84,13 @@ func handleVolumeOverview(
 		// The store could not retain the proof this call carries: the entry is
 		// gone and the inner v1 cursor continues on the live path below.
 		selected = entry.id
+	} else if input.Cursor != "" && !input.CheckOnly {
+		// A check-only request never reads the cursor, as on the Legacy path.
+		if input.HostConfirmation == nil && input.ModelAttestation == nil && !isValidOverviewV1CursorSyntax(input.Cursor) {
+			refreshSession.noteContinuationRejection(owner, nil, "overview_cursor_invalid")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_cursor_invalid", "")
+			return errResult(errBadArgs, "overview_cursor_invalid", "")
+		}
 	}
 	// Proof halves reuse only a complete delivery owned by this Host session.
 	if !input.CheckOnly && input.Cursor == "" && (input.HostConfirmation != nil || input.ModelAttestation != nil) {
@@ -112,6 +137,10 @@ func handleVolumeOverview(
 	defer refreshSession.mu.Unlock()
 	if !refreshSession.deliveryCurrent(owner, view.RequestedScope, selected) {
 		// The delivery this request picked was replaced while it fell back.
+		if !input.CheckOnly && input.Cursor != "" {
+			refreshSession.noteContinuationRejectionLocked(owner, nil, "overview_session_unavailable_restart_required")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_session_unavailable_restart_required", "")
+		}
 		return errResult(errBadArgs, "overview_session_unavailable_restart_required", "")
 	}
 	assessment := refreshSession.evaluateOverview(input, current, semantic, hostReasons, eventID, owner)
@@ -151,6 +180,7 @@ func handleVolumeOverview(
 			assessment, input,
 			view.EffectiveScope == cognition.ScopeAll,
 			probe, probeResult, plan, capacity,
+			mcpOverviewGenerationWarning(root, mcpServiceVersion),
 		)
 		ledger.Append(root, loaded.cfg.LedgerEnabled, ledger.Event{
 			Op: "cognition_check", DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceAgent,
@@ -242,6 +272,7 @@ func handleVolumeOverview(
 					Root: root, MCPServiceVersion: mcpServiceVersion, LayoutMode: string(loaded.set.LayoutMode),
 					RequestedScope: view.RequestedScope, EffectiveScope: view.EffectiveScope, AssetState: view.AssetState,
 					ScopeIdentity: view.ScopeIdentity, Assessment: assessment,
+					GenerationWarning: mcpOverviewGenerationWarning(root, mcpServiceVersion),
 				}, receipt, facts, cognitionStateV2Requested(input))
 				recordOverviewDeltaEvent(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", overviewDeliveryDelta, facts)
 				ledger.Append(root, loaded.cfg.LedgerEnabled, ledger.Event{
@@ -275,16 +306,18 @@ func handleVolumeOverview(
 		current, assessment, eventID, true,
 	)
 	delivered = receiptWithDeliveredVolumes(delivered, view)
+	sectionCount, sectionRoot := volumeSectionMetadata(view)
 	renderCtx := overviewRenderContext{
 		Root: root, MCPServiceVersion: mcpServiceVersion,
 		LayoutMode: string(loaded.set.LayoutMode), RequestedScope: view.RequestedScope,
 		EffectiveScope: view.EffectiveScope, AssetState: view.AssetState,
 		ScopeIdentity: view.ScopeIdentity, Content: body, ContentBytes: contentBytes,
-		EntryCount: len(sequence), SectionCount: countVolumeSections(view),
+		EntryCount: len(sequence), SectionCount: sectionCount, SectionRoot: sectionRoot,
 		EstimatedTokens: estimatedTokens,
 		Receipt:         delivered, Assessment: assessment, Sequence: sequence,
 		Session: refreshSession, Transport: refreshSession, Owner: owner, DeliveryID: selected, LedgerEnabled: loaded.cfg.LedgerEnabled,
 		Delta: deltaFacts, DeltaChallenge: deltaChallenge, Anchor: anchor, FallbackReason: fallbackReason,
+		GenerationWarning: mcpOverviewGenerationWarning(root, mcpServiceVersion),
 	}
 	var entry *volumeDelivery
 	if guard != nil {
@@ -301,12 +334,20 @@ func handleVolumeOverview(
 	}
 	delivery, renderErr := renderOverviewDelivery(renderCtx, input, loaded.cfg.OverviewDelivery.ChunkTokens)
 	if renderErr != nil {
+		if input.Cursor != "" {
+			refreshSession.noteContinuationRejectionLocked(owner, nil, renderErr.Error())
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, renderErr.Error(), "")
+		}
 		return errResult(errBadArgs, renderErr.Error(), "")
 	}
 	if overviewRenderedHook != nil {
 		overviewRenderedHook()
 	}
 	if snapshotFail := confirmCognitionSnapshot(root, loaded.set); snapshotFail != nil {
+		if input.Cursor != "" {
+			refreshSession.noteContinuationRejectionLocked(owner, nil, "overview_snapshot_changed")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_snapshot_changed", "cognition_snapshot_changed")
+		}
 		return failResult(snapshotFail)
 	}
 	if guard != nil {
@@ -318,6 +359,8 @@ func handleVolumeOverview(
 		// v1 cursor stays and continuation re-runs governance as before.
 		if err := refreshSession.deliveries.put(entry); err != nil {
 			guard, entry = nil, nil
+		} else {
+			renderCtx.DeliveryID = entry.id
 		}
 	}
 	if guard != nil {
@@ -331,6 +374,10 @@ func handleVolumeOverview(
 	} else {
 		work.GovernanceEvals++
 		if snapshotFail := confirmVolumeGovernanceSnapshot(root, loaded, governanceIdentity); snapshotFail != nil {
+			if input.Cursor != "" {
+				refreshSession.noteContinuationRejectionLocked(owner, nil, "overview_snapshot_changed")
+				recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, view.ScopeIdentity, "", 0, 0, "overview_snapshot_changed", "governance_snapshot_changed")
+			}
 			return failResult(snapshotFail)
 		}
 	}
@@ -405,12 +452,17 @@ func buildVolumeOverviewBody(view cognition.ScopeView) (string, []overviewChalle
 			asset.Descriptor.ID, asset.Descriptor.Kind, asset.Descriptor.Path, asset.SHA256, asset.ObjectCount)
 		assetStart := builder.Len()
 		builder.Write(asset.Raw)
-		raw := string(asset.Raw)
+		var lineIndex overviewLineIndex
+		lineIndexReady := false
 		for _, object := range asset.Objects {
 			if object.Entry == nil {
 				continue
 			}
-			offset, err := overviewObjectLineOffset(raw, object.SourceLineNumber, object.Entry.FullLine)
+			if !lineIndexReady {
+				lineIndex = newOverviewLineIndex(string(asset.Raw))
+				lineIndexReady = true
+			}
+			offset, err := lineIndex.lineOffset(object.SourceLineNumber, object.Entry.FullLine)
 			if err != nil {
 				return "", nil, err
 			}
@@ -437,17 +489,27 @@ func volumeScopeBytes(view cognition.ScopeView) int {
 	return total
 }
 
-func countVolumeSections(view cognition.ScopeView) int {
-	total := 0
+func volumeSectionMetadata(view cognition.ScopeView) (int, string) {
+	count := 0
+	allNeutral := true
 	for _, asset := range view.Assets {
 		if asset.Document == nil {
 			continue
 		}
 		for _, section := range asset.Document.Sections {
-			if section.AbsPath != "" {
-				total++
+			if section.AbsPath == "" {
+				continue
 			}
+			count++
+			allNeutral = allNeutral && (section.AbsPath == index.NeutralRepositoryRoot ||
+				strings.HasPrefix(section.AbsPath, index.NeutralRepositoryRoot+"/"))
 		}
 	}
-	return total
+	if count == 0 {
+		return 0, ""
+	}
+	if allNeutral {
+		return count, machinecontract.OverviewSectionRootNeutral
+	}
+	return count, machinecontract.OverviewSectionRootRecorded
 }

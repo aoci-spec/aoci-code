@@ -25,6 +25,13 @@ and Section counts, estimated tokens, Index SHA-256, framed-body bytes and
 SHA-256, and delivery state remain machine Metadata. Dirty or Stale cognition
 may be delivered but is unreliable as current implementation evidence.
 
+Complete Volumes delivery with at least one Code directory section adds
+the optional section_root metadata to the single response or the first
+Chunk. It is neutral if all Code directory headings use /<repository>,
+and recorded if a heading uses a recorded path. This describes how the
+Code Volume spells its section roots. runtime_repository_root identifies
+the current checkout.
+
 Only explicit `check_only=true` produces `request_mode=check_only`,
 `delivery_mode=checkpoint`, and no cognition body or chunk chain. Pending
 Recovery or an incoherent snapshot fails closed without mixed content. The
@@ -95,11 +102,13 @@ live-governance path keeps returning Chunks across MCP process restarts; a
 confirmation needs a fresh request in the serving process (see "Full-body
 receipt and Host confirmation").
 
-Eligible Volumes deliveries use an ephemeral v2 cursor. It additionally binds
-an unpredictable delivery id, the originating MCP Host session, and an HMAC
-under a private per-delivery secret. The server retains immutable canonical
-body bytes, Entry sequence, Challenge, and chunk spans; it retains no mutable
-chunk position. Exact replay idempotently returns the same chunk body. A
+Eligible Volumes deliveries use a compact, opaque, ephemeral v2 cursor bound to
+an unpredictable delivery id, the next Entry ordinal, the originating MCP Host
+session, and a truncated HMAC under a private per-delivery secret. The server
+retains immutable canonical body bytes, Entry sequence, Challenge, and chunk
+spans — resolving scope identity, Chunk budget, and prior Chunk digest from the
+retained delivery rather than embedding them in the token — and retains no
+mutable chunk position. Exact replay idempotently returns the same chunk body. A
 foreign Host, changed token, unavailable session, expiry, eviction, or process
 restart fails closed and requires a fresh request at Chunk 1: a changed input
 (a governed source, a configuration, a Baseline) answers
@@ -487,8 +496,9 @@ proceeds as for an ordinary complete request:
 Delivery. The delta is the comparison of the current canonical object
 sequence with the base's: an object whose canonical-line digest differs is
 changed, an identity absent from the base is added, an identity absent from
-the current sequence is removed. The response answers `delivery_mode=delta`,
-or `chunked_delta` under the same Chunk formation, Receipt, cursor, and
+the current sequence is removed. The response answers `delivery_mode=delta`
+(with `full_text_included=false`, since only changed and added objects are
+carried), or `chunked_delta` under the same Chunk formation, Receipt, cursor, and
 `chunk_tokens` rules as `chunked_full`, and its body is framed by the same
 start and end markers. The body holds the Root and Meta bytes only when
 their digest differs from the base's, and then, Volume by Volume in the
@@ -599,9 +609,18 @@ Ledger operations separately record `overview_delivery_completed`,
 `overview_host_confirmation_accepted`, `overview_attestation_schema_rejected`,
 `overview_attestation_schema_accepted`, `overview_attestation_scoring_started`,
 and `overview_attestation_scored` (result pass, partial, or fail), plus
-`overview_delivery_interrupted` and `overview_capacity_stop` for the Host
-capacity stop. Overview events carry `delivery_chain_id`, which a fresh complete
+`overview_continuation_rejected`, `overview_delivery_interrupted`, and
+`overview_capacity_stop` for continuation diagnostics and the Host capacity
+stop. Overview events carry `delivery_chain_id`, which a fresh complete
 delivery mints and its continuations and proof calls inherit, and delivered
-responses carry `chunk_index`, `chunk_count`, and `delivery_completed`. Schema errors
+responses carry `chunk_index`, `chunk_count`, and `delivery_completed`. On
+`overview_continuation_rejected`, when the server identifies the delivery,
+`delivery_chain_id`, `chunk_index` (the number of chunks already served for
+that delivery), and `chunk_count` are included alongside `fail_code`,
+`index_sha256`, and any path-free `fallback_reason`; when the delivery cannot
+be identified, at least `fail_code` and the current `index_sha256` are
+recorded (live-path snapshot rejections also carry the change category in
+`fallback_reason`), and raw cursor bytes, file paths, and bodies are never
+written. Schema errors
 carry no cognition-level or semantic-score claim. Semantic thresholds and
 strict proof fields are unchanged.

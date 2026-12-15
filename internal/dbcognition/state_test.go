@@ -52,6 +52,106 @@ func TestAssessDatabaseCognitionLifecycle(t *testing.T) {
 	}
 }
 
+func TestOrphanTakesPrecedenceOverMaintainInNextAction(t *testing.T) {
+	bindTable := func(t *testing.T, state *baseline.Baseline, assessment Assessment, ref string) {
+		t.Helper()
+		item := itemByRef(t, assessment, ref)
+		if err := baseline.UpdateDatabaseCognitionBinding(state, baseline.DatabaseCognitionBinding{
+			ObjectRef: item.ObjectRef, SourceID: item.SourceID, EvidenceVersion: item.EvidenceVersion,
+			TableEvidenceSHA256: item.TableEvidenceSHA256, EntrySHA256: EntrySHA256(item.CurrentEntry),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("orphan_plus_missing", func(t *testing.T) {
+		root, sources := databaseFixture(t, []string{"users", "orders"}, []string{"users", "ghost"})
+		set := loadFixtureSet(t, root)
+		state := baseline.NewBaseline(nil)
+		bindTable(t, state, Assess(root, sources, set, state), "database://primary/public/users")
+
+		assessment := Assess(root, sources, set, state)
+		if assessment.Summary.Orphan != 1 || assessment.Summary.Missing != 1 || assessment.CognitionCurrent {
+			t.Fatalf("unexpected orphan+missing summary: %#v", assessment.Summary)
+		}
+		if assessment.NextAction != machinecontract.DatabaseCognitionActionReviewFindings {
+			t.Fatalf("orphan+missing next_action = %q, want %q", assessment.NextAction, machinecontract.DatabaseCognitionActionReviewFindings)
+		}
+	})
+
+	t.Run("orphan_plus_stale", func(t *testing.T) {
+		root, sources := databaseFixture(t, []string{"users"}, []string{"users", "ghost"})
+		set := loadFixtureSet(t, root)
+		state := baseline.NewBaseline(nil)
+		bindTable(t, state, Assess(root, sources, set, state), "database://primary/public/users")
+
+		changedUsers := fixtureTable("database://primary/public/users")
+		changedUsers.Columns = append(changedUsers.Columns, dbevidence.Column{Ordinal: 2, Name: "email", NativeType: "text", CanonicalType: "text", Nullable: false})
+		writeEvidence(t, root, []dbevidence.TableEvidence{changedUsers})
+
+		assessment := Assess(root, sources, set, state)
+		if assessment.Summary.Orphan != 1 || assessment.Summary.Stale != 1 || assessment.CognitionCurrent {
+			t.Fatalf("unexpected orphan+stale summary: %#v", assessment.Summary)
+		}
+		if assessment.NextAction != machinecontract.DatabaseCognitionActionReviewFindings {
+			t.Fatalf("orphan+stale next_action = %q, want %q", assessment.NextAction, machinecontract.DatabaseCognitionActionReviewFindings)
+		}
+	})
+
+	t.Run("missing_only_and_stale_only_still_route_to_maintain", func(t *testing.T) {
+		root, sources := databaseFixture(t, []string{"users", "orders"}, []string{"users"})
+		set := loadFixtureSet(t, root)
+		state := baseline.NewBaseline(nil)
+		bindTable(t, state, Assess(root, sources, set, state), "database://primary/public/users")
+
+		missingOnly := Assess(root, sources, set, state)
+		if missingOnly.Summary.Orphan != 0 || missingOnly.Summary.Missing != 1 {
+			t.Fatalf("unexpected missing-only summary: %#v", missingOnly.Summary)
+		}
+		if missingOnly.NextAction != machinecontract.DatabaseCognitionActionMaintain {
+			t.Fatalf("missing-only next_action = %q, want %q", missingOnly.NextAction, machinecontract.DatabaseCognitionActionMaintain)
+		}
+
+		changedUsers := fixtureTable("database://primary/public/users")
+		changedUsers.Columns = append(changedUsers.Columns, dbevidence.Column{Ordinal: 2, Name: "email", NativeType: "text", CanonicalType: "text", Nullable: false})
+		writeEvidence(t, root, []dbevidence.TableEvidence{changedUsers})
+		staleOnly := Assess(root, sources, set, state)
+		if staleOnly.Summary.Orphan != 0 || staleOnly.Summary.Stale != 1 {
+			t.Fatalf("unexpected stale-only summary: %#v", staleOnly.Summary)
+		}
+		if staleOnly.NextAction != machinecontract.DatabaseCognitionActionMaintain {
+			t.Fatalf("stale-only next_action = %q, want %q", staleOnly.NextAction, machinecontract.DatabaseCognitionActionMaintain)
+		}
+	})
+
+	t.Run("orphan_only_keeps_review_findings", func(t *testing.T) {
+		root, sources := databaseFixture(t, []string{"users"}, []string{"users", "ghost"})
+		set := loadFixtureSet(t, root)
+		state := baseline.NewBaseline(nil)
+		bindTable(t, state, Assess(root, sources, set, state), "database://primary/public/users")
+
+		orphanOnly := Assess(root, sources, set, state)
+		if orphanOnly.Summary.Orphan != 1 || orphanOnly.Summary.Missing != 0 || orphanOnly.Summary.Stale != 0 {
+			t.Fatalf("unexpected orphan-only summary: %#v", orphanOnly.Summary)
+		}
+		if orphanOnly.NextAction != machinecontract.DatabaseCognitionActionReviewFindings {
+			t.Fatalf("orphan-only next_action = %q, want %q", orphanOnly.NextAction, machinecontract.DatabaseCognitionActionReviewFindings)
+		}
+	})
+
+	t.Run("evidence_blocker_still_outranks_orphan", func(t *testing.T) {
+		root, sources := databaseFixture(t, []string{"users"}, []string{"users", "ghost"})
+		set := loadFixtureSet(t, root)
+		if err := os.RemoveAll(dbevidence.RuntimeEvidenceRoot(root)); err != nil {
+			t.Fatal(err)
+		}
+		assessment := Assess(root, sources, set, baseline.NewBaseline(nil))
+		if assessment.NextAction != machinecontract.DatabaseCognitionActionSnapshotOrRepair {
+			t.Fatalf("evidence blocker next_action = %q, want %q", assessment.NextAction, machinecontract.DatabaseCognitionActionSnapshotOrRepair)
+		}
+	})
+}
+
 func TestNoConfigurationCreatesNoDatabaseDebt(t *testing.T) {
 	root, _ := databaseFixture(t, []string{"users"}, []string{"users"})
 	assessment := Assess(root, nil, loadFixtureSet(t, root), baseline.NewBaseline(nil))

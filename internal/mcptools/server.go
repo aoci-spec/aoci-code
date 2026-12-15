@@ -35,6 +35,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/index"
+	"github.com/aoci-spec/aoci-code/internal/jsonstrict"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/textassets"
 )
@@ -56,18 +57,45 @@ const (
 	errInternal                     = "internal" // 兜底
 )
 
+// writeConflictKind classifies machine-known concurrent write conflicts so
+// normal concurrent advancement or lock contention gets re-maintain guidance
+// without string matching, while true third-party byte conflicts keep the
+// conservative stop guidance.
+type writeConflictKind string
+
+const (
+	writeConflictNone                         writeConflictKind = ""
+	writeConflictPlanStale                    writeConflictKind = "concurrent_plan_stale"
+	writeConflictLockTimeout                  writeConflictKind = "concurrent_lock_timeout"
+	writeConflictLockTimeoutDeadOwner         writeConflictKind = "concurrent_lock_timeout_dead_owner"
+	writeConflictLockTimeoutUnobservableOwner writeConflictKind = "concurrent_lock_timeout_unobservable_owner"
+	writeConflictLockTimeoutLongLive          writeConflictKind = "concurrent_lock_timeout_long_live"
+	writeConflictLockTimeoutLongUnverified    writeConflictKind = "concurrent_lock_timeout_long_unverified"
+	writeConflictLockTimeoutStaleDir          writeConflictKind = "lock_timeout_stale_dir"
+	writeConflictPendingAtomicWrite           writeConflictKind = "pending_atomic_write"
+)
+
 // Fail is a classified error (classification code + actionable explanation + next-step suggestion), the structured source of truth for error information,
 // rendered separately by the MCP handler and the CLI caller; cross-package comparisons use the Code string literal
 // (its values are the constants above, a stable contract that appears on the first line of the outward error wording).
 type Fail struct {
-	Code                string
-	Msg                 string
-	Hint                string
-	Findings            []cognition.RepairFinding
-	Repairable          bool
-	FormalWritesStarted bool
-	GlobalStop          *GlobalStopFacts
-	CodePlan            *codebatch.Plan
+	Code                      string
+	Msg                       string
+	Hint                      string
+	Findings                  []cognition.RepairFinding
+	Repairable                bool
+	FormalWritesStarted       bool
+	GlobalStop                *GlobalStopFacts
+	CodePlan                  *codebatch.Plan
+	ConflictKind              writeConflictKind
+	LockStaleRemainingSeconds int
+	LockHolderPID             int
+	LockAgeMinutes            int
+	RawLockErr                error
+	ParallelSiblingStale      bool
+	LockedAssessed            bool
+	LockedRestoreBlocked      bool
+	LockedRestoreCommands     []string
 }
 
 // GlobalStopFacts describes an asset-level prerequisite failure that no
@@ -156,6 +184,17 @@ func (loaded *cognitionRepoCtx) legacyRepo() *repoCtx {
 func loadMCPConfig(root string) (*config.Config, *Fail) {
 	cfg, err := config.LoadReadOnly(root)
 	if err != nil {
+		var dupErr *jsonstrict.DuplicateKeyError
+		if errors.As(err, &dupErr) {
+			if dupErr.Conflicts != "" {
+				return nil, &Fail{Code: errIndexInvalid, Msg: mcpMessage("config.error.duplicate_key_fold", dupErr.Path, dupErr.Conflicts), Hint: mcpMessage("mcp.error.invalid_config_hint")}
+			}
+			return nil, &Fail{Code: errIndexInvalid, Msg: mcpMessage("config.error.duplicate_key", dupErr.Path), Hint: mcpMessage("mcp.error.invalid_config_hint")}
+		}
+		var sizeErr *config.TeamConfigSizeError
+		if errors.As(err, &sizeErr) {
+			return nil, &Fail{Code: errIndexInvalid, Msg: mcpMessage("config.error.too_large", sizeErr.Actual, sizeErr.Limit), Hint: mcpMessage("mcp.error.invalid_config_hint")}
+		}
 		return nil, &Fail{Code: errIndexInvalid, Msg: mcpMessage("mcp.error.invalid_config", localeSafeMCPDetail(err.Error())), Hint: mcpMessage("mcp.error.invalid_config_hint")}
 	}
 	return cfg, nil
@@ -319,7 +358,7 @@ func NewServer(root, version string) (*mcp.Server, error) {
 	refreshSession := newCognitionRefreshSession()
 	registerReadTools(srv, root, version, descriptions, inputSchemas, refreshSession)
 	registerWriteTools(srv, root, version, descriptions, inputSchemas, refreshSession)
-	registerRemoveTool(srv, root, descriptions, inputSchemas)
+	registerRemoveTool(srv, root, version, descriptions, inputSchemas)
 	registerHeaderTool(srv, root, version, descriptions, refreshSession)
 	registerMaintainTool(srv, root, version, descriptions, inputSchemas, refreshSession)
 	return srv, nil

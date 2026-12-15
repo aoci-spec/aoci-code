@@ -30,7 +30,7 @@ the locale twin lane mints its two fixtures in a temp dir and removes them. When
 python3 scripts/blackbox/mcp_conformance.py
 ```
 
-Fault-injection scenarios (110 scenarios, disposable fixtures in a temp dir).
+Fault-injection scenarios (118 scenarios, disposable fixtures in a temp dir).
 Without arguments every group runs in the published order and the published
 count is enforced; `--group` runs only the named letters (repeatable) and skips
 that binding, and `--list` prints the letters with what each group runs:
@@ -189,8 +189,10 @@ relations the model would realistically write — a layered dependency DAG, and 
 must reach `aligned` in the same three batches: relations are model-authored
 semantics and never constrain how the machine schedules a batch.
 
-Lifecycle model track — a real agent authors real cognition over the frozen
-fixtures. Install [OpenCode](https://opencode.ai), authenticate once
+Lifecycle model track (legacy) — its OpenCode driver is retired, so the
+`lifecycle-model` entry has been removed from `ladder.json` while
+`mcp_lifecycle.py --model` remains available in the script for ad-hoc runs.
+Install [OpenCode](https://opencode.ai), authenticate once
 (`opencode auth login`), pick any id from `opencode models`:
 
 ```bash
@@ -273,7 +275,7 @@ Environment overrides for every suite: `AOCI_REPO` (repository root),
 `ladder.json` is the registry of every test contract that someone must run by
 name because no gate runs it for them: the release-time axis run with the
 published binary, the real-repository track, the Docker-only database suite,
-the nightly-only gates, and the model track. Each entry records its command,
+and the nightly-only gates (the retired OpenCode model-track entry was removed). Each entry records its command,
 cadence (`change`, `closure`, `release`, `nightly`, `quarterly`, `manual`),
 preconditions, and the last verification on record. `make verify` ends by
 printing the overdue entries, and `make ladder` prints them on demand:
@@ -344,19 +346,328 @@ that authors the batch it was given and calls Maintain again, and
 moment, which is what found the three-session defects of 2026-11;
 `--author-delay=S` simulates S seconds of authoring per Entry so the modes
 compare by wall clock, `--bare` submits only path and Entry; `rounds` counts
-no-argument Maintains and `sibling_deliveries` the rest), touches a wave of files and re-aligns, runs
-one cognition optimization batch, and probes the PreToolUse hook on an
-indexed file, with
-every Maintain response measured against the transport budget. Template
-Entries carry no semantics, so the track proves transport, batching, alignment
-and timing on real trees, never cognition quality. It is a release-cadence
-ladder entry, not a CI gate: it needs local clones and a few minutes per
-repository. The release record compares RuoYi and excalidraw against the
-previous release.
+no-argument Maintains and `sibling_deliveries` the rest), runs the Overview
+delivery phase (enabled by default; `--no-overview` skips it), touches a wave
+of files and re-aligns, runs one cognition optimization batch, and probes the
+PreToolUse hook on an indexed file, with every Maintain response measured
+against the clone's effective `maintain_transport_budget_bytes` (read from
+`aoci config get`). Options are parsed with `argparse` (both `--opt=value` and
+`--opt value` work; unknown options fail instead of becoming positional
+arguments). Template Entries carry no semantics, so the track proves transport,
+batching, alignment, Overview delivery/attestation, and timing on real trees,
+never cognition quality. It is a release-cadence ladder entry, not a CI gate:
+it needs local clones and a few minutes per repository.
+
+The Overview phase opens one persistent MCP session after `first_build` aligns
+and keeps it across `update_wave`:
+
+1. Complete `aoci_overview` (`scope="all"`, `cognition_state_version="cognition-state/v2"`),
+   following `next_cursor` one chunk per call through `completed=true`, then
+   submitting `host_delivery_confirmation` and `model_cognition_attestation`
+   answered strictly from the delivered Overview body (never reading
+   `aoci.code.txt` on disk).
+2. After `update_wave` aligns, on the same session: the two-question cognition
+   probe (`check_only=true, probe=true`) answered strictly from the remembered
+   step-1 body, followed by `delta_since=<step-1 scope_identity>`, attesting if
+   a Challenge is present.
+3. On the same session: a compaction reload (`refresh_reasons=["context_compaction"]`
+   with a fresh `refresh_event_id` on the initial call only), following the full
+   chain and attesting strictly from the newly delivered body.
+
+Each report records an `overview` object containing `full`, `probe`, `delta`,
+and `compaction_reload` (with `delivery_mode`, `chunk_count`,
+`chunk_bytes_max`, `chunk_bytes_avg`, `chunk_seconds_max`, `total_seconds`,
+`body_utf8_bytes`, `attest_seconds`, `model_attestation`, `challenge_passed`,
+`cognition_level_state`, `cognition_state_v2`, plus `delta_object_count` and
+`fallback_reason` on `delta`). An incomplete chain, duplicate/missing chunk, or
+non-`pass` attestation on `full`, `compaction_reload`, or a `delta` carrying a
+Challenge fails the run. In the release matrix, `RuoYi`'s update wave changes
+Entry text on several files (exercising a non-empty `delta_since` delivery)
+while `excalidraw`'s update wave leaves Entry text unchanged (exercising an
+empty `delta_since` delivery), so both delta paths are covered in every matrix
+run.
+
+Passing `--database=mysql [--mysql-image=mysql:8.4]
+--database-order=evidence-first|code-first [--database-sql=<glob>]` enables the
+real-schema database phase (requires Docker; when Docker is unavailable, single
+runs record `"status": "skipped"` and `"database": {"skipped": true, "reason":
+"docker unavailable"}` and exit with code `3` rather than passing). The harness
+starts a disposable MySQL container on a free loopback port (`docker rm -fv` on
+normal exit, errors, and handled `SIGTERM`/`SIGHUP` signals so neither containers
+nor anonymous volumes leak; `SIGKILL` cannot run cleanup hooks, so stale
+`aoci-realrepo-mysql-*` containers with their volumes and `aoci-mysql-sec-*`
+directories owned by the current user are swept at startup) with random
+passwords kept solely in process memory, a short-lived owner-only
+`MYSQL_ROOT_PASSWORD_FILE` unlinked immediately on readiness and handled teardown,
+stdin SQL, and child environment variables (never in argv, `docker inspect`,
+logs, reports, or files), loads the matched SQL schema files (defaulting to
+`sql/*.sql`), creates a read-only `SELECT`-only catalog user, and drives both
+onboarding orders (`evidence-first`: `source add -> snapshot -> baseline accept`
+before any Code Entry exists, asserting deferral on `accept` and automatic
+`database_bootstrap` inside no-argument `aoci_maintain`; `code-first`: Code
+first-build first, then evidence setup without deferral, then no-argument
+`aoci_maintain`), followed by a schema drift wave (`ALTER TABLE` add column,
+`CREATE TABLE`, `DROP TABLE` -> `snapshot` -> `baseline accept` -> no-argument
+`aoci_maintain` including explicit orphan table removal, recording any
+`explicit_orphan_remove_or_resolve_blocker` stop handoffs in
+`orphan_remove_stops`). Any unexpected `stopped` response, interlock, or
+request to run `database cognition bootstrap` manually fails the run with the
+redacted raw response saved in `report["database"]`.
+
+Source repositories are pinned in `scripts/blackbox/realrepo-sources.json`
+(`name -> {url, commit}`). Both `realrepo.py` and `perf_calls.py` record
+`source_commit`, `pinned_commit`, and `unpinned` in every report, and fail when
+a pinned repository's `HEAD` differs from the manifest unless `--allow-unpinned`
+is passed (which sets `unpinned: true`). Passing `--fetch` shallow-clones and
+checks out the pinned commit into `--sources` when the clone directory is
+absent (honoring ambient `https_proxy`).
+
+`--matrix=release` runs the four core release legs (`RuoYi` fetch, `excalidraw`
+fetch, `excalidraw` `--play=alone --author-delay=0.1`, and `excalidraw`
+`--play=concurrent --author-delay=0.1`) and, when Docker is available, appends
+`ruoyi-db-evidence-first` and `ruoyi-db-code-first`, writing every per-run
+report JSON and one `summary.json` into `--evidence=DIR`. Summary status is
+tri-state: `"status": "pass"` (`"passed": true`, exit `0`) only when every leg
+including both database legs ran and passed; `"status": "fail"` (`"passed":
+false`, exit `1`) when any executed leg failed; and `"status": "incomplete"`
+(`"passed": null`, exit `3`) when Docker is unavailable so the two database legs
+are recorded under `database_legs_skipped` (neither pass nor fail). Matrix option semantics are strict (no option is silently ignored):
+per-leg options (`--play`, `--author-delay`, `--database`, `--database-order`,
+`--database-sql`) fail with exit `2` when combined with `--matrix=release`,
+while shared options are forwarded to every leg (`--label` as the base prefix
+for each leg's suffix, `--wave`, `--ignored-tree`, `--parallel`, `--bare`,
+`--sources`, `--work`, `--evidence`, `--compare`, `--accept-regression`,
+`--no-overview`, `--fetch`, `--allow-unpinned`, and `--mysql-image` for the
+database legs). In single-repository mode, `--database-order`,
+`--database-sql`, and `--mysql-image` require `--database`. `--compare=<report.json or evidence-dir>` compares deterministic
+`first_build` and `update_wave` counts (`rounds`, `mcp_calls`,
+`sibling_deliveries`, `over_budget_rounds`, `entries_written`), strict
+`overview.full.chunk_count` and `overview.compaction_reload.chunk_count`, and
+strict `database.{initial_build,drift_wave}` counts (`rounds`,
+`entries_written`, `entries_removed`, `over_budget_rounds`) against a previous
+release and fails on regression unless `--accept-regression="<reason>"` records
+the reason in the report; `maintain_bytes_max` and `maintain_bytes_avg` (where
+`over_budget_rounds` is the hard transport-budget gate), timings (`seconds`,
+`call_seconds`), Overview byte/timing stats, `overview.delta` mode/fallback
+changes, and database byte/timing stats are advisory only and print deltas
+without failing, and fields or sections absent from an older baseline (such as
+`overview` or `database` in rc9 records) are skipped with a note.
 
 ```bash
 export AOCI_REALREPO_SOURCES=~/aoci-demo-cand        # directory holding the clones
-python3 scripts/blackbox/realrepo.py RuoYi build/aoci --label=rc21 --ignored-tree=3000
-python3 scripts/blackbox/realrepo.py /path/to/any/clone build/aoci --label=rc21
+python3 scripts/blackbox/realrepo.py --matrix=release build/aoci-<label> --label=<label> \
+  --evidence=.aoci/dev-tools/gates-<label>/realrepo \
+  --compare=.aoci/dev-tools/gates-<prev>/realrepo
+python3 scripts/blackbox/realrepo.py RuoYi build/aoci --label=rc10 --database=mysql --database-order=evidence-first --evidence=/tmp/ev
+python3 scripts/blackbox/realrepo.py RuoYi build/aoci --label=rc10 --fetch --evidence=/tmp/ev --compare=/path/to/RuoYi-rc9.json
+python3 scripts/blackbox/realrepo.py /path/to/any/clone build/aoci --label=rc10 --allow-unpinned
 ```
+
+## Scale performance track
+
+`perf_scale.py` is the synthetic scale and multi-subrepo container performance
+harness (report schema `perf-scale/v1`, registered as `perf-scale` in
+`ladder.json` at `release` cadence). It builds deterministic non-Git container
+directories holding `N` child Git repositories (`--repos=1,10,50` by default)
+with `F` total Go source files (`--files=6000` by default; `--files=24000` for
+manual deep stress runs). Directory structure, file bytes, commit metadata, and
+file mtimes (pinned to `2025-01-01T00:00:00Z`, outside the 2-second fingerprint
+cache racy window) are fully deterministic from `(files, repos)` with no
+randomness or wall-clock dependence. Fixtures and reports default to a
+disk-backed directory (`--work`, default `~/.cache/aoci-perf-scale` or
+`$AOCI_PERF_SCALE_WORK`) rather than `/tmp`, because `/tmp` is often RAM-backed
+(`tmpfs`).
+
+**Checkpoint methodology:** rather than authoring every file continuously from
+0, `perf_scale.py` reaches each Entry checkpoint `E` (`--checkpoints`, default
+`1000,5000,10000,20000,all`, filtered to `E <= F`) by writing `E` canonical
+template Entries into `aoci.code.txt` and rebuilding `.aoci/baseline.json` via
+real `aoci scan --json`. Every report records `"methodology":
+"checkpoint_fast_forward"` and this disclosure. At each checkpoint it measures
+`aoci_overview` (`check_only=true`), `aoci verify --json`, `aoci status`,
+no-argument `aoci_maintain` (aligned idle at `all`), and two consecutive real
+`aoci_maintain` -> `aoci_update_entry` rounds (authoring missing candidates
+below `all`, and two deterministic 50-file stale waves at `all`), recording
+two repetitions per read probe, batch sizes, 1-minute load average, and on-disk
+asset sizes (`aoci.code.txt`, `.aoci/baseline.json`, `.aoci/fingerprints.json`).
+
+Passing `--count-git` executes a separate PATH-prepended `git` wrapper pass
+*after* the clean timing pass so wrapper spawn overhead (~25 ms per spawn) never
+pollutes measured wall-clock latencies. `--compare=<prev.json>` prints per-cell
+percentage deltas for timings and asset byte sizes as **advisory hints only**
+(never failing on machine load jitter), while **strictly** comparing
+deterministic counts (`git` subprocess counts per call and, when emitted by the
+binary, per-batch full-volume parse counts) and exiting non-zero on any
+increase unless `--accept-regression="<reason>"` records an explicit reason.
+
+**Known `v0.2.0-rc9` baseline (Linux `tmpfs` investigation for issue #224):**
+at `E = 24,000` Entries across `N = 50` child Git repositories,
+`aoci_update_entry` takes ~10–12 s (at `n = 47` missing entries; ~5.8 s for
+`n = 16` stale entries under the 24 KiB transport budget),
+`aoci_overview check_only` takes ~4–6 s, and each `aoci_update_entry` spawns
+600–800 sequential `git` subprocesses (`602` non-final, `803` final aligned).
+
+```bash
+# Release-cadence 6,000-file run (ladder contract: perf-scale)
+python3 scripts/blackbox/perf_scale.py --binary=build/aoci-<label> --label=<label> --files=6000 --repos=1,10,50 --count-git
+
+# Compare against a previous release report
+python3 scripts/blackbox/perf_scale.py --binary=build/aoci-<label> --label=<label> --count-git \
+  --compare=~/.cache/aoci-perf-scale/perf-scale-<prev>-f6000.json
+
+# Manual 24,000-file deep stress test
+python3 scripts/blackbox/perf_scale.py --binary=build/aoci-<label> --label=<label> \
+  --files=24000 --repos=50 --checkpoints=1000,5000,10000,20000,all --count-git
+```
+
+## Real-host testing
+
+`hosttest.py` automates the setup and result collection around a real coding
+assistant session that acts as a regular user holding only the published `aoci`
+binary and its accompanying README. It is a release-cadence ladder contract
+(`hosttest` in `ladder.json`) because a person still opens a fresh host session
+in the prepared directory and performs any host-level approvals.
+
+1. **Prepare** an isolated repository copy, release kit (`<work>/<label>-kit/`),
+   and bilingual task sheet (`--locale=en-US` or `zh-CN`) with the required
+   `hosttest-result/v1` fenced JSON block. The task sheet intentionally states
+   only goals and never prescribes AOCI commands, tool names, or step ordering,
+   so each run tests whether the assistant can follow the README, `AGENTS.md`,
+   and AOCI's own output unaided:
+
+```bash
+python3 scripts/blackbox/hosttest.py prepare \
+  --source=/path/to/real-repo \
+  --label=rc9-ruoyi \
+  --binary=/path/to/release/aoci \
+  --readme=/path/to/release/README.md \
+  --scenario=first-build \
+  --work=~/aoci-hosttest \
+  --locale=en-US \
+  --host=claude \
+  --focus="Check first-run onboarding guidance"
+```
+
+- `--host=claude` (default) prepares a standard isolated copy where the host
+  restarts or reloads after `aoci init` writes `.mcp.json`.
+- `--host=agy` additionally generates a test-preparation workspace plugin at
+  `.agents/plugins/aoci/{plugin.json,mcp_config.json}` (with explicit
+  `--repo <isolated-repo>` and a short collision-resistant label-hashed server
+  name `aoci-ht-<6hex>` pointing at the staged kit binary) and tailors the
+  human-step instructions to opening a fresh Google Antigravity (AGY)
+  conversation in the isolated directory. Antigravity qualifies every MCP tool
+  name as `mcp_<server>_<tool>` and disables any tool exceeding 64 characters;
+  using `aoci-ht-<6hex>` (14 characters) keeps all nine AOCI MCP tools at
+  `<= 36` characters regardless of `--label` length, and `prepare` asserts that
+  every qualified tool name fits within 64 characters (refusing preparation if
+  any exceeds the limit). Google Antigravity (AGY) is simply one host supported
+  by this test harness, and those generated plugin files are harness
+  preparation artifacts, not an AOCI product feature.
+- `--dir-name=<name>` places the isolated repository copy at `<work>/<name>`
+  instead of `<work>/<label>`, while keeping `<work>/<label>-kit/`,
+  `task-<label>.md`, and `report-<label>.md` named after `--label` (useful when
+  reusing a fixed host project slot such as `--dir-name=active`). Both `--label`
+  and `--dir-name` must match `[A-Za-z0-9._-]+`, must not end with `-kit`
+  (case-insensitive) or `.`, must not match `task-*.md` / `report-*.md`, and
+  must not collide (casefolded) with the kit, task, or report paths. `prepare`
+  records `<work>/<label>-kit/hosttest-owner.json`; if any target already
+  exists, `prepare` fails unless `--replace` is passed. With `--replace`,
+  own-label targets (`<label>-kit`, `task-<label>.md`, `report-<label>.md`)
+  must be listed in `<label>-kit/hosttest-owner.json`, and an existing copy
+  directory must be claimed by at least one ownership manifest under `--work`
+  (any unowned directory, symlink, `--work` itself, or path outside `--work` is
+  refused). A stale manifest is refused if another label's manifest claims the
+  same copy directory with a newer `prepared_at_epoch`; a new label may reuse an
+  owned slot with `--replace`, which invalidates `repo_dir` in the superseded
+  manifest after the new preparation succeeds. Replacement stages the new copy
+  and kit inside `--work` and rolls back all previous targets intact if cloning,
+  copying, rebinding, or self-checks fail; on success it archives any prior
+  `report-<label>.md` to `report-<label>.md.prev-<UTC-timestamp>` and clears
+  read-only bits on Windows git objects.
+- `--scenario=first-build` creates a detached `git clone --no-hardlinks`,
+  asserts git top-level equals the copy, removes all git remotes, clears any
+  pre-existing AOCI assets and tracked host integration configs (including
+  `mcpServers.aoci` in `.cursor/mcp.json` and `servers.aoci` in
+  `.vscode/mcp.json`, without following symlinks and unlinking tracked symlinked
+  host directories), runs the negative path-leak self-check across known host
+  configs, and writes a zero-offset `ledger-baseline.json`.
+- `--scenario=day2` requires a standalone Git repository (top-level equal to
+  `--source`; `--source` may live in the same `--work` directory as long as it
+  does not overlap any of the four prepare targets). The copy contains strictly
+  `.git` (with `.git/worktrees` removed) + git-visible files (`git ls-files -co
+  --exclude-standard -z`, symlinks preserved, failing closed if any listed path
+  other than a worktree-deleted tracked file cannot be copied) + `.aoci/`;
+  git-ignored files are never copied, while files the repository itself exposes
+  to Git enter the copy verbatim (so `verify`/`check` conclusions never change,
+  and any sensitive-shaped filenames among them are listed as warnings without
+  opening their contents). After stripping remotes (and warning on any
+  credential-bearing local git config key names without printing their
+  values), `.aoci/hooks/`, `.aoci/backups/`, and AOCI entries from any
+  git-tracked host configs (`.mcp.json`, `.pi/mcp.json`, `opencode.json`,
+  `.cursor/mcp.json`, `.vscode/mcp.json`, `.claude/settings.json`,
+  `.codex/config.toml`, preserving unrelated user hooks and MCP servers),
+  `prepare` rebinds ONLY the requested `--host` (`init --agent claude [--hooks]`
+  or AGY plugin), prints the list of files added/modified/removed by rebinding,
+  removes `*.backup.*` files, runs structured positive and negative path-leak
+  self-checks across all known host config locations, and writes
+  `<work>/<label>-kit/ledger-baseline.json` (with `byte_offset`, `line_count`,
+  `prefix_sha256`, `repo_realpath`, `label`, and `prepared_at`). Any failure
+  cleans up newly created staging/targets and preserves prior replaced targets.
+- `--database-note-file` embeds the caller's plain-text note verbatim and
+  automatically adds the rule forbidding printing or writing credentials.
+  `--timeout=<seconds>` controls per-command timeouts (default `120`s).
+
+2. **Collect** objective facts and model-reported results into
+   `hosttest-summary/v1` after the host session finishes writing its report:
+
+```bash
+python3 scripts/blackbox/hosttest.py collect \
+  --repo=~/aoci-hosttest/rc9-ruoyi \
+  --report=~/aoci-hosttest/report-rc9-ruoyi.md \
+  --kit=~/aoci-hosttest/rc9-ruoyi-kit \
+  --binary=/path/to/release/aoci \
+  --previous=~/aoci-hosttest/summary-rc8-ruoyi.json \
+  --out=~/aoci-hosttest/summary-rc9-ruoyi.json
+```
+
+`collect` first verifies there are no symlinks under `.aoci/` or AOCI index
+files and that `--out`, `--tmp-dir`, and the effective temp directory
+(`TMPDIR`/`TEMP`/`TMP` when `--tmp-dir` is omitted) lie outside `--repo`. Unless
+`--no-baseline` is explicitly passed, `collect` requires and validates
+`ledger-baseline.json` (from `--kit`, `--baseline`, or inferred `<label>-kit`):
+missing baseline, negative/invalid offset, invalid or mismatched `repo_realpath`,
+missing or non-numeric `prepared_at_epoch`, missing or mismatched `label`,
+ledger shorter than baseline, prefix SHA-256 mismatch, or a report whose mtime
+predates `prepared_at` by more than 2 seconds all fail closed. It then copies
+`--repo` using the same git-visible + `.aoci/` rule into a disposable temporary
+directory before invoking `aoci verify --json` and `aoci check --json`, deleting
+the temporary copy afterwards (on CLI timeout, partial results are still written
+and marked `timed_out: true`). It stores `measured` and `reported` separately,
+records any conflict in `mismatches`, prints metric deltas when `--previous` is
+supplied, and supports `--strict` to exit non-zero on parse errors, mismatches,
+timeouts, or unaligned verification.
+
+### Known limitations
+
+- `.aoci/` is copied whole, including its git-ignored runtime files (Ledger,
+  fingerprints, drafts, transactions, database evidence); "ignored files are
+  never copied" applies to everything outside `.aoci/`.
+- The copy's `.git` is a byte copy with only remotes and `.git/worktrees`
+  removed: local branches, stashes, reflogs, git hooks, submodule URLs, and
+  non-remote config come with it, and submodule working trees arrive empty.
+- Rebinding edits the copy: tracked host configs are rewritten,
+  `.aoci/config.json` records the Claude integration, and a source never
+  integrated with Claude also gets the `.gitignore` block and a moved Baseline.
+- The self-check resolves literal paths in the listed host-config files only;
+  `~`/`$VAR` forms, colon-separated path lists, and other tools' config files
+  are not covered.
+- `strip_codex_aoci_config` removes AOCI's `# aoci:codex-compact-hook:v1` block
+  by consuming subsequent `[[hooks.SessionStart]]` and
+  `[[hooks.SessionStart.hooks]]` tables until the next unrelated TOML table
+  header, so a user's own `[[hooks.SessionStart]]` tables placed directly after
+  the AOCI hook block are also consumed.
+- Ownership manifest path matching uses `os.path.abspath` + `casefold`:
+  invoking `--replace` through a symlinked alias of `--work` is refused, and on
+  case-sensitive filesystems two directory names differing only in letter case
+  compare equal in manifest checks.
 

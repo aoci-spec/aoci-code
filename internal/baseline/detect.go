@@ -148,8 +148,12 @@ func isExcludedRel(
 ) bool {
 	// An exact high-risk opt-in is admitted by Safe Inventory, so drift must
 	// see it too; otherwise its written Entry reads as missing forever (audit
-	// G1-07).
-	if category, _ := afs.BuiltInSafetyCategory(relPath, options.SensitiveNameRules); category != "" && !optedIn(relPath, options.HighRiskOptIn) {
+	// G1-07). AOCI's own reserved atomic staging/CAS filenames are also kept
+	// visible on the index side so any pre-existing Entry authored before the
+	// exclusion (e.g., an older binary's crash leftover or a tracked file of
+	// that reserved shape) surfaces as an Orphan and can be removed through the
+	// normal batch-removal workflow instead of freezing as a phantom Entry.
+	if category, _ := afs.BuiltInSafetyCategory(relPath, options.SensitiveNameRules); category != "" && !optedIn(relPath, options.HighRiskOptIn) && !afs.IsAOCIAtomicArtifactPath(relPath) {
 		return true
 	}
 

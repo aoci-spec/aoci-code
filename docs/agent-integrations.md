@@ -296,6 +296,40 @@ deprecated Roots in its 2026-07-28 revision in favor of passing directories
 through tool parameters, resource URIs, or server configuration, and `--repo`
 is server configuration.
 
+### Codex with a Git workspace and nested repositories
+
+Suppose Codex opens `/work/project`, a Git repository whose `.gitignore`
+excludes `repo1/` and `repo2/`. Both children are independent Git repositories.
+The parent scan follows the parent's Git inventory and omits the two ignored
+directories. [Set up an AOCI index](getting-started.md) in each repository you
+want to use, running the setup against that repository's own root.
+
+For a new parent setup, `aoci --repo /work/project init --agent codex` adds its
+`[mcp_servers.aoci]` table. Keep that table pointing at the parent and add the
+child tables to `/work/project/.codex/config.toml`.
+
+```toml
+[mcp_servers.aoci_repo1]
+command = "/absolute/path/to/aoci"
+args = ["--repo", "/work/project/repo1", "mcp"]
+
+[mcp_servers.aoci_repo2]
+command = "/absolute/path/to/aoci"
+args = ["--repo", "/work/project/repo2", "mcp"]
+```
+
+Use the verified absolute path to your AOCI binary in each table. Keep the
+machine-specific config ignored by the parent Git repository. In the trusted
+Codex project at `/work/project`, run `codex mcp list` from that directory to
+see the named servers.
+
+For a task in `repo1`, select the `aoci_repo1` server for AOCI calls. To check
+the live binding, call `aoci_overview` on that server with
+`{"check_only":true}` and verify that the cognition receipt's
+`runtime_repository_root` names `/work/project/repo1`. Each MCP process has a
+fixed root. For a task spanning repositories, verify each binding and follow
+the per-repository cognition workflow above.
+
 ## Deterministic offline mode
 
 The binary ships no model client and calls no endpoint. Initialization, scanning, inventory, status, validation, querying, governed writes, and CI operate without network access; new repository semantics come from the host AI Agent, and AOCI-CODE does not fabricate them.

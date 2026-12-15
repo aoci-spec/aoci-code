@@ -452,3 +452,17 @@ func UpdateOne(
 
 	baselineValue.Files[relPath] = fingerprint
 }
+
+// RemoveOne deletes a single file record from the Baseline.
+//
+// Callers use it when a governed Code orphan Entry is removed so no stale
+// index-role record remains in .aoci/baseline.json.
+func RemoveOne(
+	baselineValue *Baseline,
+	relPath string,
+) {
+	if baselineValue == nil || baselineValue.Files == nil {
+		return
+	}
+	delete(baselineValue.Files, relPath)
+}

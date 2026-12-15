@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,12 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+)
+
+const (
+	overviewDeliveryV2IDBytes  = 8  // 64-bit random delivery ID (16 hex chars)
+	overviewDeliveryV2MACBytes = 16 // 128-bit truncated HMAC-SHA256 (32 hex chars)
+	overviewDeliveryV2Parts    = 4  // v2:<delivery_id>:<next_ordinal>:<mac>
 )
 
 // The store belongs to one MCP server, not a repository-global cache. Each
@@ -82,6 +89,14 @@ func (store *volumeDeliveryStore) put(entry *volumeDelivery) error {
 		}
 		delete(store.entries, oldest.id)
 		store.bytes -= oldest.bytes
+	}
+	for _, exists := store.entries[entry.id]; exists; _, exists = store.entries[entry.id] {
+		nonce := make([]byte, overviewDeliveryV2IDBytes)
+		if _, err := rand.Read(nonce); err != nil {
+			return err
+		}
+		entry.id = hex.EncodeToString(nonce)
+		entry.ctx.DeliveryID = entry.id
 	}
 	entry.created, entry.touched = now, now
 	store.entries[entry.id] = entry
@@ -226,7 +241,7 @@ func (store *volumeDeliveryStore) holds(entry *volumeDelivery) bool {
 }
 
 func newVolumeDelivery(owner volumeDeliveryOwner, ctx overviewRenderContext, guard *overviewSourceGuard, semantic semanticChangeFacts, identity string, tokens int) (*volumeDelivery, error) {
-	nonce := make([]byte, 16)
+	nonce := make([]byte, overviewDeliveryV2IDBytes)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
@@ -251,11 +266,19 @@ func newVolumeDelivery(owner volumeDeliveryOwner, ctx overviewRenderContext, gua
 	return entry, nil
 }
 
-func (entry *volumeDelivery) cursor(legacy string) string {
-	prefix := machinecontract.OverviewDeliverySessionPrefix + ":" + entry.id + ":" + legacy
+func (entry *volumeDelivery) cursor(legacy string) (string, error) {
+	parts := strings.Split(legacy, ":")
+	if len(parts) != 4 || parts[2] == "" {
+		return "", fmt.Errorf("overview_session_cursor_invalid")
+	}
+	return entry.cursorForOrdinal(parts[2]), nil
+}
+
+func (entry *volumeDelivery) cursorForOrdinal(nextOrdinal string) string {
+	prefix := machinecontract.OverviewDeliverySessionPrefix + ":" + entry.id + ":" + nextOrdinal
 	mac := hmac.New(sha256.New, entry.secret[:])
 	_, _ = mac.Write([]byte(prefix))
-	return prefix + ":" + hex.EncodeToString(mac.Sum(nil))
+	return prefix + ":" + hex.EncodeToString(mac.Sum(nil)[:overviewDeliveryV2MACBytes])
 }
 
 func (entry *volumeDelivery) decode(cursor string) (string, error) {
@@ -263,23 +286,52 @@ func (entry *volumeDelivery) decode(cursor string) (string, error) {
 		return "", fmt.Errorf("overview_cursor_invalid")
 	}
 	parts := strings.Split(cursor, ":")
-	if len(parts) != 7 || parts[0] != machinecontract.OverviewDeliverySessionPrefix || parts[1] != entry.id {
+	if len(parts) != overviewDeliveryV2Parts || parts[0] != machinecontract.OverviewDeliverySessionPrefix || parts[1] != entry.id {
 		return "", fmt.Errorf("overview_cursor_invalid")
 	}
-	signature, err := hex.DecodeString(parts[6])
+	if !isLowerHex(parts[3], 2*overviewDeliveryV2MACBytes) {
+		return "", fmt.Errorf("overview_cursor_invalid")
+	}
+	signature, err := hex.DecodeString(parts[3])
 	if err != nil {
 		return "", fmt.Errorf("overview_cursor_invalid")
 	}
 	mac := hmac.New(sha256.New, entry.secret[:])
-	_, _ = mac.Write([]byte(strings.Join(parts[:6], ":")))
-	if !hmac.Equal(signature, mac.Sum(nil)) {
+	_, _ = mac.Write([]byte(strings.Join(parts[:3], ":")))
+	if !hmac.Equal(signature, mac.Sum(nil)[:overviewDeliveryV2MACBytes]) {
 		return "", fmt.Errorf("overview_cursor_chain_mismatch")
 	}
-	legacy := strings.Join(parts[2:6], ":")
+	nextOrdinal, err := strconv.Atoi(parts[2])
+	if err != nil || nextOrdinal < 1 || strconv.Itoa(nextOrdinal) != parts[2] {
+		return "", fmt.Errorf("overview_cursor_invalid")
+	}
+	legacy, err := entry.reconstructLegacyCursor(nextOrdinal)
+	if err != nil {
+		return "", err
+	}
 	if _, _, err := decodeOverviewCursor(legacy, entry.ctx.ScopeIdentity, entry.tokens); err != nil {
 		return "", err
 	}
 	return legacy, nil
+}
+
+func (entry *volumeDelivery) reconstructLegacyCursor(nextOrdinal int) (string, error) {
+	if entry.ctx.Prepared == nil {
+		return "", fmt.Errorf("overview_session_unavailable_restart_required")
+	}
+	chunkIndex := -1
+	for idx, span := range entry.ctx.Prepared.spans {
+		if span.FirstOrdinal == nextOrdinal {
+			chunkIndex = idx
+			break
+		}
+	}
+	if chunkIndex <= 0 {
+		return "", fmt.Errorf("overview_cursor_out_of_order")
+	}
+	priorSpan := entry.ctx.Prepared.spans[chunkIndex-1]
+	digest := sha256.Sum256([]byte(entry.ctx.Prepared.body.Text[priorSpan.Start:priorSpan.End]))
+	return encodeOverviewCursor(entry.ctx.ScopeIdentity, entry.tokens, nextOrdinal, hex.EncodeToString(digest[:])), nil
 }
 
 func rewriteVolumeCursor(delivery *overviewRendered, entry *volumeDelivery) error {
@@ -295,7 +347,11 @@ func rewriteVolumeCursor(delivery *overviewRendered, entry *volumeDelivery) erro
 		return err
 	}
 	if next, ok := metadata["next_cursor"].(string); ok && next != "" {
-		metadata["next_cursor"] = entry.cursor(next)
+		compact, err := entry.cursor(next)
+		if err != nil {
+			return err
+		}
+		metadata["next_cursor"] = compact
 	}
 	encoded, err := json.Marshal(metadata)
 	if err != nil {
@@ -345,8 +401,12 @@ func deliveryCompleted(delivery overviewRendered, entry *volumeDelivery) bool {
 // delivery between the two. A request that waited for the lock while its
 // delivery was replaced finds it gone and asks for a restart.
 func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx, refresh *cognitionRefreshSession, entry *volumeDelivery, start time.Time) *mcp.CallToolResult {
-	if err := entry.guard.validate(root, loaded); err != nil {
+	if kind, err := entry.guard.validateKind(root, loaded); err != nil {
 		refresh.deliveries.remove(entry)
+		if input.Cursor != "" {
+			chainID, chunkIdx, chunkCnt := refresh.noteContinuationRejection(entry.owner, entry, "overview_snapshot_changed")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, chainID, chunkIdx, chunkCnt, "overview_snapshot_changed", kind)
+		}
 		return overviewSnapshotFailure()
 	}
 	hostReasons, eventID, fail := normalizeRefreshInput(input)
@@ -356,6 +416,10 @@ func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx
 	refresh.mu.Lock()
 	defer refresh.mu.Unlock()
 	if !refresh.deliveries.holds(entry) {
+		if input.Cursor != "" {
+			refresh.noteContinuationRejectionLocked(entry.owner, nil, "overview_session_unavailable_restart_required")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, "", 0, 0, "overview_session_unavailable_restart_required", "")
+		}
 		return errResult(errBadArgs, "overview_session_unavailable_restart_required", "")
 	}
 	ctx := entry.ctx
@@ -374,13 +438,21 @@ func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx
 	ctx.Assessment = refresh.evaluateOverview(input, ctx.Receipt, entry.semantic, hostReasons, eventID, entry.owner)
 	delivery, err := renderOverviewDelivery(ctx, input, entry.tokens)
 	if err != nil {
+		if input.Cursor != "" {
+			chainID, chunkIdx, chunkCnt := refresh.noteContinuationRejectionLocked(entry.owner, entry, err.Error())
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, chainID, chunkIdx, chunkCnt, err.Error(), "")
+		}
 		return errResult(errBadArgs, err.Error(), "")
 	}
 	if overviewRenderedHook != nil {
 		overviewRenderedHook()
 	}
-	if err := entry.guard.validate(root, loaded); err != nil {
+	if kind, err := entry.guard.validateKind(root, loaded); err != nil {
 		refresh.deliveries.remove(entry)
+		if input.Cursor != "" {
+			chainID, chunkIdx, chunkCnt := refresh.noteContinuationRejectionLocked(entry.owner, entry, "overview_snapshot_changed")
+			recordOverviewContinuationRejected(root, loaded.cfg.LedgerEnabled, entry.ctx.ScopeIdentity, chainID, chunkIdx, chunkCnt, "overview_snapshot_changed", kind)
+		}
 		return overviewSnapshotFailure()
 	}
 	if err := rewriteVolumeCursor(&delivery, entry); err != nil {

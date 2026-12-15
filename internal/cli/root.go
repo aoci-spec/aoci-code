@@ -34,6 +34,9 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/buildinfo"
 	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
+	"github.com/aoci-spec/aoci-code/internal/jsonstrict"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/textassets"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -146,7 +149,7 @@ func newRootCmd() *cobra.Command {
 			commit,
 			buildDate,
 		),
-		PersistentPreRunE: enforceCognitionRecoveryGate,
+		PersistentPreRunE: enforcePreRunGates,
 	}
 
 	root.PersistentFlags().StringVar(
@@ -191,6 +194,13 @@ func newRootCmd() *cobra.Command {
 	installCLIHelpAssetGuard(root)
 
 	return root
+}
+
+func enforcePreRunGates(command *cobra.Command, args []string) error {
+	if err := enforceGenerationGuard(command, args); err != nil {
+		return err
+	}
+	return enforceCognitionRecoveryGate(command, args)
 }
 
 func enforceCognitionRecoveryGate(command *cobra.Command, args []string) error {
@@ -785,6 +795,23 @@ func localizedCLIErrorMessage(err error, code int) string {
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, afs.ErrLockTimeout) {
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.MachineCode == "" || exitErr.MachineCode == machinecontract.ErrorCodeIndexLockTimeout {
+			return formatCLILockTimeoutMessage(err)
+		}
+	}
+	var dupErr *jsonstrict.DuplicateKeyError
+	if errors.As(err, &dupErr) {
+		if dupErr.Conflicts != "" {
+			return cliMessage("config.error.duplicate_key_fold", dupErr.Path, dupErr.Conflicts)
+		}
+		return cliMessage("config.error.duplicate_key", dupErr.Path)
+	}
+	var sizeErr *config.TeamConfigSizeError
+	if errors.As(err, &sizeErr) {
+		return cliMessage("config.error.too_large", sizeErr.Actual, sizeErr.Limit)
+	}
 	message := err.Error()
 	if exit, ok := err.(*ExitError); ok && exit.Msg != "" && exit.renderedLocale == textassets.ActiveLocale() {
 		return message
@@ -808,6 +835,73 @@ func localizedCLIErrorMessage(err error, code int) string {
 		localized += " " + cliMessage("cli.localized_error.preserved_facts", facts)
 	}
 	return localized
+}
+
+func formatCLILockTimeoutMessage(err error) string {
+	var timeoutErr *afs.LockTimeoutError
+	if errors.As(err, &timeoutErr) {
+		if timeoutErr.StaleDirNoCAS {
+			return cliMessage("cli.lock_timeout.stale_dir")
+		}
+		timeoutText := timeoutErr.Timeout.String()
+		if timeoutErr.HolderDead && timeoutErr.HolderPID > 0 {
+			if timeoutErr.StaleRemainingSeconds > 0 {
+				return cliMessage("cli.lock_timeout.dead_holder_wait", timeoutText, timeoutErr.HolderPID, timeoutErr.StaleRemainingSeconds)
+			}
+			return cliMessage("cli.lock_timeout.dead_holder", timeoutText, timeoutErr.HolderPID)
+		}
+		if timeoutErr.HolderUnobservable && timeoutErr.HolderPID > 0 {
+			if timeoutErr.StaleRemainingSeconds > 0 {
+				return cliMessage("cli.lock_timeout.unobservable_holder_wait", timeoutText, timeoutErr.HolderPID, timeoutErr.StaleRemainingSeconds)
+			}
+			return cliMessage("cli.lock_timeout.unobservable_holder", timeoutText, timeoutErr.HolderPID)
+		}
+		if timeoutErr.HolderOverStale && timeoutErr.HolderAgeMinutes > 0 {
+			if timeoutErr.HolderIdentityMatched && timeoutErr.HolderPID > 0 {
+				return cliMessage("cli.lock_timeout.live_holder_long", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
+			}
+			if timeoutErr.HolderPID > 0 {
+				return cliMessage("cli.lock_timeout.unverified_holder_long", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
+			}
+			return cliMessage("cli.lock_timeout.unverified_long", timeoutText, timeoutErr.HolderAgeMinutes)
+		}
+		if timeoutErr.HolderPID > 0 && timeoutErr.HolderCreatedAt != "" {
+			return cliMessage("cli.lock_timeout.live_holder", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderCreatedAt)
+		}
+		if timeoutErr.HolderPID > 0 {
+			return cliMessage("cli.lock_timeout.live_holder_pid", timeoutText, timeoutErr.HolderPID)
+		}
+	}
+	return cliMessage("cli.lock_timeout.live")
+}
+
+func formatCLILockTimeoutHint(err error) string {
+	var timeoutErr *afs.LockTimeoutError
+	if errors.As(err, &timeoutErr) {
+		switch {
+		case timeoutErr.StaleDirNoCAS:
+			return cliMessage("cli.lock_timeout.hint.stale_dir")
+		case timeoutErr.HolderDead:
+			if timeoutErr.StaleRemainingSeconds > 0 {
+				return cliMessage("cli.lock_timeout.hint.dead_wait", timeoutErr.StaleRemainingSeconds)
+			}
+			return cliMessage("cli.lock_timeout.hint.dead")
+		case timeoutErr.HolderUnobservable:
+			if timeoutErr.StaleRemainingSeconds > 0 {
+				return cliMessage("cli.lock_timeout.hint.unobservable_wait", timeoutErr.StaleRemainingSeconds)
+			}
+			return cliMessage("cli.lock_timeout.hint.unobservable")
+		case timeoutErr.HolderOverStale && timeoutErr.HolderAgeMinutes > 0:
+			if timeoutErr.HolderIdentityMatched && timeoutErr.HolderPID > 0 {
+				return cliMessage("cli.lock_timeout.hint.live_long", timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
+			}
+			if timeoutErr.HolderPID > 0 {
+				return cliMessage("cli.lock_timeout.hint.unverified_long", timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
+			}
+			return cliMessage("cli.lock_timeout.hint.unverified_long_generic", timeoutErr.HolderAgeMinutes)
+		}
+	}
+	return cliMessage("cli.lock_timeout.hint.live")
 }
 
 func localizedCLIDiagnostics(data []byte) []byte {

@@ -7,5 +7,5 @@ const (
 	OverviewDeliverySessionMaxBytes       = 64 << 20
 	OverviewDeliverySessionIdleMillis     = 15 * 60 * 1000
 	OverviewDeliverySessionLifetimeMillis = 60 * 60 * 1000
-	OverviewDeliveryCursorMaxBytes        = 512
+	OverviewDeliveryCursorMaxBytes        = 96
 )

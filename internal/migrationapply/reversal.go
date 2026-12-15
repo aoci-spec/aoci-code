@@ -221,7 +221,9 @@ func ApplyReversal(root string, plan *ReversalPlan, approval *ReversalApproval) 
 		return nil, err
 	}
 	intent, err := loadReversalRecovery(reversalIntentPath(absRoot, transactionID), transactionID)
+	resuming := true
 	if errors.Is(err, os.ErrNotExist) {
+		resuming = false
 		current, prepareErr := PrepareReversal(absRoot, plan.OriginalTransactionID, plan.PreparedAt)
 		if prepareErr != nil || !reflect.DeepEqual(*current, *plan) {
 			return nil, fmt.Errorf("migration_reversal_plan_superseded")
@@ -229,6 +231,9 @@ func ApplyReversal(root string, plan *ReversalPlan, approval *ReversalApproval) 
 		original, loadErr := loadRecoveryAt(archivePath(absRoot, plan.OriginalTransactionID), plan.OriginalTransactionID)
 		if loadErr != nil {
 			return nil, loadErr
+		}
+		if settleErr := cognitiontxn.SettleTargetsDeleteOnly(absRoot, original.Envelope.WriteOrder...); settleErr != nil {
+			return nil, fmt.Errorf("migration_reversal_recovery_pending: %w", settleErr)
 		}
 		legacyBytes, _ := decodeSnapshotContent(original.Envelope.Snapshot.LegacyContentBase64, original.Envelope.Snapshot.LegacySHA256)
 		baselineBytes, _ := decodeSnapshotContent(original.Envelope.Snapshot.BaselineContentBase64, original.Envelope.Snapshot.BaselineSHA256)
@@ -248,7 +253,7 @@ func ApplyReversal(root string, plan *ReversalPlan, approval *ReversalApproval) 
 	} else if err != nil {
 		return nil, err
 	}
-	return advanceReversal(absRoot, intent)
+	return advanceReversal(absRoot, intent, resuming)
 }
 
 func ResumeReversal(root, transactionID string) (*ApplyResult, error) {
@@ -277,7 +282,7 @@ func ResumeReversal(root, transactionID string) (*ApplyResult, error) {
 	if err := cognitiontxn.RejectOtherPending(absRoot, "reversal-"+transactionID+".json"); err != nil {
 		return nil, err
 	}
-	return advanceReversal(absRoot, intent)
+	return advanceReversal(absRoot, intent, true)
 }
 
 // ReversalStatus derives progress from the two exact CAS replacements and the
@@ -361,12 +366,18 @@ func ReversalStatus(root, transactionID string) (*TransactionStatus, error) {
 	return status, nil
 }
 
-func advanceReversal(root string, intent *reversalRecovery) (*ApplyResult, error) {
+func advanceReversal(root string, intent *reversalRecovery, resuming bool) (*ApplyResult, error) {
 	if err := validateActiveReversalGuards(root, intent); err != nil {
 		return nil, err
 	}
-	if err := cognitiontxn.SettleTargets(root, intent.Envelope.WriteOrder...); err != nil {
-		return nil, err
+	if resuming {
+		if err := cognitiontxn.SettleTargets(root, intent.Envelope.WriteOrder...); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := cognitiontxn.SettleTargetsDeleteOnly(root, intent.Envelope.WriteOrder...); err != nil {
+			return nil, err
+		}
 	}
 	rootState, _, err := cognitiontxn.Classify(filepath.Join(root, "aoci.txt"), intent.Envelope.Root.PostSHA256, intent.Envelope.Snapshot.LegacySHA256, false)
 	if err != nil || (rootState != cognitiontxn.StatePreimage && rootState != cognitiontxn.StatePostimage) {

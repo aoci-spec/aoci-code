@@ -37,6 +37,22 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+type atomicExchangeFallbackError struct {
+	primitiveErr error
+	fallbackErr  error
+}
+
+func (e *atomicExchangeFallbackError) Error() string {
+	return fmt.Sprintf("renameat2 refused the exchange flag (%v) and the link fallback failed: %v", e.primitiveErr, e.fallbackErr)
+}
+
+// Unwrap puts fallbackErr before primitiveErr so errors.As(&syscall.Errno)
+// extracts the fallback's own errno rather than renameat2's EINVAL/ENOSYS,
+// while errors.Is still matches both failures.
+func (e *atomicExchangeFallbackError) Unwrap() []error {
+	return []error{e.fallbackErr, e.primitiveErr}
+}
+
 func exchangeAtomicPaths(first, second string) error {
 	err := renameat2Exchange(first, second)
 	if err == nil || !renameat2FlagUnsupported(err) {
@@ -45,7 +61,7 @@ func exchangeAtomicPaths(first, second string) error {
 	if fallbackErr := exchangeAtomicPathsByLink(first, second); fallbackErr != nil {
 		// Name both, or a future reader sees only the second failure and cannot
 		// tell that the primitive was refused before the fallback was tried.
-		return fmt.Errorf("renameat2 refused the exchange flag (%w) and the link fallback failed: %w", err, fallbackErr)
+		return &atomicExchangeFallbackError{primitiveErr: err, fallbackErr: fallbackErr}
 	}
 	return nil
 }
@@ -113,13 +129,25 @@ func exchangeAtomicPathsByLink(first, second string) error {
 //	    rename puts it in the swap, where recovery reads it as the captured
 //	    preimage and converges as it would after a completed exchange.
 func normalizeAtomicExchangeArtifacts(swapPath string) error {
+	if _, err := os.Lstat(swapPath + ".exchange-backup"); err == nil {
+		return fmt.Errorf("%w: unexpected exchange backup %s", ErrAtomicCASRecovery, swapPath+".exchange-backup")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	capture := atomicExchangeCapturePath(swapPath)
-	if _, err := os.Lstat(capture); errors.Is(err, os.ErrNotExist) {
+	captureInfo, err := os.Lstat(capture)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(swapPath); err == nil {
+	if !captureInfo.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, capture)
+	}
+	if swapInfo, err := os.Lstat(swapPath); err == nil {
+		if !swapInfo.Mode().IsRegular() {
+			return fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, swapPath)
+		}
 		return os.Remove(capture)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -131,13 +159,25 @@ func normalizeAtomicExchangeArtifacts(swapPath string) error {
 // normalizeAtomicExchangeArtifacts would leave as the swap: the capture when
 // only it holds the displaced bytes (rv35: the read-only view missed it).
 func effectiveAtomicExchangeSwap(swapPath string) (string, error) {
+	if _, err := os.Lstat(swapPath + ".exchange-backup"); err == nil {
+		return "", fmt.Errorf("%w: unexpected exchange backup %s", ErrAtomicCASRecovery, swapPath+".exchange-backup")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
 	capture := atomicExchangeCapturePath(swapPath)
-	if _, err := os.Lstat(capture); errors.Is(err, os.ErrNotExist) {
+	captureInfo, err := os.Lstat(capture)
+	if errors.Is(err, os.ErrNotExist) {
 		return swapPath, nil
 	} else if err != nil {
 		return "", err
 	}
-	if _, err := os.Lstat(swapPath); err == nil {
+	if !captureInfo.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, capture)
+	}
+	if swapInfo, err := os.Lstat(swapPath); err == nil {
+		if !swapInfo.Mode().IsRegular() {
+			return "", fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, swapPath)
+		}
 		return swapPath, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err

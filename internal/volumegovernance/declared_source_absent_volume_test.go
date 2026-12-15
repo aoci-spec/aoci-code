@@ -30,29 +30,44 @@ func TestDatabaseBootstrapRoutingAcrossCodeStates(t *testing.T) {
 		if code.finding != "" {
 			codeAction, acceptedAction = maintain, maintain
 		}
-		for _, database := range []struct {
-			name, finding, domainAction, want string
-		}{
-			{"no_evidence", machinecontract.DatabaseCognitionEvidenceUnavailable, snapshot, snapshot},
-			{"accepted_waiting_for_volume", "database_evidence_bootstrap_required", bootstrap, acceptedAction},
-			{"marker_only_volume", "database_missing", maintain, maintain},
-			{"source_disabled", "", machinecontract.DatabaseCognitionActionNoConfiguration, codeAction},
-		} {
-			t.Run(code.name+"/"+database.name, func(t *testing.T) {
-				facts := &Facts{StructureValid: true, ManagedScope: ManagedScopeFacts{Aligned: true},
-					Code: AssetState{AssetState: cognition.AssetPresent}, CodeDrift: code.drift,
-					DatabaseCognition: dbcognition.Assessment{NextAction: database.domainAction}}
-				if code.finding != "" {
-					facts.Findings = append(facts.Findings, Finding{Code: code.finding, Domain: cognition.ScopeCode})
-				}
-				if database.finding != "" {
-					facts.Findings = append(facts.Findings, Finding{Code: database.finding, Domain: cognition.ScopeDatabase})
-				}
-				finalize(facts)
-				if facts.NextRequiredAction != database.want || facts.GovernanceAligned != (database.want == "none") {
-					t.Fatalf("result=%s next=%s aligned=%t, want next=%s", facts.Result, facts.NextRequiredAction, facts.GovernanceAligned, database.want)
-				}
-			})
+		for _, mode := range []string{config.AutomationModeReview, config.AutomationModeOff, config.AutomationModeLegacy, config.AutomationModeAuto} {
+			modeAcceptedAction := acceptedAction
+			if mode == config.AutomationModeAuto && code.finding == "" {
+				modeAcceptedAction = maintain
+			}
+			for _, database := range []struct {
+				name, finding, domainAction, want string
+			}{
+				{"no_evidence", machinecontract.DatabaseCognitionEvidenceUnavailable, snapshot, snapshot},
+				{"accepted_waiting_for_volume", "database_evidence_bootstrap_required", bootstrap, modeAcceptedAction},
+				{"marker_only_volume", "database_missing", maintain, maintain},
+				{"source_disabled", "", machinecontract.DatabaseCognitionActionNoConfiguration, codeAction},
+			} {
+				t.Run(mode+"/"+code.name+"/"+database.name, func(t *testing.T) {
+					facts := &Facts{AutomationMode: mode, Layout: cognition.LayoutVolumesV1,
+						StructureValid: true, ManagedScope: ManagedScopeFacts{Aligned: true},
+						Code: AssetState{AssetState: cognition.AssetPresent}, CodeDrift: code.drift,
+						DatabaseCognition: dbcognition.Assessment{NextAction: database.domainAction}}
+					if code.finding != "" {
+						facts.Findings = append(facts.Findings, Finding{Code: code.finding, Domain: cognition.ScopeCode})
+					}
+					if database.finding != "" {
+						facts.Findings = append(facts.Findings, Finding{Code: database.finding, Domain: cognition.ScopeDatabase})
+					}
+					finalize(facts)
+					if facts.NextRequiredAction != database.want || facts.GovernanceAligned != (database.want == "none") {
+						t.Fatalf("result=%s next=%s aligned=%t, want next=%s", facts.Result, facts.NextRequiredAction, facts.GovernanceAligned, database.want)
+					}
+					wantAutoBootstrap := mode == config.AutomationModeAuto && code.finding == "" && database.name == "accepted_waiting_for_volume"
+					if facts.AutoBootstrapDatabaseOnMaintain() != wantAutoBootstrap {
+						t.Fatalf("AutoBootstrapDatabaseOnMaintain()=%t, want %t", facts.AutoBootstrapDatabaseOnMaintain(), wantAutoBootstrap)
+					}
+					wantCLIBootstrap := mode != config.AutomationModeAuto && code.finding == "" && database.name == "accepted_waiting_for_volume"
+					if gotBootstrap, _ := facts.DatabaseEvidenceRemediation(); gotBootstrap != wantCLIBootstrap {
+						t.Fatalf("DatabaseEvidenceRemediation() bootstrap=%t, want %t", gotBootstrap, wantCLIBootstrap)
+					}
+				})
+			}
 		}
 	}
 }
@@ -158,6 +173,29 @@ func TestDeclaredSourceWithoutVolumeRequiresEvidenceThenBootstrap(t *testing.T) 
 		if facts = assess(); facts.NextRequiredAction != machinecontract.DatabaseCognitionActionBootstrapVolume || !facts.DatabaseEvidence.BaselineCurrent {
 			t.Fatalf("the restored regular Evidence Baseline did not route to bootstrap: next=%s evidence=%+v", facts.NextRequiredAction, facts.DatabaseEvidence)
 		}
+	}
+
+	// In auto mode the same accepted Evidence keeps result=evidence_required
+	// and aligned=false, while routing NextRequiredAction to no-argument
+	// Maintain and omitting CLI bootstrap remediation.
+	if err := cfg.SetAutomationMode(config.AutomationModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	facts = assess()
+	if facts.GovernanceAligned || facts.Result != ResultEvidenceRequired ||
+		facts.NextRequiredAction != machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch ||
+		!facts.AutoBootstrapDatabaseOnMaintain() {
+		t.Fatalf("auto mode accepted Evidence without Volume did not route to Maintain: result=%s next=%s aligned=%t auto=%t",
+			facts.Result, facts.NextRequiredAction, facts.GovernanceAligned, facts.AutoBootstrapDatabaseOnMaintain())
+	}
+	if bootstrap, sources := facts.DatabaseEvidenceRemediation(); bootstrap || len(sources) != 0 {
+		t.Fatalf("auto mode must not prescribe CLI bootstrap remediation: bootstrap=%t sources=%v", bootstrap, sources)
+	}
+	if report := facts.DatabaseCognitionReport(); report.NextAction != machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch {
+		t.Fatalf("auto mode DatabaseCognitionReport next_action=%s, want Maintain", report.NextAction)
 	}
 
 	// A disabled source governs nothing before a Volume exists.

@@ -56,6 +56,9 @@ type statusReport struct {
 
 	// Deep is present only in --deep mode.
 	Deep *deepCounts `json:"deep,omitempty"`
+
+	// GenerationNotice is present only when min_aoci_version blocks writes on the running binary.
+	GenerationNotice *generationNotice `json:"generation_notice,omitempty"`
 }
 
 // statusGovernance is the compact Volumes verdict status --json carries.
@@ -66,14 +69,16 @@ type statusOptimizationPass struct {
 }
 
 type statusGovernance struct {
-	Result      string `json:"result"`
-	Aligned     bool   `json:"aligned"`
-	NextAction  string `json:"next_action"`
-	Findings    int    `json:"findings"`
-	Missing     int    `json:"missing"`
-	Stale       int    `json:"stale"`
-	Orphan      int    `json:"orphan"`
-	Unbaselined int    `json:"unbaselined"`
+	Result                string `json:"result"`
+	Aligned               bool   `json:"aligned"`
+	NextAction            string `json:"next_action"`
+	Findings              int    `json:"findings"`
+	Missing               int    `json:"missing"`
+	Stale                 int    `json:"stale"`
+	Orphan                int    `json:"orphan"`
+	Unbaselined           int    `json:"unbaselined"`
+	CodeDriftStatus       string `json:"code_drift_status,omitempty"`
+	CodeDriftStatusReason string `json:"code_drift_status_reason,omitempty"`
 }
 
 // deepCounts are the four-state and line-ending informational counts --deep computes live.
@@ -128,8 +133,9 @@ func init() {
 			)
 
 			report := &statusReport{
-				Root:      root,
-				RecentOps: []string{},
+				Root:             root,
+				RecentOps:        []string{},
+				GenerationNotice: buildCLIGenerationNotice(root),
 			}
 
 			// The index entry count. With the index missing it stays 0, and the output prompts init.
@@ -192,7 +198,9 @@ func init() {
 					Result: facts.Result, Aligned: facts.GovernanceAligned, NextAction: facts.NextRequiredAction,
 					Findings: volumeActionableFindings(facts), Missing: len(facts.CodeDrift.Missing),
 					Stale: len(facts.CodeDrift.Stale), Orphan: len(facts.CodeDrift.Orphan),
-					Unbaselined: len(facts.CodeDrift.Unbaselined),
+					Unbaselined:           len(facts.CodeDrift.Unbaselined),
+					CodeDriftStatus:       facts.CodeDriftStatus,
+					CodeDriftStatusReason: facts.CodeDriftStatusReason,
 				}
 				if stored, loadErr := cognitionoptimization.Load(root); loadErr == nil && !stored.Checkpoint.Completed {
 					report.OpenOptimizationPass = &statusOptimizationPass{Remaining: len(stored.Checkpoint.RemainingObjectRefs),
@@ -381,6 +389,10 @@ func init() {
 					fmt.Fprintln(out, cliMessage("status.deep_budget", cognitionbudget.Summary(report.Deep.CognitionBudget),
 						report.Deep.CognitionBudget.Mode, len(report.Deep.CognitionBudget.Violations)))
 				}
+			}
+
+			if report.GenerationNotice != nil {
+				fmt.Fprintln(out, report.GenerationNotice.Message)
 			}
 
 			return nil

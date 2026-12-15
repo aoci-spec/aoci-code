@@ -15,6 +15,23 @@ const ActionCallNoArgumentMaintainForCurrentMachineBatch = "call_no_argument_aoc
 // MaintainReasonSnapshotChanged identifies a reload that exhausted its attempts.
 const MaintainReasonSnapshotChanged = "maintain_snapshot_changed"
 
+// ErrorCodeIndexLockTimeout is the stable CLI JSON error_code when acquiring
+// the shared repository index write lock times out (exit code stays ExitInternal).
+const ErrorCodeIndexLockTimeout = "index_lock_timeout"
+
+// CodeDriftStatus reports whether Code drift lists were evaluated against the
+// active Managed Scope and Baseline or skipped because a governance blocker
+// stopped evaluation before drift comparison ran.
+const (
+	CodeDriftStatusEvaluated                = "evaluated"
+	CodeDriftStatusNotEvaluatedDueToBlocker = "not_evaluated_due_to_blocker"
+	CodeDriftStatusNotApplicable            = "not_applicable"
+
+	CodeDriftReasonScopeChangeRequired = "scope_change_required"
+	CodeDriftReasonManagedScopeInvalid = "managed_scope_invalid"
+	CodeDriftReasonUnavailable         = "code_drift_unavailable"
+)
+
 // A blocked Volumes Maintain names the blocker the Host must clear in
 // next_action. Until v0.1.0-rc21 every blocked arm answered the orphan token,
 // so a Host acting on it tried to remove orphans that did not exist (#147).
@@ -176,6 +193,12 @@ const (
 	OverviewDeliveryGuidanceSourceBound   = "full_system_claim_disabled_source_bound_task_continuation_allowed"
 )
 
+// Code section root kinds in complete Volumes Overview metadata.
+const (
+	OverviewSectionRootNeutral  = "neutral"
+	OverviewSectionRootRecorded = "recorded"
+)
+
 // Host capacity (#114). A context-compaction reload that is itself interrupted
 // by another compaction proves the Whole-Index does not fit the Host's
 // post-compaction context; from then on, for the life of that MCP server
@@ -306,6 +329,12 @@ func OverviewCapacityTokens() []string {
 const (
 	StatusLegacyReadOnlyMigrateRequired   = "legacy_read_only_migrate_required"
 	MaintainActionMigrateLegacyRepository = "migrate_legacy_repository"
+
+	// Repository generation guard (#242): when .aoci/config.json declares
+	// min_aoci_version above the running binary (or an invalid requirement),
+	// every mutating CLI command and MCP write tool stops before any write.
+	StatusRepositoryGenerationUnsupported = "repository_generation_unsupported"
+	MaintainActionUpgradeAOCIBinary       = "upgrade_aoci_binary"
 )
 
 // Observe review through MCP (#151). A Maintain blocked by observed_pending

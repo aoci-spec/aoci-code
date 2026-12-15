@@ -18,9 +18,16 @@ import (
 
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
+	"github.com/aoci-spec/aoci-code/textassets"
 )
 
-var auditActorPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{1,127}$`)
+const (
+	AuditActorMinLength = 2
+	AuditActorMaxLength = 128
+	AuditActorPattern   = `^[A-Za-z0-9][A-Za-z0-9._@-]{1,127}$`
+)
+
+var auditActorPattern = regexp.MustCompile(AuditActorPattern)
 
 const (
 	StatePreimage       = "preimage"
@@ -339,8 +346,9 @@ func Classify(path, preimageSHA, postimageSHA string, absentPreimage bool) (stri
 }
 
 // SettleTargets settles every cut CAS exchange beside the given formal paths.
-// Resume, rollback, and apply call it before they classify, so a target read
-// as done never keeps the intent and swap that block Overview (audit G1-02).
+// Resume and rollback call it only when an active transaction receipt already
+// names those targets, so a target read as done never keeps the intent and swap
+// that block Overview (audit G1-02).
 func SettleTargets(root string, relativePaths ...string) error {
 	for _, rel := range relativePaths {
 		if rel == "" {
@@ -348,6 +356,40 @@ func SettleTargets(root string, relativePaths ...string) error {
 		}
 		if err := afs.SettlePendingAtomicWriteCAS(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
 			return fmt.Errorf("cognition_exchange_unsettled: %s: %w", rel, err)
+		}
+	}
+	return nil
+}
+
+// ErrPendingAtomicWrite is wrapped when a delete-only pre-receipt check refuses
+// an unsettled atomic-write exchange file beside a guarded formal asset.
+var ErrPendingAtomicWrite = errors.New("pending_atomic_write")
+
+type pendingAtomicWriteError struct {
+	msg string
+	err error
+}
+
+func (e *pendingAtomicWriteError) Error() string { return e.msg }
+func (e *pendingAtomicWriteError) Unwrap() []error {
+	return []error{ErrPendingAtomicWrite, e.err}
+}
+
+// SettleTargetsDeleteOnly clears only delete-only provable exchange leftovers
+// beside the given formal paths before a fresh transaction writes its receipt.
+// Any rollback-shaped, non-regular, oversize, or unprovable leftover fails
+// closed with recovery_pending/pending_atomic_write and zero writes.
+func SettleTargetsDeleteOnly(root string, relativePaths ...string) error {
+	for _, rel := range relativePaths {
+		if rel == "" {
+			continue
+		}
+		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			msg, msgErr := textassets.Message(textassets.ActiveLocale(), "entry.batch.pending_atomic_write", rel)
+			if msgErr != nil {
+				msg = fmt.Sprintf("recovery_pending: pending_atomic_write: %s", rel)
+			}
+			return &pendingAtomicWriteError{msg: msg, err: err}
 		}
 	}
 	return nil
@@ -429,6 +471,13 @@ func EnsureLedger(root string, enabled bool, expected ledger.Event) error {
 		}
 	}
 	return fmt.Errorf("cognition_transaction_ledger_terminal_event_missing")
+}
+
+// TerminalEventEqual is the comparison EnsureLedger uses to decide whether a
+// recorded event is the expected terminal event. Callers that must predict
+// EnsureLedger's verdict use it rather than a copy, so the two cannot drift.
+func TerminalEventEqual(actual, expected ledger.Event) bool {
+	return terminalEventEqual(actual, expected)
 }
 
 func terminalEventEqual(actual, expected ledger.Event) bool {

@@ -167,10 +167,40 @@ Human output is compact. JSON outputs include source identity, visible table
 count or drift counts, Snapshot SHA, stable error code when applicable, and
 `business_data_read: false`.
 
-When accepted Evidence is ready for a Database Volume, the Guide binds
-`commands.database_bootstrap` to the current executable and repository.
-The status page uses that command for bootstrap and suggests snapshots
-for sources whose Evidence is missing or invalid.
+When accepted Evidence is ready for a Database Volume in `auto` mode, the
+next no-argument `aoci_maintain` creates the Volume itself, so the Guide and
+the status page point at that call. In other modes the Guide binds
+`commands.database_bootstrap` to the current executable and repository, and
+the status page uses that command for bootstrap. Either way the status page
+suggests snapshots for sources whose Evidence is missing or invalid.
+
+### After code changes affect database schema
+
+AOCI Maintain, Apply, Verify, and Check run offline: they compare only the
+saved Snapshot against the accepted Evidence Baseline and never reconnect to a
+database automatically. When a repository has an enabled collectable database
+source and code changes may have altered the live schema (entities, migrations,
+DDL scripts, or ORM AutoMigrate), run `aoci database verify --source <id>`
+before treating task closing as finished to inspect the database read-only
+(without advancing Baseline; credentials supplied by the host for the command):
+
+```bash
+aoci database verify --source <id>
+```
+
+If `verify` reports schema drift, capture and accept the fresh snapshot, then
+run no-argument `aoci_maintain` to update Database Cognition:
+
+```bash
+aoci database snapshot --source <id>
+aoci database baseline accept --source <id> --snapshot-sha <sha>
+```
+
+If `verify` reports no drift, task closing is complete. If `verify` cannot run
+(for example because the credential environment variable is missing),
+`terminal_proof` proves alignment only for code and previously accepted
+database Evidence; stop, tell the user that the database part was not verified,
+and do not report overall alignment.
 
 ## SQLite collector
 
@@ -183,6 +213,11 @@ and basic column indexes including descending order. Primary and foreign keys
 use stable synthetic names because SQLite's catalog PRAGMAs do not expose
 their declared constraint names. Unique constraints use the backing index name.
 Views and SQLite-owned tables are excluded.
+
+In a column default, CRLF and LF inside a quoted string yield different
+fingerprints. Changing only SQL or comment line endings leaves the fingerprint
+unchanged. Older snapshots remain readable. If an older snapshot folded a
+literal CRLF to LF, review the corrected snapshot before accepting its digest.
 
 Selected virtual tables (including FTS), generated columns, CHECK constraints,
 DEFERRABLE clauses, ON CONFLICT clauses, STRICT or WITHOUT ROWID tables,
@@ -230,6 +265,20 @@ Queries use `information_schema` and the necessary `pg_catalog` functions and
 tables. `information_schema`, `pg_catalog`, `pg_toast*`, and `pg_temp_*` are
 always excluded as object namespaces.
 
+After upgrading, `aoci database verify` may report a table as `changed` even
+when its schema is unchanged. The collector now qualifies names that the
+reader's `search_path` previously left unqualified, such as a sequence in a
+`SERIAL` default or a user-defined enum, domain, or function. Review the
+saved Snapshot. If name qualification accounts for the change, accept it once
+with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
+
+PostgreSQL column defaults and CHECK constraints retain the bytes inside the
+catalog expression. CRLF and LF in a quoted value yield different fingerprints.
+Older snapshots remain readable. If a previous capture folded a literal CRLF
+to LF, the first corrected capture can show drift. Review the new Snapshot
+before accepting its digest. Use the corrected binary on all hosts that read
+the source because an older binary rejects Evidence with newly preserved CRLF.
+
 Partition links are checked when either table is selected. Evidence for the
 selected table still names its parent or child when the other table is
 outside the selection.
@@ -265,6 +314,11 @@ forks are not supported.
 excluded as object namespaces. MySQL v1 intentionally treats one configured
 database as the source namespace.
 
+On MySQL 8.0.16 and later, a `NOT ENFORCED` check on a selected table stops
+collection with `unsupported_catalog_feature` (`catalog_query_checks_mysql_check_not_enforced`).
+Table Evidence v1 records the check expression and has no field for enforcement.
+Excluding that table allows collection of the remaining tables.
+
 A selected table with named subpartitions stops collection with
 `unsupported_catalog_feature` (`catalog_query_partitions_mysql_subpartition`)
 and reports the table name before producing any Evidence.
@@ -282,6 +336,14 @@ foreign-key, check, and ordinary-index facts that the openGauss catalog can
 represent without translation loss. It verifies the server identity, 6.0.5
 profile, and A/PG compatibility mode before accepting PostgreSQL-style
 identifier case semantics.
+
+Column defaults and CHECK constraints retain the internal bytes of the catalog
+expression in both compatibility modes. CRLF and LF in a quoted value yield
+different fingerprints. Existing snapshots remain readable. A first corrected
+capture can report drift if the saved default or CHECK folded CRLF to LF.
+Review the new Snapshot before accepting it. An older binary rejects Evidence
+with newly preserved CRLF, so use the corrected binary on all hosts that read
+that source.
 
 The openGauss collector uses its own fixed query inventory. It does not route
 through the PostgreSQL collector or retry failed openGauss queries as

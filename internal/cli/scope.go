@@ -42,6 +42,8 @@ type scopePolicyStatus struct {
 	// under Volumes, held sources are listed as skipped or curation_excluded
 	// and never counted as authoring targets, exactly as verify counts them.
 	Drift                 *volumegovernance.Drift     `json:"drift,omitempty"`
+	CodeDriftStatus       string                      `json:"code_drift_status,omitempty"`
+	CodeDriftStatusReason string                      `json:"code_drift_status_reason,omitempty"`
 	DriftWarnings         []string                    `json:"drift_warnings,omitempty"`
 	Budget                *cognitionbudget.Report     `json:"budget,omitempty"`
 	IndexCount            int                         `json:"index_count"`
@@ -755,6 +757,9 @@ func newScopeStatusCmd() *cobra.Command {
 		} else {
 			fmt.Fprintln(cmd.OutOrStdout(), cliMessage("scope.status_summary", status.Stage, status.PolicyIdentityAligned,
 				status.ObservedPendingReview, status.DesiredPolicyIdentity))
+			if status.CodeDriftStatus == machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker {
+				fmt.Fprintln(cmd.OutOrStdout(), cliMessage("governance.volumes_drift_not_evaluated", status.CodeDriftStatusReason))
+			}
 			if len(status.GitUntrackedPaths) > 0 {
 				shown := make([]string, 0, len(status.GitUntrackedPaths))
 				for _, path := range status.GitUntrackedPaths {
@@ -1077,6 +1082,16 @@ func buildScopePolicyStatus(root string, includeDrift bool) (*scopePolicyStatus,
 		}
 	}
 	if !includeDrift || !status.PolicyIdentityAligned || !status.BudgetIdentityAligned || !exists || readErr != nil {
+		// Before the first Baseline there is no active identity to compare.
+		if includeDrift && exists && status.ActivePolicyIdentity != "" {
+			status.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
+			switch {
+			case !status.PolicyIdentityAligned || !status.BudgetIdentityAligned:
+				status.CodeDriftStatusReason = machinecontract.CodeDriftReasonScopeChangeRequired
+			default:
+				status.CodeDriftStatusReason = machinecontract.CodeDriftReasonUnavailable
+			}
+		}
 		return status, nil
 	}
 	highRiskApproved := currentBaseline.ManagedScope != nil && currentBaseline.ManagedScope.HighRiskApprovalDigest != ""
@@ -1108,12 +1123,14 @@ func buildScopePolicyStatus(root string, includeDrift bool) (*scopePolicyStatus,
 			return nil, driftErr
 		}
 		status.Drift, status.DriftWarnings = &drift, detected.Warnings
+		status.CodeDriftStatus = machinecontract.CodeDriftStatusEvaluated
 	} else {
 		// Legacy keeps its raw lists: it never classified held sources and is
 		// read-only on this line.
 		detected := baseline.DetectManagedScope(root, document, currentBaseline, snapshot, cfg.WalkOptions(), cfg.LineEndingTolerance)
 		drift := volumegovernance.DriftOf(detected)
 		status.Drift, status.DriftWarnings = &drift, detected.Warnings
+		status.CodeDriftStatus = machinecontract.CodeDriftStatusEvaluated
 	}
 	status.ObservedPendingReview = len(status.Drift.ObservedNew) + len(status.Drift.ObservedChanged) + len(status.Drift.ObservedRemoved)
 	status.AuthoringTargets = len(status.Drift.Missing)

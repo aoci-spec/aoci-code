@@ -81,13 +81,27 @@ checkout.
 
 After the `aoci` binary or the repository moves, host configs written by
 `aoci init --agent` keep the old absolute paths: the MCP server fails to start
-while `aoci doctor` still reports the Claude or Codex integration as installed,
-because doctor and the installers check entry presence, not path validity.
-OpenCode instead fails closed with an `mcp.aoci` conflict. Remove the stale
-`aoci` entry (`mcpServers.aoci` in `.mcp.json`, the `[mcp_servers.aoci]` table
-in `.codex/config.toml`, `mcp.aoci` in `opencode.json`, and any stale
-`PreToolUse` command in `.claude/settings.json`), then re-run
-`aoci --repo <root> init --agent <name>` from the new location.
+or launches an older binary. On Volumes v1 repositories (not Legacy single-file
+repositories), `aoci doctor` inspects the host MCP config files read-only
+(never executing configured commands, ignoring wrapper commands such as
+`wsl.exe`, and skipping symlinked or non-regular files with a warning and
+remediation) and warns whenever a configured `aoci`/`aoci.exe` command points
+to a different binary than the running `aoci`, or uses a bare or relative
+command that relies on `PATH`. On Volumes v1 repositories, `doctor` also checks
+`AGENTS.md` managed-block drift (including diagnosing a missing
+`<!-- aoci:end -->` closing marker without `init` deleting user text) and
+legacy root-level `AGENTS.md.backup.*` files. Separately, when a Managed Scope
+Baseline is present, `doctor` checks whether the desired Managed Scope policy
+or cognition budget identity matches the active Baseline (without walking the
+tree, pointing to the running binary's `verify` command when they differ).
+OpenCode fails closed on an existing `mcp.aoci` conflict. Follow the
+remediation commands printed by `doctor` (which quote the running binary's
+absolute path): remove any stale `aoci` entry (`mcpServers.aoci` in
+`.mcp.json`, the `[mcp_servers.aoci]` table in `.codex/config.toml`, `mcp.aoci`
+in `opencode.json`, and any stale `PreToolUse` command in
+`.claude/settings.json`) and re-run
+`/absolute/path/to/aoci --repo <root> init --agent <name>` from the new
+location.
 
 ## AOCI tools appear in unrelated projects
 
@@ -139,7 +153,7 @@ that edit, and `scan --force` is not a recovery override.
 
 Preserve the current formal assets, Baseline, and transaction evidence before
 attempting recovery. Check that the named asset is readable, then inspect
-`aoci index agent guide --json` for pending Recovery and follow the existing
+`aoci index agent guide --agent <host> --json` for pending Recovery and follow the existing
 receipt-specific resume or rollback route in
 [Overview refuses on a file under `.aoci/transactions`](#overview-refuses-on-a-file-under-aocitransactions).
 Do not discard a
@@ -282,7 +296,7 @@ A `.json` file directly under `.aoci/transactions/` is an unfinished
 transaction receipt, and every surface treats it the same way: Overview,
 Header, and Search refuse full delivery, `aoci verify --json` reports
 `recovery_pending` with the file under `governance.pending_transaction_files`,
-and `aoci index agent guide --json` stops on it with the closure that fits its
+and `aoci index agent guide --agent <host> --json` stops on it with the closure that fits its
 kind. A `remove-*.json` receipt closes through `aoci_remove_entry` for the same
 object: when the Volume has moved past the receipt and the object is absent,
 the receipt completes as superseded and nothing else is written; when the
@@ -317,7 +331,71 @@ refused until it closes, and when receipts of several kinds are pending only
 the commands every kind allows run; the remove and update paths also refuse to
 write over any receipt that is not their own. Releases up to v0.1.0-rc14 recognised only
 five receipt kinds outside Overview, so a stale remove receipt blocked delivery
-while Verify reported aligned (#74).
+while Verify reported aligned (#74). A hard kill (`SIGKILL` or power loss) can
+still leave three classes of staging files that recovery cannot safely auto-delete:
+untagged `.aoci-tmp-<digits>` files (from older binaries or plain non-CAS writes
+such as `init`), `.aoci-create-<digits>` files, and non-empty partial
+`.aoci-tmp-<12hex>-<digits>` files whose bytes do not match a pending intent's
+`new_sha256`. Safe Inventory hard-excludes all of them as runtime artifacts so
+they do not affect governance, and they may be deleted manually once no
+transaction receipt is pending. If an unsettled `.aoci-cas.intent`, `.aoci-cas.swap`,
+`.aoci-cas.swap.capture`, or `.aoci-cas.swap.exchange-backup` file sits beside a
+formal asset or `.aoci/baseline.json` with no receipt under
+`.aoci/transactions`, `aoci verify`, `aoci check`, `aoci status`, and
+`aoci index agent guide` report `recovery_pending` (`pending_atomic_write`)
+without writing, and write tools (`aoci_update_entry`, `aoci_remove_entry`, CLI
+`remove-entry`, `config set locale`, `index relocate`, and other fresh
+transactional applies) refuse with `pending_atomic_write` (or their earlier
+contract stop code) and zero formal writes when the leftover cannot be
+delete-only settled. Call ordinary `aoci_maintain` (no arguments, or
+`scope=code`/`scope=all`) to remove content-proven exchange files under the
+index lock without modifying any guarded asset's bytes. On receipt-less paths,
+automatic settlement bounds intents to `4 KiB` and swaps to
+`max(16 MiB, 4 * target_size + 1 MiB)` (receipted resumes impose no size cap);
+if the leftover exceeds that limit (oversize) or cannot be settled without
+changing asset bytes (such as a swap-only, `.capture`/`.exchange-backup`,
+corrupt, or mismatched exchange file), `aoci verify`, `aoci index agent guide`,
+and `aoci_maintain` stay `blocked`—inspect the reported exchange file's contents
+to see whether you need them, move it out of the repository, and then call
+`aoci_maintain`.
+
+## Stale optimization receipt left in `.aoci/transactions/` after upgrading from 0.1.x
+
+In 0.1.x releases, if an outside source file changed while a
+`cognition_optimization` batch was being authored, `aoci_update_entry` could
+commit the batch's Code Volume and Baseline writes, stop on ordinary governance
+drift, and leave its `entries-*.json` receipt under `.aoci/transactions/`
+instead of archiving it into `.aoci/transactions/history/` (fixed in 0.2.0).
+After upgrading to 0.2.0, `aoci verify` and `aoci_maintain` stop with
+`close_pending_recovery` while that receipt remains in `.aoci/transactions/`.
+
+Open the pending `.aoci/transactions/entries-*.json` receipt and find the
+`assets[]` item for `aoci.code.txt`. Compare its `post_sha256` with the output
+of `sha256sum aoci.code.txt`. Use the per-file `assets[]` hashes only; the
+receipt's `pre_index_sha256` and `post_index_sha256` are composite index
+digests and do not equal a file hash.
+
+1. **Current `aoci.code.txt` equals the receipt's `post_sha256`, and you still
+   have the original submitted batch payload**: resubmit that exact batch
+   payload once via `aoci_update_entry`. AOCI verifies the proven postimage
+   and archives the receipt automatically.
+2. **Current `aoci.code.txt` has moved past the receipt's `post_sha256`**:
+   look in `.aoci/transactions/history/entries-*.json` for an archived receipt
+   whose `assets[]` item for `aoci.code.txt` has a `pre_sha256` equal to the
+   pending receipt's `post_sha256`. That hash link proves a later committed
+   write built directly on the pending receipt's result, so the pending file
+   is a superseded leftover. Move only that pending `entries-*.json` file out
+   of `.aoci/transactions/` to a backup directory outside the repository. Do
+   not edit or delete `aoci.code.txt`, `.aoci/baseline.json`, or
+   `.aoci/drafts/code-cognition/optimization-active.json`. Then call
+   no-argument `aoci_maintain`, apply the batches it issues until aligned, and
+   resume the pass with `aoci_maintain` (`intent=cognition_optimization`).
+3. **Any other state**, including a current `aoci.code.txt` that equals
+   `post_sha256` when the original payload is gone, or a moved file with no
+   archived receipt chaining from `post_sha256`: do not delete, edit, or move
+   any file. Keep the repository as it is and file an issue with the pending
+   receipt's `assets[]` `pre_sha256` and `post_sha256` for `aoci.code.txt` and
+   the current `sha256sum aoci.code.txt`.
 
 ## Files appear under the Host's own data directory
 
@@ -366,10 +444,11 @@ aoci --repo . config set code_cognition_batch_entries 100
 `overview_delivery.chunk_tokens` affects Whole-Index delivery, not semantic
 authoring throughput. Raising it can reduce Overview round trips on a Host that
 preserves the complete response. If the Host truncates or spills a result,
-lower it and restart the Chunk chain instead:
+lower it and restart the Chunk chain. The example uses the supported minimum
+of 4000.
 
 ```bash
-aoci --repo . config set overview_delivery.chunk_tokens 24000
+aoci --repo . config set overview_delivery.chunk_tokens 4000
 ```
 
 When the Host controls model selection, a faster model that can still follow
@@ -617,9 +696,15 @@ files are never listed.
 ## Files inside a git submodule are missing from the index
 
 A submodule is a separate repository: the superproject tracks only its
-commit, so `scan` lists none of its files, announces how many submodules it
-left alone, and `scope explain <path>` on anything beneath one answers
-`git_submodule`. Initialize the submodule itself to index its code. Before
+commit. With `recurse_submodules` off (the default), `scan` lists none of its
+files, announces how many submodules it left alone, and `scope explain
+<path>` on anything beneath one answers `git_submodule`. Set `aoci config set
+recurse_submodules true` to read initialized submodules from the
+superproject, or initialize the submodule itself to index its code. With the
+switch on, a submodule is still a `git_submodule` boundary when its checkout
+is unavailable locally (never initialized, or after `git submodule deinit`):
+run `git submodule update --init`. Its existing Entries are kept meanwhile,
+not offered as orphans. Before
 rc20 the gitlink was reported as `unsafe_filesystem_object`, which said
 nothing about why (#107).
 

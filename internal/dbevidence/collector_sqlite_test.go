@@ -121,6 +121,54 @@ INSERT INTO child(note) VALUES ('business_row_sentinel');`)
 	}
 }
 
+func TestSQLiteDefaultLiteralLineEndings(t *testing.T) {
+	snapshotFor := func(literal, layout string) Snapshot {
+		t.Helper()
+		// Both comments contain a quote. Only the newline inside the string is data.
+		expr := "'a''b" + literal + "c' || /* '" + layout + "*/ -- '" + layout + "'d'"
+		root, source := sqliteFixture(t, "CREATE TABLE item(msg TEXT DEFAULT ("+expr+"))")
+		manifest, snapshot, files, err := NewCollectorAtRoot(root).Snapshot(context.Background(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteSnapshot(root, manifest, snapshot, files); err != nil {
+			t.Fatal(err)
+		}
+		_, saved, exists, err := LoadSnapshot(root, source.SourceID)
+		if err != nil || !exists {
+			t.Fatalf("could not reload SQLite snapshot: exists=%t, err=%v", exists, err)
+		}
+		return saved
+	}
+
+	crlf := snapshotFor("\r\n", "\r\n")
+	lf := snapshotFor("\n", "\r\n")
+	// rc8 wrote this digest for both inputs after folding every CRLF to LF.
+	const rc8Digest = "f21440511c7b6c2e66e7b3cbdcdb33ec7769589f3f7717cabcac0422de9e1dc3"
+	if got := lf.Tables[0].TableEvidenceSHA256; got != rc8Digest {
+		t.Fatalf("existing LF evidence digest changed: got %s, want %s", got, rc8Digest)
+	}
+	if crlf.SourceSnapshotSHA256 == lf.SourceSnapshotSHA256 || crlf.Tables[0].TableEvidenceSHA256 == lf.Tables[0].TableEvidenceSHA256 {
+		t.Fatal("distinct default strings produced the same fingerprint")
+	}
+	if got := changedComponents(crlf.Tables[0].ComponentHashes, lf.Tables[0].ComponentHashes); !reflect.DeepEqual(got, []string{"columns"}) {
+		t.Fatalf("literal change affected components %v, want only columns", got)
+	}
+	if other := snapshotFor("\r\n", "\n"); other.SourceSnapshotSHA256 != crlf.SourceSnapshotSHA256 {
+		t.Fatal("changing only SQL and comment line endings changed the fingerprint")
+	}
+}
+
+func TestSQLiteDefaultPreservesQuotedTokens(t *testing.T) {
+	for _, quoted := range []string{"'a''--\r\r\nb'", "\"a\"\"/*\r\nb\"", "`a``\r\nb`", "[a'\r\nb]"} {
+		value := "  " + quoted + "\r\r\n|| 'x'  "
+		want := quoted + "\n|| 'x'"
+		if got := normalizeSQLiteDefault(value); got != want || normalizeSQLiteDefault(got) != want {
+			t.Errorf("normalizeSQLiteDefault(%q) = %q, want stable %q", value, got, want)
+		}
+	}
+}
+
 func TestSQLiteConnectionDeniesBusinessReadsAndWrites(t *testing.T) {
 	root, source := sqliteFixture(t, `CREATE TABLE private_rows (id INTEGER); INSERT INTO private_rows VALUES (42);`)
 	if err := NormalizeSource(&source); err != nil {
@@ -150,6 +198,31 @@ func TestSQLiteConnectionDeniesBusinessReadsAndWrites(t *testing.T) {
 	}
 }
 
+func TestSQLiteConflictColumnMatchesQuotedIdentifier(t *testing.T) {
+	var first string
+	for _, identifier := range []string{`"conflict"`, "conflict"} {
+		t.Run(identifier, func(t *testing.T) {
+			root, source := sqliteFixture(t, `CREATE TABLE demo (`+identifier+` TEXT DEFAULT 'ON CONFLICT REPLACE');`)
+			_, snapshot, files, err := NewCollectorAtRoot(root).Snapshot(context.Background(), source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var table TableEvidence
+			if err := decodeStrict(files["database://local/main/demo"], &table); err != nil {
+				t.Fatal(err)
+			}
+			if len(table.Columns) != 1 || table.Columns[0].Name != "conflict" {
+				t.Fatalf("unexpected columns: %+v", table.Columns)
+			}
+			if first == "" {
+				first = snapshot.SourceSnapshotSHA256
+			} else if snapshot.SourceSnapshotSHA256 != first {
+				t.Fatal("quoting the column name changed the Evidence fingerprint")
+			}
+		})
+	}
+}
+
 func TestSQLiteUnsupportedCatalogFailsClosed(t *testing.T) {
 	for name, ddl := range map[string]string{
 		"virtual":         `CREATE VIRTUAL TABLE bad USING fts5(body);`,
@@ -163,6 +236,8 @@ func TestSQLiteUnsupportedCatalogFailsClosed(t *testing.T) {
 		"deferred":        `CREATE TABLE bad (id INTEGER REFERENCES bad(id) DEFERRABLE INITIALLY DEFERRED);`,
 		"strict":          `CREATE TABLE bad (id ANY) STRICT;`,
 		"conflict":        `CREATE TABLE bad (id INT UNIQUE ON CONFLICT REPLACE);`,
+		"block conflict":  `CREATE TABLE bad (id INT UNIQUE ON /* gap */ CoNfLiCt REPLACE);`,
+		"line conflict":   "CREATE TABLE bad (id INT UNIQUE ON -- gap\r\nCONFLICT IGNORE);",
 		"without rowid":   `CREATE TABLE bad (id TEXT PRIMARY KEY) WITHOUT ROWID;`,
 	} {
 		t.Run(name, func(t *testing.T) {

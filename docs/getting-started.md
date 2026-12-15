@@ -54,10 +54,10 @@ in the Index role.
 `init` reports how many files need a Code Entry and estimates the Maintain
 rounds for one session and for the configured number of sessions authoring
 at once. A repository set to one batch gets a preview of four sessions.
-Read that estimate before `scan`. Until the first scan, excluding a
-directory is free. Afterwards, excluding a file that
-has no Entry yet is a coverage reduction a person approves. On a large
-repository `init` prints the exclusion command to start smaller.
+Read that estimate before `scan`. On a large repository, `init` prints
+the exclusion command to start with a smaller scope. After the first scan,
+use the [Managed Scope workflow](managed-scope-and-budget.md#container-directories-and-progressive-onboarding)
+to change that scope.
 
 `aoci --help` lists the five everyday commands first: `init`, `scan`, `mcp`,
 `verify`, and `check`. Everything else sits under Additional Commands and is
@@ -95,10 +95,9 @@ model client is involved.
 In this layout the host follows the live Guide,
 calls ordinary no-argument `aoci_maintain`, submits every candidate in the
 complete current machine-issued batch through `aoci_update_entry`, and
-repeats Maintain while a successful batch reports remaining work. A first build of a large
-repository is a series of such batches; each one is machine-issued, bound to
-source digests, and applied atomically. When the final batch reports aligned, its
-`terminal_proof` closes the build, and later sessions start with
+continues according to the tool's result. Each batch is machine-issued, bound
+to source digests, and applied atomically. When the final batch reports
+alignment, its `terminal_proof` closes the build, and later sessions start with
 one `aoci_overview` that delivers the complete index and checks that the model
 assimilated it.
 
@@ -110,6 +109,36 @@ a clone gets the same cognition without rebuilding it.
 
 Without a host model in the loop, scanning, status, validation, querying, and
 CI still run deterministically; only semantic generation needs the Agent.
+
+### Build Code batches in parallel
+
+On the first scan, use `aoci --repo . scan --json` to see
+`authoring_estimate.rounds` for a single session and `parallel_rounds` for
+`parallel_batches` authoring sessions. `source_lines` estimates the amount
+of source the Agent will read. Use these figures to plan the build.
+
+When Maintain lists additional batches in `code_plan.siblings`, a Host
+with subagents can assign each listed batch to a separate subagent while it
+authors its current batch. Each subagent fetches its assigned batch with
+`aoci_maintain`, passing the issued `batch_id` and
+`include_instructions: true`, then authors and submits the complete batch.
+Authoring can overlap, and Apply serializes the formal writes. Let every
+issued sibling finish before the next round. `remaining` counts work yet
+to be issued and can reach zero while a sibling is still in flight.
+A Host working in one session submits the current batch and calls
+`aoci_maintain` again.
+
+In Codex, ask for subagents explicitly.
+
+> Build the AOCI index following the live Guide. Spawn one subagent for
+> each sibling batch listed by Maintain and author the lead batch here.
+> Have each subagent follow Maintain's instructions for its assigned
+> batch. Wait for the sibling results and continue until the final Apply
+> reports alignment.
+
+See [the Volumes guide](cognition-volumes.md#daily-governance) for the full
+workflow and [the troubleshooting guide](troubleshooting.md#initial-cognition-authoring-is-unexpectedly-slow)
+to compare AOCI call time with time spent in the Host and model.
 
 ## Step 3: keep it aligned (every task from then on)
 

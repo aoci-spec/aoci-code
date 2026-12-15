@@ -40,6 +40,13 @@ retains the old rules identity. The local layer cannot change it, `config
 set` refuses any other value, and changing it after the first scan requires
 a governed Scope Change.
 
+`recurse_submodules` is a team-owned boolean. When true, Safe Inventory reads
+each initialized git submodule below a Git root through its own Git, as the
+Safe Inventory contract defines. An absent key is false and retains the old
+rules identity. The local layer cannot change it, `config set` accepts only
+`true` or `false`, and changing it after the first scan requires a governed
+Scope Change.
+
 `code_cognition_parallel_batches` is a team-owned integer defined by the
 Cognition Volumes contract for parallel current batches (implemented in
 0.2.0-rc1): absent is 3, 1 keeps one current batch per Maintain, and under
@@ -73,3 +80,37 @@ default, merge, and error authority. Callers that write team configuration must
 start from the team layer rather than writing a local merged view back to disk.
 Unknown or invalid policy values fail according to the command using them; they
 do not silently weaken a safety boundary.
+
+Team configuration (`.aoci/config.json`) rejects duplicate and case-colliding
+keys at any nesting level, non-object top-level values, trailing JSON tokens,
+nesting deeper than 10000 containers, and payloads exceeding 4 MiB on both read
+and write. Presence of the `locale` key is detected case-insensitively to match
+struct decoding. Unrecognized keys read from `.aoci/config.json` at the top
+level and inside every nested object-typed configuration struct (`ai`,
+`overview_delivery`, `automation`, `locale_migration`, `managed_scope`,
+`managed_scope.approval_thresholds`, `cognition_budget`,
+`cognition_budget.whole_index`) are preserved verbatim in their raw JSON value
+bytes and written deterministically after known fields in sorted UTF-8 key order
+across `Save`, `MarshalBase`, `config set`, and CAS transactions. When an
+explicit known edit removes or clears an optional parent object (such as
+`aoci config set automation_mode manual`/`legacy` clearing `automation`, or a
+locale switch clearing `locale_migration`), unknown keys nested inside that
+removed object are deleted along with it; an empty object containing only
+unknown keys is not retained. Objects inside arrays (`database_sources`,
+`managed_scope.rules`, `cognition_budget.r`, `cognition_budget.s`) normalize
+only their defined fields because array elements may be reordered or replaced
+without a uniform immutable key. Configurations with no unknown keys serialize
+byte-for-byte identically to prior releases. Preserved unknown keys never enter
+any cognition, scope, budget, or overview identity.
+
+`min_aoci_version` is an optional, team-owned top-level string naming the
+minimum AOCI release version required to mutate the repository (for example
+`0.3.0` or `0.3.0-rc1`, optional leading `v`). The 0.2.0 line never writes
+`min_aoci_version` on its own; when absent, behavior is unchanged. When present,
+it cannot be overridden by `config.local.json`, is preserved across saves, and
+enters no policy, scope, budget, or overview identity. Release ordering places
+final releases after every `-rcN` of the same `major.minor.patch`
+(`0.2.0 > 0.2.0-rc9 > 0.1.x`). Development builds carrying a `git describe`
+suffix (`v0.2.0-rcN-K-g<hash>`) compare strictly by their base tag with no
+bypass; unparseable version strings (such as bare `dev`) and malformed or
+non-string `min_aoci_version` values fail closed with zero writes.

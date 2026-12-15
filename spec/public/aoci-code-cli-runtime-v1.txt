@@ -33,6 +33,10 @@ uses a direct stdio protocol path described by the MCP runtime contract.
 A missing Baseline remains a successful status result with
 baseline_exists=false; a Baseline read or decode failure exits 2 and uses the
 existing error envelope under `--json`, rather than reporting it as missing.
+On a Volumes v1 repository, `status --json` also carries `code_drift_status`
+and `code_drift_status_reason` from the shared governance facts alongside the
+drift counts, so unevaluated code drift is never indistinguishable from zero
+drift.
 
 `aoci ui` serves a local, read-only status page for one or more repositories:
 identity, index header, Code and Database Volumes, budget, the Overview chunk
@@ -132,7 +136,18 @@ atomic-write, and recovery pipeline.
 `aoci scan` operates on the repository selected by `--repo` or by automatic
 discovery. It rejects positional arguments with exit 2 before scanning or
 writing a Baseline, including under `--dry-run`. With `--json`, the rejection
-uses the CLI error envelope with `error_code=invalid`.
+uses the CLI error envelope with `error_code=invalid`. When `aoci scan`
+(including `--force`) times out waiting for the index lock, it exits 10 and
+emits `error_code=index_lock_timeout` under `--json` with localized holder
+diagnostics distinguishing a live holder, a verified long-held live holder, an
+unverified long-held holder, a PID not running in this process's view (exited
+or in another container/PID namespace), a PID-reused dead holder, and a
+directory lock that cannot auto-reclaim. Other CLI commands that acquire the
+index lock (`config set locale`, `index relocate`, `update-entry`,
+`remove-entry`, `init`) keep their existing exit codes and `error_code` values
+on lock timeout while rendering those localized holder diagnostics; `scope
+acknowledge` and `scope activate` continue to return `managed_scope_lock_failed`
+(exit 2, `error_code=managed_scope_invalid`).
 
 Configuration commands
 ----------------------
@@ -263,7 +278,12 @@ When the desired policy, budget, and authorization posture already equal the
 active Baseline receipt and the Plan moves no object, Entry, or fingerprint,
 activation reports `already_aligned` with exit status 0, starts no formal
 write, and records no transaction. `scope status` and `scope show` carry
-`repository_root`, the root the reading was taken from.
+`repository_root`, the root the reading was taken from. `scope status --json`
+also carries `code_drift_status` and `code_drift_status_reason` using the
+shared governance values (`evaluated`, `not_evaluated_due_to_blocker`,
+`not_applicable`; and `scope_change_required`, `managed_scope_invalid`,
+`code_drift_unavailable`), omitting both fields when no active Baseline exists,
+while retaining its finer-grained `stage` field.
 Without `--transaction`, `scope status` also reports an advisory
 `git_untracked_paths` JSON array (omitted when empty), sorted by repository-relative
 path, and a localized warning in human output. It lists existing, non-ignored,
@@ -350,6 +370,29 @@ owns.
 The Legacy layout itself is read-only since 0.2.0 (see State and writes): the
 retired authoring commands are absent from the command tree, and every
 remaining write entry point answers legacy_read_only_migrate_required there.
+
+Repository generation guard
+---------------------------
+
+When `.aoci/config.json` declares `min_aoci_version` above the running binary's
+release version (or carries an invalid `min_aoci_version` value, or the running
+binary carries an unparseable version string), a shared pre-run checkpoint stops
+every mutating and transaction-recovery CLI command (`init`, `scan`,
+`config set`, `update-entry`, `remove-entry`, `index relocate`, `scope` write
+and recovery commands, `database` write/snapshot/verify/bootstrap commands, and
+`cognition` onboard/bootstrap/migration write and recovery commands) before any
+lock acquisition or filesystem write with exit class 3 and
+`error_code=repository_generation_unsupported`. The diagnostic names the
+`min_aoci_version` field (and expected format when invalid), the required and
+running versions, and upgrade guidance using the resolved absolute executable
+path (not bare `aoci`), `docs/install.md`, and `docs/upgrading.md`. Read-only
+commands (`status`, `verify`, `check`, `doctor`, `config list`, `config get`,
+`scope status`, `capabilities`, `ui`, `mcp`, read-only `index`/`database`/
+`cognition` queries, and hooks) continue to work: `status` and `verify` surface
+a low-version notice in both human and `--json` output, `index agent guide`
+reports a blocked guide with `stage=repository_generation_unsupported` and
+`next_action=upgrade_aoci_binary`, and `doctor` reports an error-level finding
+with absolute-path upgrade guidance using its existing non-zero error exit code.
 
 Compatibility
 -------------

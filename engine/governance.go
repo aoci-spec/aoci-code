@@ -31,19 +31,21 @@ type DriftCounts struct {
 // and Overview share, projected to its decision and its reasons. Facts holds
 // the complete fact set as the JSON verify --json reports under governance.
 type Governance struct {
-	Aligned             bool
-	Result              string
-	NextRequiredAction  string
-	AffectedDomains     []string
-	Findings            []GovernanceFinding
-	CodeSourceCount     int
-	CodeEntryCount      int
-	Drift               DriftCounts
-	PendingTransactions int
-	RecoveryPending     bool
-	ThirdPartyConflict  bool
-	ScopeChangeRequired bool
-	Facts               json.RawMessage
+	Aligned               bool
+	Result                string
+	NextRequiredAction    string
+	AffectedDomains       []string
+	Findings              []GovernanceFinding
+	CodeSourceCount       int
+	CodeEntryCount        int
+	Drift                 DriftCounts
+	CodeDriftStatus       string
+	CodeDriftStatusReason string
+	PendingTransactions   int
+	RecoveryPending       bool
+	ThirdPartyConflict    bool
+	ScopeChangeRequired   bool
+	Facts                 json.RawMessage
 }
 
 // Governance assesses the repository exactly as verify, check, and the Guide
@@ -66,16 +68,18 @@ func (r *Repository) Governance() (*Governance, error) {
 		return nil, fmt.Errorf("engine: %w", err)
 	}
 	out := &Governance{
-		Aligned:             facts.GovernanceAligned,
-		Result:              facts.Result,
-		NextRequiredAction:  facts.NextRequiredAction,
-		AffectedDomains:     append([]string(nil), facts.AffectedDomains...),
-		CodeSourceCount:     facts.CodeSourceCount,
-		CodeEntryCount:      facts.CodeEntryCount,
-		PendingTransactions: facts.PendingTransactions,
-		RecoveryPending:     facts.RecoveryPending,
-		ThirdPartyConflict:  facts.ThirdPartyConflict,
-		ScopeChangeRequired: facts.ManagedScope.ScopeChangeRequired,
+		Aligned:               facts.GovernanceAligned,
+		Result:                facts.Result,
+		NextRequiredAction:    facts.NextRequiredAction,
+		AffectedDomains:       append([]string(nil), facts.AffectedDomains...),
+		CodeSourceCount:       facts.CodeSourceCount,
+		CodeEntryCount:        facts.CodeEntryCount,
+		PendingTransactions:   facts.PendingTransactions,
+		RecoveryPending:       facts.RecoveryPending,
+		ThirdPartyConflict:    facts.ThirdPartyConflict,
+		ScopeChangeRequired:   facts.ManagedScope.ScopeChangeRequired,
+		CodeDriftStatus:       facts.CodeDriftStatus,
+		CodeDriftStatusReason: facts.CodeDriftStatusReason,
 		Drift: DriftCounts{
 			Missing:        len(facts.CodeDrift.Missing),
 			Orphan:         len(facts.CodeDrift.Orphan),

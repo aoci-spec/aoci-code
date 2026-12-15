@@ -222,10 +222,13 @@ func applyRootOverview(root, source string, in rootOverviewIn) (written *rootOve
 	}
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
+		if errors.Is(err, afs.ErrLockTimeout) {
+			return nil, recovered, lockTimeoutFail(err)
+		}
 		return nil, recovered, &Fail{Code: errWriteConflict, Msg: "root_overview_lock_failed"}
 	}
 	defer lock.Release()
-	if recovered, fail = completeRootOverviewLocked(root, source); fail != nil {
+	if recovered, fail = completeRootOverviewLocked(root, source, true); fail != nil {
 		return nil, recovered, fail
 	}
 	if other, pendingErr := cognitiontxn.OtherPending(root, rootOverviewReceiptName); pendingErr != nil {
@@ -309,10 +312,20 @@ func applyRootOverview(root, source string, in rootOverviewIn) (written *rootOve
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, recovered, &Fail{Code: errInternal, Msg: "root_overview_receipt_save_failed"}
 	}
+	// Fresh root_overview with no existing receipt: only delete-only settlement
+	// is permitted before writing the new receipt.
+	if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(filepath.Join(root, rootOverviewRootPath)); err != nil {
+		return nil, recovered, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", rootOverviewRootPath), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
+	}
+	if receipt.BaselinePostimage != "" {
+		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(baselinePath); err != nil {
+			return nil, recovered, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", ".aoci/baseline.json"), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
+		}
+	}
 	if err := afs.AtomicWrite(path, append(data, '\n')); err != nil {
 		return nil, recovered, &Fail{Code: errInternal, Msg: "root_overview_receipt_save_failed"}
 	}
-	own, fail := completeRootOverviewLocked(root, source)
+	own, fail := completeRootOverviewLocked(root, source, false)
 	recovered.wrote = recovered.wrote || own.wrote
 	if fail != nil {
 		return nil, recovered, fail
@@ -359,10 +372,13 @@ func completeRootOverviewRecovery(root, source string) (rootOverviewProgress, *F
 	}
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
+		if errors.Is(err, afs.ErrLockTimeout) {
+			return rootOverviewProgress{}, lockTimeoutFail(err)
+		}
 		return rootOverviewProgress{}, &Fail{Code: errWriteConflict, Msg: "root_overview_lock_failed"}
 	}
 	defer lock.Release()
-	return completeRootOverviewLocked(root, source)
+	return completeRootOverviewLocked(root, source, true)
 }
 
 // rootOverviewWriteCAS is the CAS replace, a variable so a test can cut the
@@ -372,10 +388,11 @@ var rootOverviewWriteCAS = afs.AtomicWriteCAS
 // completeRootOverviewLocked advances the receipt, if one is pending, and
 // reports whether it finished one. Nothing is written until everything that
 // could refuse has been checked: no other receipt may be pending, an exchange
-// a crash cut inside either file is settled first, and both files must then
-// hold their preimage or their postimage. Any other bytes are a third party's
-// and stop it with both files and the receipt as they were.
-func completeRootOverviewLocked(root, source string) (progress rootOverviewProgress, fail *Fail) {
+// a crash cut inside either file is settled first (full recovery only when
+// resuming an existing receipt, delete-only on a fresh write), and both files
+// must then hold their preimage or their postimage. Any other bytes are a third
+// party's and stop it with both files and the receipt as they were.
+func completeRootOverviewLocked(root, source string, resuming bool) (progress rootOverviewProgress, fail *Fail) {
 	path := rootOverviewReceiptPath(root)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -401,19 +418,25 @@ func completeRootOverviewLocked(root, source string) (progress rootOverviewProgr
 	rootPath := filepath.Join(root, rootOverviewRootPath)
 	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
 	type participant struct {
-		path, pre, post, image, name string
-		atPreimage                   bool
+		path, rel, pre, post, image, name string
+		atPreimage                        bool
 	}
-	participants := []*participant{{path: rootPath, pre: receipt.PreRootSHA256, post: receipt.PostRootSHA256, image: receipt.RootPostimage, name: "root"}}
+	participants := []*participant{{path: rootPath, rel: rootOverviewRootPath, pre: receipt.PreRootSHA256, post: receipt.PostRootSHA256, image: receipt.RootPostimage, name: "root"}}
 	if receipt.BaselinePostimage != "" {
-		participants = append(participants, &participant{path: baselinePath, pre: receipt.BaselinePreSHA256, post: receipt.BaselinePostSHA256, image: receipt.BaselinePostimage, name: "baseline"})
+		participants = append(participants, &participant{path: baselinePath, rel: ".aoci/baseline.json", pre: receipt.BaselinePreSHA256, post: receipt.BaselinePostSHA256, image: receipt.BaselinePostimage, name: "baseline"})
 	}
 	for _, item := range participants {
 		if info, statErr := os.Lstat(item.path); statErr != nil || !info.Mode().IsRegular() {
 			return progress, &Fail{Code: errWriteConflict, Msg: "root_overview_" + item.name + "_read_failed"}
 		}
-		if err := afs.RecoverAtomicWriteCAS(item.path); err != nil {
-			return progress, &Fail{Code: errWriteConflict, Msg: "root_overview_" + item.name + "_exchange_unsettled"}
+		if resuming {
+			if err := afs.RecoverAtomicWriteCAS(item.path); err != nil {
+				return progress, &Fail{Code: errWriteConflict, Msg: "root_overview_" + item.name + "_exchange_unsettled"}
+			}
+		} else {
+			if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(item.path); err != nil {
+				return progress, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", item.rel), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
+			}
 		}
 		current, readErr := os.ReadFile(item.path)
 		if readErr != nil {
@@ -485,13 +508,18 @@ func handleRootOverviewUpdate(root, mcpServiceVersion string, in rootOverviewIn,
 			status = autoStatusRepairRequired
 		}
 		appendAutoFinalizeEvent(root, status, metrics)
+		findings := LocalizeRepairFindings([]cognition.RepairFinding{genericMachineFinding(fail.Code, "["+fail.Code+"] "+fail.Msg)})
+		nextAction := fail.Msg
+		if status == autoStatusStopped && fail.ConflictKind != writeConflictNone {
+			nextAction = applyStoppedConflictGuidance(fail, findings, nextAction)
+		}
 		// A request refused after this call finished an earlier overview
 		// write still changed the formal assets, and says so.
 		return rootOverviewProgressFields(textResult(renderAutoResult(autoResult{
 			Version: 1, Status: status, Attempted: 1, FormalWritesStarted: fail.FormalWritesStarted || recovered.wrote,
 			Receipt: currentWriteCognitionReceipt(root, mcpServiceVersion), Metrics: metrics,
-			Findings:   machineFindings{genericMachineFinding(fail.Code, "["+fail.Code+"] "+fail.Msg)},
-			RetryScope: []string{}, NextAction: fail.Msg,
+			Findings:   machineFindings(findings),
+			RetryScope: []string{}, NextAction: nextAction,
 		})), recovered)
 	}
 	appendAutoFinalizeEvent(root, autoStatusApplied, metrics)
@@ -511,7 +539,7 @@ func handleRootOverviewUpdate(root, mcpServiceVersion string, in rootOverviewIn,
 		Metrics: metrics, Findings: machineFindings{}, RetryScope: []string{}, NextAction: "none",
 		TerminalProof: proof, RootOverviewResult: written,
 	}
-	applyAutoRefreshOutcome(&result, refreshSession, hasPendingSemantic)
+	applyAutoRefreshOutcome(&result, refreshSession, hasPendingSemantic, hasCollectableDatabaseEvidence(facts))
 	return rootOverviewProgressFields(textResult(renderAutoResult(result)), recovered)
 }
 

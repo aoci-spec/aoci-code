@@ -7,9 +7,12 @@ import (
 )
 
 func collectPostgreSQL(ctx context.Context, tx *sql.Tx, source SourceConfig, inspectOnly bool) (string, []TableEvidence, error) {
-	var serverVersion string
-	if err := queryRow(ctx, tx, postgresFactsSQL).Scan(&serverVersion); err != nil {
+	var serverVersion, database string
+	if err := queryRow(ctx, tx, postgresFactsSQL).Scan(&serverVersion, &database); err != nil {
 		return "", nil, wrapCatalogQuery("facts", err)
+	}
+	if database != source.Database {
+		return "", nil, wrapCatalogQuery("facts", &unsupportedCatalogFeature{feature: "database_identity"})
 	}
 	tables, err := postgresqlTables(ctx, tx, source)
 	err = wrapCatalogQuery("tables", err)

@@ -13,12 +13,14 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/mcptools"
@@ -70,6 +72,13 @@ func newUpdateEntryCmd() *cobra.Command {
 			}
 			if path == "" {
 				return &ExitError{Code: ExitConfig, Msg: cliMessage("cli.update_entry.path_required")}
+			}
+			if hasObjectRefScheme(path) {
+				return &ExitError{
+					Code:        ExitConfig,
+					MachineCode: "update_entry_code_only",
+					Msg:         cliMessage("cli.update_entry.code_only", strings.TrimSpace(path)),
+				}
 			}
 			// The entry source: --entry or --stdin, two strictly exclusive input modes; silently picking one when both are given
 			// would let the operator believe the other content was written.
@@ -126,10 +135,14 @@ func newUpdateEntryCmd() *cobra.Command {
 					return &ExitError{Code: ExitInvalid, Msg: ""}
 				}
 				msg := "[" + fail.Code + "] " + fail.Msg
-				if fail.Hint != "" {
-					msg += "\n" + cliMessage("cli.update_entry.hint_prefix") + fail.Hint
+				hint := fail.Hint
+				if fail.RawLockErr != nil && errors.Is(fail.RawLockErr, afs.ErrLockTimeout) {
+					hint = formatCLILockTimeoutHint(fail.RawLockErr)
 				}
-				return &ExitError{Code: exitCodeForFail(fail.Code), Msg: msg}
+				if hint != "" {
+					msg += "\n" + cliMessage("cli.update_entry.hint_prefix") + hint
+				}
+				return &ExitError{Code: exitCodeForFail(fail.Code), Msg: msg, renderedLocale: textassets.ActiveLocale()}
 			}
 			if !flagQuiet {
 				_, _ = fmt.Fprint(cmd.OutOrStdout(), mcptools.RenderAtomicBatchOutcome(out))
@@ -151,8 +164,32 @@ func newUpdateEntryCmd() *cobra.Command {
 	return cmd
 }
 
+// hasObjectRefScheme reports whether raw begins with a URI/object-ref scheme
+// such as database:// or file:// so CLI update-entry refuses non-Code object
+// identities before any repository path normalization or Code dictionary check.
+func hasObjectRefScheme(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	idx := strings.Index(trimmed, "://")
+	if idx <= 0 {
+		return false
+	}
+	for i := 0; i < idx; i++ {
+		c := trimmed[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isLetter {
+			return false
+		}
+		if !isLetter && !isDigit && c != '+' && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 var cliUpdateEntryMessageArguments = map[string][]any{
 	"cli.update_entry.path_required":        nil,
+	"cli.update_entry.code_only":            {"database://primary/ry-vue/sys_notice"},
 	"cli.update_entry.stdin_failed":         {fmt.Errorf("read")},
 	"cli.update_entry.stdin_too_large":      {machinecontract.EntriesRequestMaxBytes},
 	"cli.update_entry.stdin_conflict":       nil,

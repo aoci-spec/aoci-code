@@ -101,6 +101,15 @@ func allStringsUTF8(value reflect.Value) bool {
 }
 
 func canonicalizeTable(table *TableEvidence) error {
+	normalizeDefault := normalizeCatalogText
+	switch table.Engine {
+	case EnginePostgreSQL, EngineOpenGauss:
+		// Both collectors use pg_get_expr. Newlines inside its output can
+		// be part of a SQL literal, so preserve the internal bytes.
+		normalizeDefault = strings.TrimSpace
+	case EngineSQLite:
+		normalizeDefault = normalizeSQLiteDefault
+	}
 	for index := range table.Columns {
 		column := &table.Columns[index]
 		if column.Ordinal < 1 {
@@ -117,7 +126,7 @@ func canonicalizeTable(table *TableEvidence) error {
 		// MySQL COLUMN_DEFAULT can be an unquoted literal value. Its
 		// whitespace and line endings are data, not SQL formatting.
 		if column.DefaultExpression != nil && table.Engine != EngineMySQL {
-			normalized := normalizeCatalogText(*column.DefaultExpression)
+			normalized := normalizeDefault(*column.DefaultExpression)
 			column.DefaultExpression = &normalized
 		}
 		column.Identity = normalizeCatalogText(column.Identity)
@@ -170,9 +179,16 @@ func canonicalizeTable(table *TableEvidence) error {
 		return fmt.Errorf("table %s has duplicate foreign key names", table.ObjectRef)
 	}
 	for index := range table.Checks {
-		table.Checks[index].Name = normalizeCatalogText(table.Checks[index].Name)
-		table.Checks[index].Expression = normalizeCatalogText(table.Checks[index].Expression)
-		if table.Checks[index].Name == "" || table.Checks[index].Expression == "" {
+		check := &table.Checks[index]
+		check.Name = normalizeCatalogText(check.Name)
+		if table.Engine == EnginePostgreSQL || table.Engine == EngineOpenGauss {
+			// Both collectors use pg_get_constraintdef, which can emit literal
+			// newline bytes in CHECK.
+			check.Expression = strings.TrimSpace(check.Expression)
+		} else {
+			check.Expression = normalizeCatalogText(check.Expression)
+		}
+		if check.Name == "" || check.Expression == "" {
 			return fmt.Errorf("check constraint is incomplete")
 		}
 	}

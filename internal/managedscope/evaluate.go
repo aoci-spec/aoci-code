@@ -17,6 +17,39 @@ type BuildOptions struct {
 	CurationExclude []string
 }
 
+// DesiredPolicyIdentity computes the exact applied policy identity for policy
+// and options without walking the repository tree. Doctor uses this cheap
+// read-only check to detect configuration/Baseline policy drift.
+func DesiredPolicyIdentity(policy Policy, options BuildOptions) (string, error) {
+	normalized, err := Normalize(policy)
+	if err != nil {
+		return "", err
+	}
+	baseIdentity, err := Identity(normalized)
+	if err != nil {
+		return "", err
+	}
+	walkOptions := options.WalkOptions
+	if len(options.HighRiskOptIn) > 0 {
+		walkOptions.HighRiskOptIn = append([]string{}, options.HighRiskOptIn...)
+	}
+	walkOptions.IncludeIgnoredCandidates = true
+	curated := make(map[string]bool, len(options.CurationExclude))
+	for _, rel := range options.CurationExclude {
+		clean, normalizeErr := fs.NormalizeRelPath(rel)
+		if normalizeErr != nil {
+			return "", fmt.Errorf("managed_scope_curation_path_invalid")
+		}
+		curated[clean] = true
+	}
+	curatedPaths := make([]string, 0, len(curated))
+	for rel := range curated {
+		curatedPaths = append(curatedPaths, rel)
+	}
+	sort.Strings(curatedPaths)
+	return evaluationIdentity(baseIdentity, fs.SafeInventoryRulesIdentity(walkOptions), curatedPaths), nil
+}
+
 func Build(repositoryRoot string, policy Policy, options BuildOptions) (*Evaluation, error) {
 	normalized, err := Normalize(policy)
 	if err != nil {
@@ -31,6 +64,10 @@ func Build(repositoryRoot string, policy Policy, options BuildOptions) (*Evaluat
 		walkOptions.HighRiskOptIn = append([]string{}, options.HighRiskOptIn...)
 	}
 	walkOptions.IncludeIgnoredCandidates = true
+	// The policy evaluated here, not the caller's configured one, decides
+	// which submodules are excluded whole: a Scope Change preview evaluates
+	// its proposed policy.
+	walkOptions.PruneSubmodule = SubmodulePruner(normalized)
 	inventory, err := fs.BuildSafeInventory(repositoryRoot, walkOptions)
 	if err != nil {
 		return nil, err

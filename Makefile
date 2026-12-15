@@ -22,7 +22,6 @@ BUILD_BIN ?= build/aoci$(GOEXE)
 
 # staticcheck 可执行文件探测: 优先 PATH,其次 GOPATH/bin(go install 默认装到此处)
 STATICCHECK := $(shell command -v staticcheck 2>/dev/null || echo "$(shell $(GO_BIN) env GOPATH)/bin/staticcheck")
-FAST_PACKAGES := $(shell $(GO_BIN) list ./... | grep -v '/internal/cli$$')
 FULL_GATES := fmt-check vet check-deps opengauss-connector licenses textassets-check test example-test staticcheck safety race vuln database-integration clean-room-smoke
 # GNU Make-native recursive wildcard keeps fmt-check usable under its
 # failure-closed minimal-PATH test; do not add a parse-time dependency on find.
@@ -164,8 +163,7 @@ fast: fmt-check
 	@echo "★ make fast passed (Tier 0 required gate) ★"
 
 fast-test:
-	$(GO_BIN) test -short -count=1 $(FAST_PACKAGES)
-	$(GO_BIN) test -short -count=1 -run '^(TestMCPInvocationUsesTopLevelCommandOnly|TestCheckCleanRepo|TestScopeStatusObservesTestsWithoutChangingWholeIndex|TestScopeAcknowledgePreservesIndexAuthoringDebt|TestScopeBudgetDirectEditRequiresRefreshWithoutFormalWrites|TestDatabaseEvidenceBundleContainsFactsButNoSemanticCandidate|TestFirstManagedScanPersistsRolesAndForceCannotWashReceipt)$$' ./internal/cli
+	$(GO_BIN) test -short -count=1 ./...
 
 fast-builds:
 	@mkdir -p build
@@ -202,6 +200,7 @@ FUZZ_TARGETS := \
 	./internal/mcptools:FuzzDecodeOverviewCursor \
 	./internal/mcptools:FuzzOverviewCursorChain \
 	./internal/mcptools:FuzzOverviewAttestationInput \
+	./internal/mcptools:FuzzOverviewLineIndexMatchesReference \
 	./internal/jsonstrict:FuzzRejectDuplicateKeys \
 	./internal/jsonstrict:FuzzRejectDuplicateKeysFold \
 	./internal/bootstrapapply:FuzzStrictDecode \
@@ -210,6 +209,10 @@ FUZZ_TARGETS := \
 	./internal/managedscope:FuzzGlobMatch \
 	./internal/dbevidence:FuzzParseConfigStrict
 
+# A fuzz run that ends with "context deadline exceeded" and writes no failing
+# input is the engine timing out its workers at shutdown on a loaded runner
+# (runs 46413041997, 47178954974); it runs once more. A real crash writes its
+# input under testdata/fuzz and fails at once.
 fuzz-smoke:
 	@listed=""; for target in $(FUZZ_TARGETS); do listed="$$listed $${target##*:}"; done; \
 	for found in $$(grep -rhoE '^func Fuzz[A-Za-z0-9_]+\(' --include='*_test.go' cmd internal | sed -E 's/^func (Fuzz[A-Za-z0-9_]+)\(/\1/' | sort -u); do \
@@ -219,7 +222,12 @@ fuzz-smoke:
 	for target in $(FUZZ_TARGETS); do \
 		pkg=$${target%%:*}; name=$${target##*:}; \
 		echo "fuzz-smoke: $$name in $$pkg for $(FUZZTIME)"; \
-		$(GO_BIN) test -run '^$$' -fuzz "^$$name$$" -fuzztime=$(FUZZTIME) "$$pkg" || { status=1; echo "fuzz-smoke: $$name crashed or failed" >&2; }; \
+		out=$$($(GO_BIN) test -run '^$$' -fuzz "^$$name$$" -fuzztime=$(FUZZTIME) "$$pkg" 2>&1); rc=$$?; printf '%s\n' "$$out"; \
+		if [ $$rc -ne 0 ] && printf '%s' "$$out" | grep -q 'context deadline exceeded' && ! printf '%s' "$$out" | grep -q 'Failing input written'; then \
+			echo "fuzz-smoke: $$name hit the fuzz engine's shutdown deadline with no failing input; running it once more" >&2; \
+			$(GO_BIN) test -run '^$$' -fuzz "^$$name$$" -fuzztime=$(FUZZTIME) "$$pkg"; rc=$$?; \
+		fi; \
+		[ $$rc -eq 0 ] || { status=1; echo "fuzz-smoke: $$name crashed or failed" >&2; }; \
 	done; \
 	if [ $$status -eq 0 ]; then echo "fuzz-smoke: every fuzz target ran $(FUZZTIME) without a crash"; fi; \
 	exit $$status
@@ -268,14 +276,15 @@ axis-self:
 	@test -x "$(BUILD_BIN)" || { echo "axis-self: $(BUILD_BIN) is not an executable; run make build or pass BUILD_BIN=/path/to/aoci"; exit 1; }
 	AOCI_REPO="$(CURDIR)" AOCI_BIN="$(abspath $(BUILD_BIN))" python3 scripts/blackbox/mcp_upgrade.py --self
 
-# One deterministic closure command. It reuses full's host-native binary and runs every
-# black-box suite without entering the lifecycle model track, then the self-axis.
+# One deterministic closure command. It reuses full's host-native binary, runs every
+# full gate plus coverage-floors under -k, then every black-box suite without entering
+# the lifecycle model track, then the self-axis.
 # Keep running the remaining suites after one fails so one invocation reports the
 # whole result.
 verify:
 	@status=0; \
 	$(MAKE) --no-print-directory toolchain-preflight build || exit $$?; \
-	$(MAKE) --no-print-directory -k $(FULL_GATES) || status=1; \
+	$(MAKE) --no-print-directory -k $(FULL_GATES) coverage-floors || status=1; \
 	AOCI_REPO="$(CURDIR)" AOCI_BIN="$(abspath $(BUILD_BIN))" python3 scripts/blackbox/mcp_conformance.py || status=1; \
 	AOCI_REPO="$(CURDIR)" AOCI_BIN="$(abspath $(BUILD_BIN))" python3 scripts/blackbox/mcp_scenarios.py || status=1; \
 	AOCI_REPO="$(CURDIR)" AOCI_BIN="$(abspath $(BUILD_BIN))" python3 scripts/blackbox/mcp_lifecycle.py || status=1; \

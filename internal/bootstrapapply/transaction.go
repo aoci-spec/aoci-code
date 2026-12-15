@@ -78,6 +78,9 @@ func Apply(root string, envelope *ApplyEnvelope, approval *Approval) (*ApplyResu
 		if prepareErr != nil || !reflect.DeepEqual(*replayed, *envelope) {
 			return nil, fmt.Errorf("bootstrap_prepare_replay_mismatch: %v", prepareErr)
 		}
+		if err := cognitiontxn.SettleTargetsDeleteOnly(absRoot, envelope.WriteOrder...); err != nil {
+			return nil, err
+		}
 		status, statusErr := inspectEnvelopeState(absRoot, transactionID, envelope, false)
 		if statusErr != nil {
 			return nil, statusErr
@@ -102,12 +105,13 @@ func Apply(root string, envelope *ApplyEnvelope, approval *Approval) (*ApplyResu
 		if err := bootstrapFault("after_recovery_intent"); err != nil {
 			return nil, err
 		}
+		return advanceTransaction(absRoot, intent, false)
 	} else if loadErr != nil {
 		return nil, loadErr
 	} else if intent.Envelope.EnvelopeDigest != envelope.EnvelopeDigest || intent.Approval.ApprovalDigest != approval.ApprovalDigest {
 		return nil, fmt.Errorf("bootstrap_pending_transaction_binding_conflict")
 	}
-	return advanceTransaction(absRoot, intent)
+	return advanceTransaction(absRoot, intent, true)
 }
 
 // Resume continues only the immutable active transaction identified by id.
@@ -145,12 +149,18 @@ func Resume(root, transactionID string) (*ApplyResult, error) {
 	if err := cognitionplan.ValidateExternalGuards(absRoot, &intent.Envelope.Plan); err != nil {
 		return nil, fmt.Errorf("bootstrap_guard_drift: %w", err)
 	}
-	return advanceTransaction(absRoot, intent)
+	return advanceTransaction(absRoot, intent, true)
 }
 
-func advanceTransaction(root string, intent *RecoveryIntent) (*ApplyResult, error) {
-	if err := cognitiontxn.SettleTargets(root, intent.Envelope.WriteOrder...); err != nil {
-		return nil, err
+func advanceTransaction(root string, intent *RecoveryIntent, resuming bool) (*ApplyResult, error) {
+	if resuming {
+		if err := cognitiontxn.SettleTargets(root, intent.Envelope.WriteOrder...); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := cognitiontxn.SettleTargetsDeleteOnly(root, intent.Envelope.WriteOrder...); err != nil {
+			return nil, err
+		}
 	}
 	status, err := inspectEnvelopeState(root, intent.TransactionID, &intent.Envelope, true)
 	if err != nil {

@@ -173,6 +173,8 @@ func Assess(root string, sources []dbevidence.SourceConfig, set *cognition.Set, 
 		result.NextAction = machinecontract.DatabaseCognitionActionNoActionRequired
 	} else if evidenceBlockingSource || result.Summary.EvidenceUnavailable+result.Summary.EvidenceInvalid > 0 {
 		result.NextAction = machinecontract.DatabaseCognitionActionSnapshotOrRepair
+	} else if result.Summary.Orphan > 0 || result.Summary.SourceDisabled > 0 {
+		result.NextAction = machinecontract.DatabaseCognitionActionReviewFindings
 	} else if result.Summary.Missing+result.Summary.Stale+result.Summary.Unbaselined > 0 {
 		result.NextAction = machinecontract.DatabaseCognitionActionMaintain
 	} else {

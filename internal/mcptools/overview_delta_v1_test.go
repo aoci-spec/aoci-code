@@ -342,9 +342,14 @@ func TestOverviewDeltaDeliversOnlyWhatChangedSinceTheAttestedBase(t *testing.T) 
 	if overviewMetadataValue(t, full, "delivery_mode") != overviewDeliveryFull || overviewMetadataValue(t, full, "full_text_included") != "true" {
 		t.Fatalf("the fixture must deliver full-form: %s", full[:300])
 	}
+	if root := overviewMetadataValue(t, full, "section_root"); root != machinecontract.OverviewSectionRootNeutral && root != machinecontract.OverviewSectionRootRecorded {
+		t.Fatalf("a complete delivery reports its section root: %s", full[:strings.Index(full, "<<<AOCI_OVERVIEW_BODY_BEGIN")])
+	}
 	base := overviewMetadataValue(t, full, "index_sha256")
 	if proof := attestDelivered(t, session, root, full, false); !strings.Contains(proof, "model_attestation: pass") || !strings.Contains(proof, "model_full_cognition_reliable: true") {
 		t.Fatalf("the complete Attestation did not pass: %s", proof[:400])
+	} else if strings.Contains(proof, "\nsection_root:") {
+		t.Fatalf("an attestation response carries section_root: %s", proof[:400])
 	}
 
 	// Without a probe pass the request answers the complete scope.
@@ -356,10 +361,13 @@ func TestOverviewDeltaDeliversOnlyWhatChangedSinceTheAttestedBase(t *testing.T) 
 	// Nothing changed: an empty delta, no body, no Challenge, no proof.
 	passProbe(t, session, root)
 	empty := callVolumeTool(t, session, "aoci_overview", map[string]any{"delta_since": base})
-	if overviewMetadataValue(t, empty, "delivery_mode") != overviewDeliveryDelta || overviewMetadataValue(t, empty, "delta_object_count") != "0" ||
+	if overviewMetadataValue(t, empty, "delivery_mode") != overviewDeliveryDelta || overviewMetadataValue(t, empty, "full_text_included") != "false" || overviewMetadataValue(t, empty, "delta_object_count") != "0" ||
 		overviewMetadataValue(t, empty, "completed") != "true" || strings.Contains(empty, "challenge_digest") || strings.Contains(empty, "<<<AOCI_OVERVIEW_BODY_BEGIN") ||
 		overviewMetadataValue(t, empty, "model_full_cognition_reliable") != "true" {
 		t.Fatalf("an unchanged base answers an empty delta: %s", empty[:400])
+	}
+	if strings.Contains(empty, "\nsection_root:") {
+		t.Fatalf("an empty delta carries section_root: %s", empty[:400])
 	}
 
 	// One Entry revised and one added: the delta is exactly those two.
@@ -369,8 +377,11 @@ func TestOverviewDeltaDeliversOnlyWhatChangedSinceTheAttestedBase(t *testing.T) 
 	addedOrdinal := ordinalOf(t, sequence, "code:pkg/mod000/file010.go")
 	passProbe(t, session, root)
 	delta := callVolumeTool(t, session, "aoci_overview", map[string]any{"delta_since": base})
-	if overviewMetadataValue(t, delta, "delivery_mode") != overviewDeliveryDelta || overviewMetadataValue(t, delta, "full_text_included") != "true" {
+	if overviewMetadataValue(t, delta, "delivery_mode") != overviewDeliveryDelta || overviewMetadataValue(t, delta, "full_text_included") != "false" {
 		t.Fatalf("the delta was not served: %s", delta[:400])
+	}
+	if strings.Contains(delta[:strings.Index(delta, "<<<AOCI_OVERVIEW_BODY_BEGIN")], "\nsection_root:") {
+		t.Fatalf("a delta carries section_root: %s", delta[:400])
 	}
 	if overviewMetadataValue(t, delta, "delta_object_count") != "2" || metadataInt(t, delta, "entry_count") != 2 ||
 		overviewMetadataValue(t, delta, "delta_changed_ordinals") != strconv.Itoa(changedOrdinal) ||

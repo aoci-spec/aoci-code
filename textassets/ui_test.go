@@ -123,21 +123,23 @@ func TestPostureEffectMessageNamesOneModeInEveryOfficialLocale(t *testing.T) {
 
 func TestRefreshReadyMessageRequiresAlignmentProofBeforeOverview(t *testing.T) {
 	for _, locale := range []string{DefaultLocale, LegacyLocale} {
-		message, err := Message(locale, "overview.refresh.ready")
-		if err != nil {
-			t.Fatalf("load refresh-ready message for %s: %v", locale, err)
-		}
-		for _, required := range []string{"terminal_proof", "Overview"} {
-			if !strings.Contains(message, required) {
-				t.Errorf("refresh-ready message for %s must require %s: %q", locale, required, message)
+		for _, key := range []string{"overview.refresh.ready", "overview.refresh.ready_database"} {
+			message, err := Message(locale, key)
+			if err != nil {
+				t.Fatalf("load %s for %s: %v", key, locale, err)
 			}
-		}
-		if strings.Index(message, "terminal_proof") > strings.Index(message, "Overview") {
-			t.Errorf("refresh-ready message for %s must put alignment proof before Overview: %q", locale, message)
-		}
-		for _, retired := range []string{"Verify", "Check", "Guide"} {
-			if strings.Contains(message, retired) {
-				t.Errorf("refresh-ready message for %s still prescribes %s after the final Apply: %q", locale, retired, message)
+			for _, required := range []string{"terminal_proof", "Overview"} {
+				if !strings.Contains(message, required) {
+					t.Errorf("%s for %s must require %s: %q", key, locale, required, message)
+				}
+			}
+			if strings.Index(message, "terminal_proof") > strings.Index(message, "Overview") {
+				t.Errorf("%s for %s must put alignment proof before Overview: %q", key, locale, message)
+			}
+			for _, retired := range []string{"Verify", "Check", "Guide", "cognition_state=uncertain"} {
+				if strings.Contains(message, retired) {
+					t.Errorf("%s for %s still prescribes %s after the final Apply: %q", key, locale, retired, message)
+				}
 			}
 		}
 	}
@@ -196,6 +198,35 @@ func TestScopeChangeRemediationNeverAdvisesScanInEveryOfficialLocale(t *testing.
 		}
 		if !strings.Contains(message, "scope_activate") {
 			t.Errorf("scope-change remediation for %s must name the activation command: %q", locale, message)
+		}
+	}
+}
+
+func TestIndexAgentGuideHintsAlwaysIncludeAgentFlag(t *testing.T) {
+	cases := []struct {
+		locale string
+		want   string
+	}{
+		{DefaultLocale, "aoci index agent guide --agent <host> --json"},
+		{LegacyLocale, "aoci index agent guide --agent <宿主名> --json"},
+	}
+	for _, tc := range cases {
+		catalog, err := uiMessageCatalog(tc.locale)
+		if err != nil {
+			t.Fatalf("load messages for %s: %v", tc.locale, err)
+		}
+		found := 0
+		for key, value := range catalog {
+			if !strings.Contains(value, "index agent guide") {
+				continue
+			}
+			found++
+			if !strings.Contains(value, tc.want) {
+				t.Errorf("%s %s mentions index agent guide without %q: %q", tc.locale, key, tc.want, value)
+			}
+		}
+		if found == 0 {
+			t.Fatalf("%s catalog unexpectedly had no index agent guide messages", tc.locale)
 		}
 	}
 }

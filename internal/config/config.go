@@ -39,7 +39,6 @@
 package config
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -50,6 +49,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aoci-spec/aoci-code/internal/buildinfo"
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
 	"github.com/aoci-spec/aoci-code/internal/fs"
@@ -178,6 +178,11 @@ type Config struct {
 	// or V2). Team-owned and absent in old repositories, where absence is the rc22 identity;
 	// init writes V2 for a new repository and a change is a governed Scope Change (#148).
 	SensitiveNameRules string `json:"sensitive_name_rules,omitempty"`
+	// RecurseSubmodules indexes initialized git submodules from the
+	// superproject (#107). Team-owned and absent in old repositories, where
+	// absence keeps the pre-#107 inventory and identity; a change is a
+	// governed Scope Change.
+	RecurseSubmodules bool `json:"recurse_submodules,omitempty"`
 	// HumanApprovalChannel says how a protected change may reach its person:
 	// tty_or_host_dialog (absent) or tty_only. Team-owned, because whether a
 	// host's dialog counts as a person's answer is a team decision.
@@ -246,6 +251,23 @@ type Config struct {
 	CodeCognitionParallelBatches int `json:"code_cognition_parallel_batches,omitempty"`
 
 	AI AIConfig `json:"ai"`
+
+	// MinAOCIVersion is an optional team-owned minimum AOCI release version
+	// required to mutate this repository. 0.2.0 never writes this field when
+	// absent; when present it is preserved via unknownTopLevel and excluded from
+	// encoding/json.Marshal(cfg) so it never enters any cognition or policy identity.
+	MinAOCIVersion        string `json:"-"`
+	minAOCIVersionPresent bool
+	minAOCIVersionInvalid bool
+
+	// unknownObjectFields preserves unrecognized keys from .aoci/config.json at
+	// the top level ("") and inside every nested object-typed struct field
+	// (e.g. "ai", "overview_delivery", "automation", "locale_migration",
+	// "managed_scope", "managed_scope.approval_thresholds", "cognition_budget",
+	// "cognition_budget.whole_index") across LoadBase/Save/MarshalBase/CAS round
+	// trips. It is unexported so encoding/json.Marshal(cfg) never leaks unknown
+	// keys into any identity.
+	unknownObjectFields map[string]map[string]json.RawMessage
 }
 
 // LocaleMigration is a resumable, deterministic receipt for a full-locale
@@ -387,6 +409,7 @@ func loadEffective(repoRoot string, materializeLegacyLocale bool) (*Config, erro
 	teamSafeInventoryHighRiskOptIn := append([]string{}, cfg.SafeInventoryHighRiskOptIn...)
 	teamExcludeRootDirs := append([]string(nil), cfg.ExcludeRootDirs...)
 	teamSensitiveNameRules := cfg.SensitiveNameRules
+	teamRecurseSubmodules := cfg.RecurseSubmodules
 	teamHumanApprovalChannel := cfg.HumanApprovalChannel
 	teamDatabaseSources := append([]dbevidence.SourceConfig{}, cfg.DatabaseSources...)
 	teamDatabaseCognitionBatchObjects := cfg.DatabaseCognitionBatchObjects
@@ -404,6 +427,9 @@ func loadEffective(repoRoot string, materializeLegacyLocale bool) (*Config, erro
 	teamExcludeExts := cloneTeamList(cfg.ExcludeExts)
 	teamCurationExclude := cloneTeamList(cfg.CurationExclude)
 	teamInstalledAgents := cloneTeamList(cfg.InstalledAgents)
+	teamMinAOCIVersion := cfg.MinAOCIVersion
+	teamMinAOCIVersionPresent := cfg.minAOCIVersionPresent
+	teamMinAOCIVersionInvalid := cfg.minAOCIVersionInvalid
 
 	if err := applyJSONFileIfExists(
 		LocalFilePath(repoRoot),
@@ -426,6 +452,7 @@ func loadEffective(repoRoot string, materializeLegacyLocale bool) (*Config, erro
 	cfg.SafeInventoryHighRiskOptIn = teamSafeInventoryHighRiskOptIn
 	cfg.ExcludeRootDirs = teamExcludeRootDirs
 	cfg.SensitiveNameRules = teamSensitiveNameRules
+	cfg.RecurseSubmodules = teamRecurseSubmodules
 	cfg.HumanApprovalChannel = teamHumanApprovalChannel
 	cfg.DatabaseSources = teamDatabaseSources
 	cfg.DatabaseCognitionBatchObjects = teamDatabaseCognitionBatchObjects
@@ -438,6 +465,9 @@ func loadEffective(repoRoot string, materializeLegacyLocale bool) (*Config, erro
 	cfg.ExcludeExts = teamExcludeExts
 	cfg.CurationExclude = teamCurationExclude
 	cfg.InstalledAgents = teamInstalledAgents
+	cfg.MinAOCIVersion = teamMinAOCIVersion
+	cfg.minAOCIVersionPresent = teamMinAOCIVersionPresent
+	cfg.minAOCIVersionInvalid = teamMinAOCIVersionInvalid
 
 	applyFallbacks(cfg)
 
@@ -613,7 +643,7 @@ func applyFallbacks(cfg *Config) {
 // rewrites aoci.txt or any other governance asset.
 func applyTeamJSONFile(repoRoot string, cfg *Config, materializeLegacyLocale bool) error {
 	configPath := FilePath(repoRoot)
-	data, err := os.ReadFile(configPath)
+	data, err := readTeamConfigFile(configPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// A repository that already has the historical default index but no
@@ -642,27 +672,19 @@ func applyTeamJSONFile(repoRoot string, cfg *Config, materializeLegacyLocale boo
 			}
 			return nil
 		}
+		var sizeErr *TeamConfigSizeError
+		if errors.As(err, &sizeErr) {
+			return err
+		}
 		return fmt.Errorf("read configuration file %s: %w", configPath, err)
 	}
 
-	var fields map[string]json.RawMessage
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	if err := decoder.Decode(&fields); err != nil {
-		return fmt.Errorf(
-			"configuration JSON is invalid %s (check the file): %w",
-			configPath,
-			err,
-		)
-	}
-	if err := json.Unmarshal(data, cfg); err != nil {
-		return fmt.Errorf(
-			"configuration JSON is invalid %s (check the file): %w",
-			configPath,
-			err,
-		)
+	hasLocale, err := decodeTeamConfigBytes(configPath, data, cfg)
+	if err != nil {
+		return err
 	}
 
-	if _, exists := fields["locale"]; exists {
+	if hasLocale {
 		return validateLocale(cfg.Locale)
 	}
 
@@ -672,7 +694,7 @@ func applyTeamJSONFile(repoRoot string, cfg *Config, materializeLegacyLocale boo
 	if err := normalizeAutomationConfig(cfg); err != nil {
 		return fmt.Errorf("team automation configuration is invalid %s: %w", configPath, err)
 	}
-	if materializeLegacyLocale {
+	if materializeLegacyLocale && !EvaluateGenerationGuard(cfg, buildinfo.Version).Blocked() {
 		// Locale resolution can run before the scan lock. Bind this upgrade to
 		// the bytes it read so it cannot overwrite a concurrent policy edit.
 		digest := sha256.Sum256(data)
@@ -827,22 +849,24 @@ func removeGovernanceMigrationPaths(paths []string) []string {
 
 func loadBaseSnapshot(repoRoot string) (*Config, string, error) {
 	path := FilePath(repoRoot)
-	data, err := os.ReadFile(path)
+	data, err := readTeamConfigFile(path)
 	if err != nil {
+		var sizeErr *TeamConfigSizeError
+		if errors.As(err, &sizeErr) {
+			return nil, "", err
+		}
 		return nil, "", fmt.Errorf("read configuration file %s: %w", path, err)
 	}
 	cfg := DefaultConfig()
-	if err := json.Unmarshal(data, cfg); err != nil {
-		return nil, "", fmt.Errorf("configuration JSON is invalid %s: %w", path, err)
+	hasLocale, err := decodeTeamConfigBytes(path, data, cfg)
+	if err != nil {
+		return nil, "", err
 	}
 	// A file written before the Locale field is a zh-CN project, as Load
 	// reads it; a CAS save from here wrote the en-US default into it (audit
 	// G4-03).
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(data, &fields) == nil {
-		if _, exists := fields["locale"]; !exists {
-			cfg.Locale = textassets.LegacyLocale
-		}
+	if !hasLocale {
+		cfg.Locale = textassets.LegacyLocale
 	}
 	applyFallbacks(cfg)
 	if err := normalizeAutomationConfig(cfg); err != nil {
@@ -930,11 +954,7 @@ func MarshalBase(cfg *Config) ([]byte, error) {
 	if err := normalizeForSave(cfg); err != nil {
 		return nil, err
 	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("configuration serialization failed: %w", err)
-	}
-	return append(data, '\n'), nil
+	return marshalBase(cfg)
 }
 
 // Save writes the team-layer config.json.
@@ -1087,9 +1107,10 @@ func SaveLocal(
 	delete(existing, "cognition_budget")
 	delete(existing, "exclude_root_dirs")
 	delete(existing, "sensitive_name_rules")
+	delete(existing, "recurse_submodules")
 	delete(existing, "human_approval_channel")
 	for _, key := range []string{"code_cognition_parallel_batches", "safe_inventory_high_risk_opt_in",
-		"exclude_dirs", "exclude_files", "exclude_exts", "curation_exclude", "installed_agents"} {
+		"exclude_dirs", "exclude_files", "exclude_exts", "curation_exclude", "installed_agents", "min_aoci_version"} {
 		delete(existing, key)
 	}
 
@@ -1138,6 +1159,20 @@ func saveToPath(
 	repoRoot string,
 	cfg *Config,
 ) error {
+	if err := checkGenerationGuardBeforeConfigWrite(targetPath, cfg); err != nil {
+		return err
+	}
+	data, err := marshalBase(cfg)
+	if err != nil {
+		var sizeErr *TeamConfigSizeError
+		if errors.As(err, &sizeErr) {
+			return err
+		}
+		return fmt.Errorf(
+			"配置序列化失败: %w",
+			err,
+		)
+	}
 	if err := os.MkdirAll(
 		dirPath(repoRoot),
 		0o755,
@@ -1147,23 +1182,6 @@ func saveToPath(
 			err,
 		)
 	}
-
-	data, err := json.MarshalIndent(
-		cfg,
-		"",
-		"  ",
-	)
-	if err != nil {
-		return fmt.Errorf(
-			"配置序列化失败: %w",
-			err,
-		)
-	}
-
-	data = append(
-		data,
-		'\n',
-	)
 
 	if err := fs.AtomicWrite(
 		targetPath,
@@ -1179,11 +1197,13 @@ func saveToPath(
 }
 
 func saveToPathCAS(targetPath string, cfg *Config, expectedSHA256 string) error {
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("configuration serialization failed: %w", err)
+	if err := checkGenerationGuardBeforeConfigWrite(targetPath, cfg); err != nil {
+		return err
 	}
-	data = append(data, '\n')
+	data, err := marshalBase(cfg)
+	if err != nil {
+		return err
+	}
 	if err := fs.AtomicWriteCAS(targetPath, data, expectedSHA256); err != nil {
 		return fmt.Errorf("write configuration file with CAS: %w", err)
 	}
@@ -1199,6 +1219,7 @@ func (configValue *Config) WalkOptions() fs.WalkOptions {
 		ExcludeFiles:       configValue.ExcludeFiles,
 		HighRiskOptIn:      append([]string{}, configValue.SafeInventoryHighRiskOptIn...),
 		SensitiveNameRules: configValue.SensitiveNameRules,
+		RecurseSubmodules:  configValue.RecurseSubmodules,
 	}
 }
 

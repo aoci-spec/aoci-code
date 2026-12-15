@@ -1,6 +1,7 @@
 package mcptools
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,5 +171,246 @@ func TestMaintainWithOnlyOrphansAsksForRemovalsInTheBatch(t *testing.T) {
 	closed := applyVolumeBatch(t, session, map[string]any{"removals": []map[string]any{{"path": "code:pkg/vanished.go"}}})
 	if closed.Status != autoStatusApplied || !closed.Aligned || closed.Applied != 1 || closed.TerminalProof == nil || !closed.TerminalProof.Aligned {
 		t.Fatalf("removals alone did not close the orphans: %#v", closed)
+	}
+}
+
+// Locks that pre-existing Entries whose paths match AOCI reserved atomic
+// staging or CAS exchange filenames (e.g. authored by an older binary after a
+// crash, or for a tracked file of that shape) surface as Orphans on upgrade,
+// align in one removal batch with zero manual edits, and clear their
+// index-role records from .aoci/baseline.json.
+func TestUpgradePhantomStagingEntryBecomesOrphanAndClearsBaselineOnRemoval(t *testing.T) {
+	root := buildHeldSourcesVolumeRepo(t, true)
+	session := connectMCPClient(t, root)
+	maintain := maintainVolumeResult(t, root)
+	arguments := codeBatchArguments(wireCodePlan(maintain))
+	arguments["removals"] = []map[string]any{{"path": "gone.go"}}
+	if applied := applyVolumeBatch(t, session, arguments); applied.Status != autoStatusApplied || !applied.Aligned {
+		t.Fatalf("fixture did not reach aligned: %#v", applied)
+	}
+
+	strayBase := ".aoci-tmp-2806959385"
+	casIntentBase := "aoci.code.txt.aoci-cas.intent"
+	stray := "pkg/" + strayBase
+	casIntent := "pkg/" + casIntentBase
+	for _, rel := range []string{stray, casIntent} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), []byte("#AOCI-CODE-VOLUME: 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	codePath := filepath.Join(root, "aoci.code.txt")
+	text, err := os.ReadFile(codePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extraLines := strayBase + "[CD5T]: F:Phantom staging entry authored by older binary | R:- | A:- | S:-\n" +
+		casIntentBase + "[CD5T]: F:Phantom CAS intent entry | R:- | A:- | S:-\n"
+	updatedCode := string(text) + extraLines
+	if err := os.WriteFile(codePath, []byte(updatedCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state, _, err := baseline.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codeFP, err := baseline.HashFile(codePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Files["aoci.code.txt"] = asManagedIndexFingerprint(state, codeFP)
+	for _, rel := range []string{stray, casIntent} {
+		fp, fpErr := baseline.HashFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if fpErr != nil {
+			t.Fatal(fpErr)
+		}
+		state.Files[rel] = asManagedIndexFingerprint(state, fp)
+	}
+	if err := baseline.Save(root, state); err != nil {
+		t.Fatal(err)
+	}
+
+	again := maintainVolumeResult(t, root)
+	if again.Status != autoStatusRepairRequired || again.NextAction != machinecontract.MaintainActionRemoveOrphansInBatch {
+		t.Fatalf("expected remove_orphans_in_update_batch, got status=%s next=%s orphans=%v", again.Status, again.NextAction, again.OrphanRemovals)
+	}
+	closed := applyVolumeBatch(t, session, map[string]any{
+		"removals": []map[string]any{{"path": "code:" + stray}, {"path": "code:" + casIntent}},
+	})
+	if closed.Status != autoStatusApplied || !closed.Aligned || closed.Applied != 2 {
+		t.Fatalf("removal-only batch must align: %#v", closed)
+	}
+	afterCode := volumeFileText(t, root, "aoci.code.txt")
+	if strings.Contains(afterCode, strayBase+"[") || strings.Contains(afterCode, casIntentBase+"[") {
+		t.Fatalf("phantom entries survived in aoci.code.txt")
+	}
+	afterState, _, err := baseline.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{stray, casIntent} {
+		if _, residual := afterState.Files[rel]; residual {
+			t.Fatalf("residual Baseline record remained for removed orphan %q", rel)
+		}
+	}
+}
+
+// Removing a Code orphan in a batch whose Baseline record is observe-role must
+// drop its Code Entry while keeping the observe-role Baseline record intact (locks N18).
+func TestUpdateBatchRemovalPreservesObserveRoleBaselineRecord(t *testing.T) {
+	root := buildHeldSourcesVolumeRepo(t, true)
+	session := connectMCPClient(t, root)
+	maintain := maintainVolumeResult(t, root)
+	arguments := codeBatchArguments(wireCodePlan(maintain))
+	arguments["removals"] = []map[string]any{{"path": "gone.go"}}
+	if applied := applyVolumeBatch(t, session, arguments); applied.Status != autoStatusApplied || !applied.Aligned {
+		t.Fatalf("fixture did not reach aligned: %#v", applied)
+	}
+
+	// Plant an orphan Code Entry whose Baseline record has observe role.
+	obsRel := "pkg/observed.go"
+	codePath := filepath.Join(root, "aoci.code.txt")
+	codeRaw, err := os.ReadFile(codePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codePath, append(codeRaw, []byte("observed.go[CD5T]: F:reclassified observed file | R:- | A:- | S:-\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state, _, err := baseline.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codeFP, err := baseline.HashFile(codePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Files["aoci.code.txt"] = asManagedIndexFingerprint(state, codeFP)
+	obsFP := baseline.HashBytes(obsRel, []byte("package pkg\n"))
+	obsFP.Role = machinecontract.ScopeRoleObserve
+	state.Files[obsRel] = obsFP
+	if err := baseline.Save(root, state); err != nil {
+		t.Fatal(err)
+	}
+
+	closed := applyVolumeBatch(t, session, map[string]any{
+		"removals": []map[string]any{{"path": "code:" + obsRel}},
+	})
+	if closed.Status != autoStatusApplied || closed.Applied != 1 {
+		t.Fatalf("batch removal of observe-role orphan failed: %#v", closed)
+	}
+	if strings.Contains(volumeFileText(t, root, "aoci.code.txt"), "observed.go[") {
+		t.Fatalf("orphan Entry survived batch removal")
+	}
+	afterState, _, err := baseline.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, preserved := afterState.Files[obsRel]
+	if !preserved || baseline.EffectiveRole(got) != machinecontract.ScopeRoleObserve {
+		t.Fatalf("batch removal must preserve observe-role Baseline record: preserved=%v rec=%+v", preserved, got)
+	}
+}
+
+// When a batch containing removals is cut after the Code Volume exchange has
+// landed (postimage on disk) and before .aoci/baseline.json is published,
+// resubmitting the exact same batch must STILL remove the orphan's index-role
+// Baseline record — matching an uninterrupted run for both mixed and
+// removal-only batches.
+func TestUpdateBatchRemovalResumeFromVolumePostimageClearsBaseline(t *testing.T) {
+	for _, mode := range []string{"mixed", "removal_only"} {
+		t.Run(mode, func(t *testing.T) {
+			root := buildHeldSourcesVolumeRepo(t, true)
+			session := connectMCPClient(t, root)
+			var orphanRel string
+			var arguments map[string]any
+
+			if mode == "mixed" {
+				// Seed gone.go in baseline.json as an index-role record so we prove
+				// postimage resume removes it from baseline.json.
+				orphanRel = "gone.go"
+				state, _, err := baseline.Load(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				state.Files[orphanRel] = asManagedIndexFingerprint(state, baseline.HashBytes(orphanRel, []byte("package gone\n")))
+				if err := baseline.Save(root, state); err != nil {
+					t.Fatal(err)
+				}
+				maintain := maintainVolumeResult(t, root)
+				arguments = codeBatchArguments(wireCodePlan(maintain))
+				arguments["removals"] = []map[string]any{{"path": "code:" + orphanRel}}
+			} else {
+				// First align the repo, then add a single orphan with an index-role Baseline record.
+				maintain := maintainVolumeResult(t, root)
+				alignArgs := codeBatchArguments(wireCodePlan(maintain))
+				alignArgs["removals"] = []map[string]any{{"path": "code:gone.go"}}
+				if applied := applyVolumeBatch(t, session, alignArgs); applied.Status != autoStatusApplied || !applied.Aligned {
+					t.Fatalf("align fixture failed: %#v", applied)
+				}
+				orphanRel = "pkg/vanished.go"
+				codePath := filepath.Join(root, "aoci.code.txt")
+				codeRaw, err := os.ReadFile(codePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(codePath, append(codeRaw, []byte("vanished.go[CD5T]: F:vanished file | R:- | A:- | S:-\n")...), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				state, _, err := baseline.Load(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				codeFP, err := baseline.HashFile(codePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				state.Files["aoci.code.txt"] = asManagedIndexFingerprint(state, codeFP)
+				state.Files[orphanRel] = asManagedIndexFingerprint(state, baseline.HashBytes(orphanRel, []byte("package pkg\n")))
+				if err := baseline.Save(root, state); err != nil {
+					t.Fatal(err)
+				}
+				arguments = map[string]any{
+					"removals": []map[string]any{{"path": "code:" + orphanRel}},
+				}
+			}
+
+			// Interrupt right after Volume write lands and before Baseline publishes.
+			originalSave := saveAtomicBaseline
+			saveAtomicBaseline = func(string, *baseline.Baseline) error {
+				return errors.New("simulated_cut_before_baseline_publish")
+			}
+			t.Cleanup(func() { saveAtomicBaseline = originalSave })
+
+			cut := applyVolumeBatch(t, session, arguments)
+			if cut.Status == autoStatusApplied {
+				t.Fatalf("injected baseline failure should have stopped the batch: %#v", cut)
+			}
+			// Confirm the Code Volume already holds its postimage (Entry gone) while
+			// the orphan's Baseline record is still present before resume.
+			if strings.Contains(volumeFileText(t, root, "aoci.code.txt"), filepath.Base(orphanRel)+"[") {
+				t.Fatalf("expected Code Volume postimage to have landed before cut")
+			}
+			midState, _, err := baseline.Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, stillPresent := midState.Files[orphanRel]; !stillPresent {
+				t.Fatalf("expected Baseline record for %q to remain before resume", orphanRel)
+			}
+
+			// Restore Baseline writer and resubmit exact same batch.
+			saveAtomicBaseline = originalSave
+			resumed := applyVolumeBatch(t, session, arguments)
+			if resumed.Status != autoStatusApplied || !resumed.Aligned {
+				t.Fatalf("resuming cut %s batch from Volume postimage did not align: %#v", mode, resumed)
+			}
+			afterState, _, err := baseline.Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, residual := afterState.Files[orphanRel]; residual {
+				t.Fatalf("residual Baseline record for %q remained after resuming cut %s batch from Volume postimage", orphanRel, mode)
+			}
+		})
 	}
 }

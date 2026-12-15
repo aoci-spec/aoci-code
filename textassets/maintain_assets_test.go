@@ -65,6 +65,8 @@ func TestMaintainFinalApplyActionsRequireBilingualTerminalProof(t *testing.T) {
 	}{
 		{DefaultLocale, ContractMaintainActionApplyFinalProof, false},
 		{LegacyLocale, ContractMaintainActionApplyFinalProof, false},
+		{DefaultLocale, ContractMaintainActionApplyFinalProofDatabase, false},
+		{LegacyLocale, ContractMaintainActionApplyFinalProofDatabase, false},
 		{DefaultLocale, ContractMaintainActionApplyDuplicateFinalProof, true},
 		{LegacyLocale, ContractMaintainActionApplyDuplicateFinalProof, true},
 	}
@@ -94,6 +96,9 @@ func TestMaintainFinalApplyActionsRequireBilingualTerminalProof(t *testing.T) {
 			}
 			if strings.Contains(action, "repeated") || strings.Contains(action, "重复的") {
 				t.Fatalf("final apply action must not call the batch repeated: %q", action)
+			}
+			if strings.Contains(action, "cognition_state=uncertain") {
+				t.Fatalf("final apply action must not hardcode cognition_state=uncertain: %q", action)
 			}
 		})
 	}

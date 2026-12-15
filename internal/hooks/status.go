@@ -20,7 +20,6 @@ package hooks
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -28,9 +27,9 @@ import (
 // IsAgentsBlockPresent reports whether the root AGENTS.md already holds the AOCI instruction block.
 // Criterion: the file exists and holds the begin marker (installer.go's agentsBegin, the same constant as the writer).
 func IsAgentsBlockPresent(root string) bool {
-	data, err := os.ReadFile(filepath.Join(root, "AGENTS.md"))
-	if err != nil {
-		return false // the file is missing or unreadable = not installed
+	data, nonRegular, err := readRegularNoSymlink(filepath.Join(root, "AGENTS.md"))
+	if err != nil || nonRegular {
+		return false // the file is missing, non-regular/symlink, or unreadable = not installed
 	}
 	return strings.Contains(string(data), agentsBegin)
 }
@@ -48,8 +47,8 @@ func IsPiMCPInstalled(root string) bool {
 }
 
 func mcpServersFileHasAOCI(root, relativePath string) bool {
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relativePath)))
-	if err != nil {
+	data, nonRegular, err := readRegularNoSymlink(filepath.Join(root, filepath.FromSlash(relativePath)))
+	if err != nil || nonRegular {
 		return false
 	}
 	var doc struct {
@@ -66,8 +65,8 @@ func mcpServersFileHasAOCI(root, relativePath string) bool {
 // Criterion: delegated to claudeSettingsHasAociHook (claude.go, the same implementation as the writer's idempotence),
 // an exact walk of the hooks.PreToolUse array checking whether command references claude-pretool.sh.
 func IsClaudeHookInstalled(root string) bool {
-	data, err := os.ReadFile(filepath.Join(root, ".claude", "settings.json"))
-	if err != nil {
+	data, nonRegular, err := readRegularNoSymlink(filepath.Join(root, ".claude", "settings.json"))
+	if err != nil || nonRegular {
 		return false
 	}
 	settings := map[string]any{}
@@ -81,8 +80,8 @@ func IsClaudeHookInstalled(root string) bool {
 // Criterion: delegated to hasCodexTable (codex.go, the same implementation as the writer's idempotence), recognizing the complete table header and
 // the equivalent quoted-key spelling, immune to comment lines (the single carrier of the review-incident defence).
 func IsCodexMCPInstalled(root string) bool {
-	data, err := os.ReadFile(filepath.Join(root, ".codex", "config.toml"))
-	if err != nil {
+	data, nonRegular, err := readRegularNoSymlink(filepath.Join(root, ".codex", "config.toml"))
+	if err != nil || nonRegular {
 		return false
 	}
 	return hasCodexTable(string(data))
@@ -92,6 +91,9 @@ func IsCodexMCPInstalled(root string) bool {
 // bound exactly to the current absolute executable/repository.
 // JSONC, V2, a conflict, or a parse failure all return false; the writer reuses the same Prepare criterion.
 func IsOpenCodeMCPInstalled(root string) bool {
+	if _, nonRegular, err := readRegularNoSymlink(filepath.Join(root, "opencode.json")); err != nil || nonRegular {
+		return false
+	}
 	plan, err := prepareOpenCodeMCP(root)
 	return err == nil && plan.Current
 }

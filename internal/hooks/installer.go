@@ -264,7 +264,7 @@ func EnsureAgentsBlockWithBackup(root string) (string, string, error) {
 	bi := strings.Index(text, agentsBegin)
 	ei := strings.Index(text, agentsEnd)
 	if bi >= 0 && ei > bi {
-		// Replace the whole block (the outside is kept as it is)
+		// Replace only a complete block with both begin and end markers; every byte outside is kept verbatim.
 		newText := text[:bi] + block + text[ei+len(agentsEnd):]
 		if newText == text {
 			return hookMessage("hook.agents_current"), "", nil

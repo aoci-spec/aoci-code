@@ -1,7 +1,10 @@
 package dbevidence
 
 const (
-	postgresFactsSQL  = `SELECT current_setting('server_version')`
+	// Using set_config in FROM fixes name qualification for later catalog
+	// queries in this transaction without adding a round trip.
+	postgresFactsSQL = `SELECT pg_catalog.current_setting('server_version'), pg_catalog.current_database()
+FROM pg_catalog.set_config('search_path', 'pg_catalog', true)`
 	postgresTablesSQL = `
 SELECT table_schema, table_name
 FROM information_schema.tables
@@ -125,7 +128,7 @@ JOIN information_schema.REFERENTIAL_CONSTRAINTS AS r
 WHERE k.REFERENCED_TABLE_NAME IS NOT NULL
 ORDER BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION`
 	mysqlChecksSQL = `
-SELECT t.TABLE_SCHEMA, t.TABLE_NAME, t.CONSTRAINT_NAME, c.CHECK_CLAUSE
+SELECT t.TABLE_SCHEMA, t.TABLE_NAME, t.CONSTRAINT_NAME, c.CHECK_CLAUSE, t.ENFORCED
 FROM information_schema.TABLE_CONSTRAINTS AS t
 JOIN information_schema.CHECK_CONSTRAINTS AS c
   ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA

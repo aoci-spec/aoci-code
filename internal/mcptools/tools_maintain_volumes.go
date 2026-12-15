@@ -296,9 +296,8 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 	// stops, never on bootstrap_database_cognition.
 	if !autoBootstrap.attempted &&
 		assessment.baselineSHA256 == "" &&
-		facts.NextRequiredAction == machinecontract.DatabaseCognitionActionBootstrapVolume &&
-		requested[cognition.ScopeDatabase] &&
-		loaded.cfg.EffectiveAutomationMode() == config.AutomationModeAuto {
+		facts.AutoBootstrapDatabaseOnMaintain() &&
+		requested[cognition.ScopeDatabase] {
 		autoBootstrap.attempted = true
 		beforeMaintainAutoBootstrap(root)
 		bootResult, deferred, bootErr := databasebootstrap.AutoBootstrap(root, time.Now())
@@ -557,7 +556,12 @@ func finishVolumeMaintainResult(root string, loaded *cognitionRepoCtx, result *v
 		result.Batch.NextAction = result.NextAction
 	case facts.Result == volumegovernance.ResultEvidenceRequired:
 		result.Status, result.Aligned = autoStatusStopped, false
-		result.NextCommands = evidenceNextCommands(root, facts)
+		if result.DatabaseBootstrapStopped != nil {
+			result.NextAction = machinecontract.DatabaseCognitionActionBootstrapVolume
+			result.NextCommands = composeNextCommands(nextCommandPrefixFor(root), machinecontract.RemediationCommandDatabaseBootstrap)
+		} else {
+			result.NextCommands = evidenceNextCommands(root, facts)
+		}
 	case observeRides && len(result.Candidates) > 0:
 		// Observe evidence waits beside authoring work and the posture lets the
 		// model confirm it: the listing rides with the batch and the batch
@@ -595,6 +599,9 @@ func finishVolumeMaintainResult(root string, loaded *cognitionRepoCtx, result *v
 		}
 		if instructionErr != nil {
 			return failResult(&Fail{Code: errInternal, Msg: "volume_authoring_contract_invalid"})
+		}
+		if result.NextAction == machinecontract.MaintainActionExplicitOrphanRemove && hasDatabaseOrphanCandidate(result.OrphanRemovals) {
+			result.Instructions = append(result.Instructions, mcpMessage("maintain.database_orphan_remove_instruction"))
 		}
 	}
 	if len(result.Candidates) > 0 {
@@ -1051,6 +1058,15 @@ func databaseOrphans(orphans []string) []string {
 	return result
 }
 
+func hasDatabaseOrphanCandidate(orphans []string) bool {
+	for _, orphan := range orphans {
+		if strings.HasPrefix(orphan, "database://") {
+			return true
+		}
+	}
+	return false
+}
+
 // blockedNextAction names the blocker a stopped Maintain wants cleared. The
 // orphan token is answered only when orphan_remove_candidates is non-empty;
 // every other blocked reason names itself in Guide-stop precedence, so a Host
@@ -1101,11 +1117,7 @@ var beforePlanRecordsCheck = func(string) {}
 // retrying, any other failure (a read-only .aoci, a permission error) is not.
 func maintainLockFailure(lockErr error) *Fail {
 	if errors.Is(lockErr, afs.ErrLockTimeout) {
-		return &Fail{
-			Code: errWriteConflict,
-			Msg:  writeMessage("entry.batch.lock_timeout", localeSafeWriteDetail(lockErr.Error())),
-			Hint: writeMessage("entry.batch.hint.lock_timeout"),
-		}
+		return lockTimeoutFail(lockErr)
 	}
 	return &Fail{
 		Code: errInternal,

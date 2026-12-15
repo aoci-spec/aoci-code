@@ -272,6 +272,14 @@ the model looks at where the object's behaviour is decided and either authors
 the constraint or returns the Entry unchanged, and an all-unchanged batch is a
 valid result. `aoci verify` and `aoci check` report S coverage per C band and
 suggest this pass when more than a quarter of the C7+ Entries carry `S:-`.
+If an optimization batch commits its writes and archives its `entries-*.json`
+receipt, but post-commit inspection finds ordinary governance drift outside the
+batch (for example an outside file edited mid-batch, with no snapshot-lock
+failure or attached Observe review stop), `aoci_update_entry` stops with
+`next_action: call_no_argument_aoci_maintain_for_current_machine_batch` so the
+caller aligns ordinary governance first and then resumes the same pass with
+`intent=cognition_optimization`; recovery-cleanup, snapshot-lock, and
+checkpoint-advance failures keep `next_action: retry_same_cognition_optimization_batch`.
 
 The projected CognitionSet must pass the same loader, FRAS-v2, Volume boundary,
 Meta dictionary, identity, and single-Entry relation form checks before the existing Diff/P-23,
@@ -306,7 +314,31 @@ all complete legal layouts; an undeclared domain is `not_applicable` and adds
 no debt. Verify distinguishes structural validity from governance alignment.
 Check is successful for aligned Volumes instead of returning a read-only
 placeholder. Guide returns one of `aligned`, `authoring_required`,
-`evidence_required`, or `blocked`.
+`evidence_required`, or `blocked`. Every surface projecting those facts
+(`verify`, `check`, `status`, `scope status`, Guide, Maintain, and the
+embedded engine) reports `code_drift_status` (`evaluated`,
+`not_evaluated_due_to_blocker`, or `not_applicable`) and
+`code_drift_status_reason` (`scope_change_required`, `managed_scope_invalid`,
+or `code_drift_unavailable`) so unevaluated Code drift is never confused with
+zero drift; both fields are omitted when no active Baseline exists, and pending
+Observe review (`observed_pending`) does not block Code drift evaluation and
+reports `evaluated`.
+
+When concurrent sessions collide on `aoci_update_entry`, stopped
+`write_conflict` answers separate retryable concurrency from conservative
+stops: stale plans, candidate source changes between Maintain and Update, and
+normal index lock timeouts guide callers to wait briefly and call no-argument
+`aoci_maintain`, whereas a directory lock that cannot auto-reclaim points to
+inspecting `.aoci/lock` and formal-asset restoration blockers keep
+`restore_formal_assets_from_one_commit` consistent across `next_action` and
+`findings[].safe_repair_action`. When `aoci_maintain` itself times out waiting
+for the index lock, it returns an MCP tool error prefixed with
+`[write_conflict]` and `Next step:` guidance. Lock reclaim rules are unchanged;
+the timeout text says when the holder's PID is not running in this process's
+view (it exited or runs in another container or PID namespace) and roughly
+when the stale rule will reclaim the lock, advises ending a long-held holder
+only when its recorded process identity matches, and otherwise asks for
+`.aoci/lock` to be inspected.
 
 No-argument Maintain selects the affected domain automatically and emits one
 current machine batch of exact model authoring targets:

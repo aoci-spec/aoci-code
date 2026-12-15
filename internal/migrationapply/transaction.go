@@ -88,6 +88,9 @@ func Apply(root string, envelope *ApplyEnvelope, approval *Approval) (*ApplyResu
 		if err := cognitiontxn.EnsureRuntimeBoundary(absRoot, envelope.RuntimeBoundary.Path, []byte(envelope.RuntimeBoundary.Content)); err != nil {
 			return nil, fmt.Errorf("migration_runtime_boundary_failed: %w", err)
 		}
+		if err := cognitiontxn.SettleTargetsDeleteOnly(absRoot, envelope.WriteOrder...); err != nil {
+			return nil, err
+		}
 		if err := ensureTransactionDirectories(absRoot, transactionID); err != nil {
 			return nil, err
 		}
@@ -118,12 +121,13 @@ func Apply(root string, envelope *ApplyEnvelope, approval *Approval) (*ApplyResu
 		if err := validateLiveSnapshotPreimages(absRoot, &envelope.Snapshot); err != nil {
 			return nil, err
 		}
+		return advanceTransaction(absRoot, intent, false)
 	} else if loadErr != nil {
 		return nil, loadErr
 	} else if intent.Envelope.EnvelopeDigest != envelope.EnvelopeDigest || intent.Approval.ApprovalDigest != approval.ApprovalDigest {
 		return nil, fmt.Errorf("migration_pending_transaction_binding_conflict")
 	}
-	return advanceTransaction(absRoot, intent)
+	return advanceTransaction(absRoot, intent, true)
 }
 
 func Resume(root, transactionID string) (*ApplyResult, error) {
@@ -159,12 +163,18 @@ func Resume(root, transactionID string) (*ApplyResult, error) {
 	if err := cognitionplan.ValidateExternalGuards(absRoot, &intent.Envelope.Plan); err != nil {
 		return nil, fmt.Errorf("migration_guard_drift: %w", err)
 	}
-	return advanceTransaction(absRoot, intent)
+	return advanceTransaction(absRoot, intent, true)
 }
 
-func advanceTransaction(root string, intent *RecoveryIntent) (*ApplyResult, error) {
-	if err := cognitiontxn.SettleTargets(root, intent.Envelope.WriteOrder...); err != nil {
-		return nil, err
+func advanceTransaction(root string, intent *RecoveryIntent, resuming bool) (*ApplyResult, error) {
+	if resuming {
+		if err := cognitiontxn.SettleTargets(root, intent.Envelope.WriteOrder...); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := cognitiontxn.SettleTargetsDeleteOnly(root, intent.Envelope.WriteOrder...); err != nil {
+			return nil, err
+		}
 	}
 	status, err := inspectEnvelopeState(root, intent.TransactionID, &intent.Envelope, true)
 	if err != nil {

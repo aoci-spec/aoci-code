@@ -18,9 +18,11 @@ import (
 
 var beforeAutoAlignmentSnapshot = func(string) {}
 var afterAutoAlignmentVolumesRead = func(string) {}
+var acquireAutoAlignmentLock = afs.AcquireIndexLock
 
 type autoApplyAlignment struct {
 	aligned             bool
+	hasDatabaseEvidence bool
 	remaining           int
 	semanticRemaining   int
 	findings            []string
@@ -33,12 +35,16 @@ type autoApplyAlignment struct {
 	transportBudget     int
 }
 
+func hasCollectableDatabaseEvidence(facts *volumegovernance.Facts) bool {
+	return facts != nil && facts.DatabaseEvidence.State != "" && facts.DatabaseEvidence.State != "not_applicable"
+}
+
 func inspectAutoAlignment(root, mcpServiceVersion string, outcome *AtomicBatchOutcome, wantProof bool) autoApplyAlignment {
 	// The commit has released the index lock. A sibling may have applied in
 	// between. Hold the same lock from the first read through the proof so
 	// the Volumes, Baseline, and sibling records describe one committed state.
 	beforeAutoAlignmentSnapshot(root)
-	lock, err := afs.AcquireIndexLock(root)
+	lock, err := acquireAutoAlignmentLock(root)
 	if err != nil {
 		return autoApplyAlignment{
 			snapshotLockFailure: mcpMessage("entry.batch.alignment_snapshot_unavailable", maintainLockFailure(err).Msg),
@@ -62,6 +68,7 @@ func inspectAutoAlignment(root, mcpServiceVersion string, outcome *AtomicBatchOu
 		result.terminalProof = proof
 		result.aligned = proof.Aligned
 		if proof.Aligned {
+			result.hasDatabaseEvidence = hasCollectableDatabaseEvidence(facts)
 			result.semanticRemaining = 0
 			codebatch.ClearSoloBuild(root)
 			result.rootOverview = rootOverviewInvitation(loaded, facts)

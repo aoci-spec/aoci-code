@@ -162,9 +162,22 @@ func TestAtomicWriteCASCrashDuringRollbackIsConvergedByTheNextCall(t *testing.T)
 		t.Fatalf("precondition: the intent must survive the crash: %v", statErr)
 	}
 
-	// Platform exchange works again; the next writer inherits the mess.
+	// Platform exchange works again. A fresh AtomicWriteCAS without a receipted
+	// recovery call must refuse rollback-shaped leftovers without changing the
+	// target; RecoverAtomicWriteCAS (used when resuming/rolling back an active
+	// receipt) converges the rollback so the stale expectation then conflicts.
 	beforeAtomicCASExchange = previousBoundary
 	exchangeAtomicPathsPlatform = previousExchange
+	err = AtomicWriteCAS(path, []byte("ours-again\n"), casTestDigest(original))
+	if !errors.Is(err, ErrAtomicCASRecovery) {
+		t.Fatalf("fresh AtomicWriteCAS must refuse rollback-shaped leftovers without modifying target: %v", err)
+	}
+	if got := casTestRead(t, path); got != "ours\n" {
+		t.Fatalf("refused AtomicWriteCAS must leave target untouched: %q", got)
+	}
+	if err := RecoverAtomicWriteCAS(path); err != nil {
+		t.Fatalf("receipted RecoverAtomicWriteCAS must roll back the captured preimage: %v", err)
+	}
 	err = AtomicWriteCAS(path, []byte("ours-again\n"), casTestDigest(original))
 	if !errors.Is(err, ErrAtomicCASConflict) || errors.Is(err, ErrAtomicCASRecovery) {
 		t.Fatalf("after convergence the stale expectation is an ordinary conflict: %v", err)
@@ -177,25 +190,26 @@ func TestAtomicWriteCASCrashDuringRollbackIsConvergedByTheNextCall(t *testing.T)
 	}
 }
 
-// Locks: each state a crash can leave on disk converges exactly one way. The
-// cases are the arms of recoverAtomicCAS; the expectations say what the next
-// writer must find canonical afterwards and whether its own write proceeds.
+// Locks: each state a crash can leave on disk converges exactly one way under
+// receipted RecoverAtomicWriteCAS, and bare AtomicWriteCAS never rolls back
+// target bytes on its own.
 func TestAtomicWriteCASRecoversEachCrashStateDeterministically(t *testing.T) {
 	original := []byte("original\n")
 	ours := []byte("ours\n")
 	foreign := []byte("foreign\n")
 	next := []byte("next\n")
 	cases := []struct {
-		name          string
-		target        []byte // nil means absent
-		swap          []byte // nil means absent
-		intent        []byte // nil means absent
-		intentIsDir   bool
-		wantErr       error  // nil means the write succeeds
-		wantNotErr    error  // sentinel that must not be reported
-		wantCanonical []byte // bytes after the call
-		wantMessage   string
-		wantResidue   int
+		name               string
+		target             []byte // nil means absent
+		swap               []byte // nil means absent
+		intent             []byte // nil means absent
+		intentIsDir        bool
+		needsReceiptedRecv bool   // true when settling modifies target bytes (rollback)
+		wantErr            error  // nil means the write succeeds
+		wantNotErr         error  // sentinel that must not be reported
+		wantCanonical      []byte // bytes after the call
+		wantMessage        string
+		wantResidue        int
 	}{
 		{
 			name: "swap without intent is unprovable and retained", target: original, swap: foreign,
@@ -215,7 +229,8 @@ func TestAtomicWriteCASRecoversEachCrashStateDeterministically(t *testing.T) {
 		},
 		{
 			name: "intent with nothing else is unrecoverable", intent: casTestIntent(t, original, ours),
-			wantErr: ErrAtomicCASRecovery, wantMessage: "同时缺失", wantResidue: 1,
+			needsReceiptedRecv: true,
+			wantErr:            ErrAtomicCASRecovery, wantMessage: "同时缺失", wantResidue: 1,
 		},
 		{
 			name: "swap without canonical is unrecoverable", swap: foreign, intent: casTestIntent(t, original, ours),
@@ -231,11 +246,13 @@ func TestAtomicWriteCASRecoversEachCrashStateDeterministically(t *testing.T) {
 		},
 		{
 			name: "crash before rollback is rolled back", target: ours, swap: foreign, intent: casTestIntent(t, original, ours),
-			wantErr: ErrAtomicCASConflict, wantNotErr: ErrAtomicCASRecovery, wantCanonical: foreign,
+			needsReceiptedRecv: true,
+			wantErr:            ErrAtomicCASConflict, wantNotErr: ErrAtomicCASRecovery, wantCanonical: foreign,
 		},
 		{
 			name: "two unplanned versions are both retained", target: foreign, swap: next, intent: casTestIntent(t, original, ours),
-			wantErr: ErrAtomicCASRecovery, wantCanonical: foreign, wantMessage: "计划外版本", wantResidue: 2,
+			needsReceiptedRecv: true,
+			wantErr:            ErrAtomicCASRecovery, wantCanonical: foreign, wantMessage: "计划外版本", wantResidue: 2,
 		},
 	}
 	for _, tc := range cases {
@@ -261,7 +278,24 @@ func TestAtomicWriteCASRecoversEachCrashStateDeterministically(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err := AtomicWriteCAS(path, next, casTestDigest(original))
+			var err error
+			if tc.needsReceiptedRecv {
+				// Bare AtomicWriteCAS must refuse without modifying target bytes.
+				if bareErr := AtomicWriteCAS(path, next, casTestDigest(original)); !errors.Is(bareErr, ErrAtomicCASRecovery) {
+					t.Fatalf("bare AtomicWriteCAS must refuse %s with ErrAtomicCASRecovery, got %v", tc.name, bareErr)
+				}
+				if tc.target != nil {
+					if got := casTestRead(t, path); got != string(tc.target) {
+						t.Fatalf("bare AtomicWriteCAS modified target on refusal: got=%q want=%q", got, tc.target)
+					}
+				}
+				err = RecoverAtomicWriteCAS(path)
+				if err == nil {
+					err = AtomicWriteCAS(path, next, casTestDigest(original))
+				}
+			} else {
+				err = AtomicWriteCAS(path, next, casTestDigest(original))
+			}
 			if tc.wantErr == nil {
 				if err != nil {
 					t.Fatalf("write must proceed after convergence: %v", err)
@@ -356,7 +390,10 @@ func TestAtomicWriteCASFailedReExchangeRetainsBothExternalVersions(t *testing.T)
 
 	beforeAtomicCASExchange = previousBoundary
 	exchangeAtomicPathsPlatform = previousExchange
-	err = AtomicWriteCAS(path, []byte("ours-again\n"), casTestDigest(original))
+	if bareErr := AtomicWriteCAS(path, []byte("ours-again\n"), casTestDigest(original)); !errors.Is(bareErr, ErrAtomicCASRecovery) {
+		t.Fatalf("bare AtomicWriteCAS must retain two unplanned versions: %v", bareErr)
+	}
+	err = RecoverAtomicWriteCAS(path)
 	if !errors.Is(err, ErrAtomicCASRecovery) || !strings.Contains(err.Error(), "计划外版本") {
 		t.Fatalf("two unplanned versions must be retained for a human: %v", err)
 	}

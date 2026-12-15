@@ -83,6 +83,7 @@ func TestPostgreSQLRealCatalogCollectionAndDrift(t *testing.T) {
 		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='aoci_d0_reader') THEN CREATE ROLE aoci_d0_reader LOGIN PASSWORD '` + credentialSentinel + `'; ELSE ALTER ROLE aoci_d0_reader PASSWORD '` + credentialSentinel + `'; END IF; END $$`,
 		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='aoci_d0_partial') THEN CREATE ROLE aoci_d0_partial LOGIN PASSWORD '` + credentialSentinel + `'; ELSE ALTER ROLE aoci_d0_partial PASSWORD '` + credentialSentinel + `'; END IF; END $$`,
 		`GRANT CONNECT ON DATABASE postgres TO aoci_d0_reader`,
+		`ALTER ROLE aoci_d0_reader IN DATABASE postgres SET search_path TO pg_catalog`,
 		`GRANT CONNECT ON DATABASE postgres TO aoci_d0_partial`,
 		`GRANT USAGE ON SCHEMA aoci_d0, "Quoted Schema" TO aoci_d0_reader`,
 		`GRANT SELECT ON ALL TABLES IN SCHEMA aoci_d0, "Quoted Schema" TO aoci_d0_reader`,
@@ -105,6 +106,8 @@ func TestPostgreSQLRealCatalogCollectionAndDrift(t *testing.T) {
 		`orders_account_fk`, `accounts_id_status_key`, `orders_active_idx`,
 		`"predicate":`, `"partitioned": true`, `"included": true`, `lower(email)`, `jsonb`)
 	assertSystemNamespacesExcluded(t, first, "pg_catalog", "information_schema", "pg_toast")
+	// The same serial sequence is now visible by its unqualified name.
+	execIntegrationSQL(t, admin, []string{`ALTER ROLE aoci_d0_reader IN DATABASE postgres SET search_path TO "Quoted Schema", pg_catalog`})
 	_, repeated, repeatedFiles, err := collector.Snapshot(context.Background(), source)
 	if err != nil {
 		t.Fatal(err)
@@ -118,6 +121,9 @@ func TestPostgreSQLRealCatalogCollectionAndDrift(t *testing.T) {
 		t.Fatalf("unexpected PostgreSQL unchanged report: %+v", unchanged.Summary)
 	}
 	assertPostgreSQLVisibilityBoundary(t, adminDSN, credentialSentinel, collector, source)
+	wrongDatabase := source
+	wrongDatabase.Database = "Postgres" // The live reader is connected to "postgres".
+	assertSourceErrorCode(t, collector, wrongDatabase, "unsupported_catalog_feature")
 	assertRealSourceFaults(t, EnginePostgreSQL, adminDSN, credentialSentinel, collector, source)
 	assertPostgreSQLCollectorInterruption(t, admin, readerDSN, collector, source)
 	assertSavedEvidenceSurvivesFailure(t, root, collector, source, first.SourceSnapshotSHA256)
@@ -212,6 +218,26 @@ func TestMySQLRealCatalogCollectionAndDrift(t *testing.T) {
 	unchanged := CompareSnapshot(repeated, baseline, true)
 	if unchanged.Summary.Unchanged != len(first.Tables) || unchanged.Summary.New+unchanged.Summary.Changed+unchanged.Summary.Removed != 0 {
 		t.Fatalf("unexpected MySQL unchanged report: %+v", unchanged.Summary)
+	}
+	if serverVersion.atLeast(mysqlCheckConstraintVersion) {
+		t.Run("unenforced_check", func(t *testing.T) {
+			execIntegrationSQL(t, admin, []string{`ALTER TABLE accounts ALTER CHECK accounts_status_check NOT ENFORCED`})
+			defer execIntegrationSQL(t, admin, []string{`ALTER TABLE accounts ALTER CHECK accounts_status_check ENFORCED`})
+
+			_, snapshot, evidence, err := collector.Snapshot(context.Background(), source)
+			var sourceErr *SourceError
+			if !errors.As(err, &sourceErr) || sourceErr.Code != "unsupported_catalog_feature" ||
+				sourceErr.Op != "catalog_query_checks_mysql_check_not_enforced" || sourceErr.Object != "accounts" ||
+				len(snapshot.Tables) != 0 || len(evidence) != 0 {
+				t.Fatalf("expected unenforced CHECK on accounts to stop collection, got %v", err)
+			}
+			filtered := source
+			filtered.ExcludeTables = []string{"accounts"}
+			_, selected, _, err := collector.Snapshot(context.Background(), filtered)
+			if err != nil || len(selected.Tables) != len(first.Tables)-1 {
+				t.Fatalf("excluding accounts collected %d tables, want %d, error %v", len(selected.Tables), len(first.Tables)-1, err)
+			}
+		})
 	}
 	assertMySQLVisibilityBoundary(t, adminDSN, credentialSentinel, collector, source)
 	assertRealSourceFaults(t, EngineMySQL, adminDSN, credentialSentinel, collector, source)
@@ -462,6 +488,118 @@ func openGaussRunProfileAcceptance(t *testing.T, databaseDSN, readerDSN, partial
 	_, unsupported, unsupportedFiles, err = collector.Snapshot(context.Background(), blockchainSource)
 	if sourceErrorCode(err) != "unsupported_catalog_feature" || len(unsupported.Tables) != 0 || len(unsupportedFiles) != 0 {
 		t.Fatalf("openGauss blockchain schema did not fail closed: snapshot=%+v files=%d err=%v", unsupported, len(unsupportedFiles), err)
+	}
+	assertBaselineUnchanged(t, root, baselineBytes)
+
+	t.Run("default literal line endings", func(t *testing.T) {
+		assertOpenGaussDefaultLiteralLineEndings(t, database, collector, source)
+	})
+	t.Run("CHECK literal line endings", func(t *testing.T) {
+		assertOpenGaussCheckLiteralLineEndings(t, database, collector, source)
+	})
+}
+
+func assertOpenGaussCheckLiteralLineEndings(t *testing.T, database *sql.DB, collector *Collector, source SourceConfig) {
+	t.Helper()
+	execIntegrationSQL(t, database, []string{
+		`CREATE SCHEMA aoci_og_checks`,
+		`CREATE TABLE aoci_og_checks.messages (body text CONSTRAINT body_check CHECK (body = E'first\nsecond'))`,
+		`GRANT USAGE ON SCHEMA aoci_og_checks TO aoci_og_reader`,
+		`GRANT SELECT ON aoci_og_checks.messages TO aoci_og_reader`,
+	})
+	source.Namespaces = []string{"aoci_og_checks"}
+	ctx := context.Background()
+	manifest, lf, files, err := collector.Snapshot(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	baseline, baselineBytes := acceptRealSnapshot(t, root, manifest, lf, files)
+	for _, tc := range []struct {
+		name, sqlLiteral, value string
+	}{
+		{"crlf", `E'first\r\nsecond'`, "first\r\nsecond"},
+		{"double-cr", `E'first\r\r\nsecond'`, "first\r\r\nsecond"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			execIntegrationSQL(t, database, []string{
+				`ALTER TABLE aoci_og_checks.messages DROP CONSTRAINT body_check`,
+				`ALTER TABLE aoci_og_checks.messages ADD CONSTRAINT body_check CHECK (body = ` + tc.sqlLiteral + `)`,
+			})
+			nextManifest, snapshot, files, err := collector.Snapshot(ctx, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteSnapshot(root, nextManifest, snapshot, files); err != nil {
+				t.Fatalf("saving openGauss CHECK Evidence: %v", err)
+			}
+			_, loaded, exists, err := LoadSnapshot(root, source.SourceID)
+			if err != nil || !exists || loaded.SourceSnapshotSHA256 != snapshot.SourceSnapshotSHA256 {
+				t.Fatalf("reloading openGauss CHECK Evidence: exists=%t err=%v", exists, err)
+			}
+			report := CompareSnapshot(snapshot, baseline, true)
+			if report.Summary != (DriftSummary{Changed: 1}) || report.SourceIdentityChanged || snapshot.SourceSnapshotSHA256 == lf.SourceSnapshotSHA256 {
+				t.Fatalf("changing openGauss CHECK literal did not register as drift: %+v", report)
+			}
+			if got := report.Items[0].ChangedComponents; !reflect.DeepEqual(got, []string{"checks"}) {
+				t.Fatalf("unexpected changed components: %v", got)
+			}
+			var table TableEvidence
+			if err := decodeStrict(files["database://"+source.SourceID+"/aoci_og_checks/messages"], &table); err != nil {
+				t.Fatal(err)
+			}
+			if len(table.Checks) != 1 || !strings.Contains(table.Checks[0].Expression, tc.value) {
+				t.Fatalf("Evidence lost CHECK literal bytes: %+v", table.Checks)
+			}
+			assertBaselineUnchanged(t, root, baselineBytes)
+		})
+	}
+}
+
+func assertOpenGaussDefaultLiteralLineEndings(t *testing.T, database *sql.DB, collector *Collector, source SourceConfig) {
+	t.Helper()
+	execIntegrationSQL(t, database, []string{
+		`CREATE SCHEMA aoci_og_defaults`,
+		`CREATE TABLE aoci_og_defaults.messages (body text DEFAULT E'first\nsecond')`,
+		`GRANT USAGE ON SCHEMA aoci_og_defaults TO aoci_og_reader`,
+		`GRANT SELECT ON aoci_og_defaults.messages TO aoci_og_reader`,
+	})
+	source.Namespaces = []string{"aoci_og_defaults"}
+	ctx := context.Background()
+	manifest, lf, files, err := collector.Snapshot(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	baseline, baselineBytes := acceptRealSnapshot(t, root, manifest, lf, files)
+
+	execIntegrationSQL(t, database, []string{
+		`ALTER TABLE aoci_og_defaults.messages ALTER COLUMN body SET DEFAULT E'first\r\nsecond'`,
+	})
+	nextManifest, crlf, files, err := collector.Snapshot(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := CompareSnapshot(crlf, baseline, true)
+	if report.Summary != (DriftSummary{Changed: 1}) || report.SourceIdentityChanged || lf.SourceSnapshotSHA256 == crlf.SourceSnapshotSHA256 {
+		t.Fatalf("changing openGauss default literal line endings did not register as drift: %+v", report)
+	}
+	if got := report.Items[0].ChangedComponents; !reflect.DeepEqual(got, []string{"columns"}) {
+		t.Fatalf("unexpected changed components: %v", got)
+	}
+	var table TableEvidence
+	if err := decodeStrict(files["database://"+source.SourceID+"/aoci_og_defaults/messages"], &table); err != nil {
+		t.Fatal(err)
+	}
+	if got := table.Columns[0].DefaultExpression; got == nil || !strings.Contains(*got, "first\r\nsecond") {
+		t.Fatalf("Evidence did not retain the catalog default: %+v", table.Columns[0])
+	}
+	if err := WriteSnapshot(root, nextManifest, crlf, files); err != nil {
+		t.Fatal(err)
+	}
+	_, loaded, exists, err := LoadSnapshot(root, source.SourceID)
+	if err != nil || !exists || loaded.SourceSnapshotSHA256 != crlf.SourceSnapshotSHA256 {
+		t.Fatalf("corrected Evidence did not round-trip: exists=%t err=%v", exists, err)
 	}
 	assertBaselineUnchanged(t, root, baselineBytes)
 }

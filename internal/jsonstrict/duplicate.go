@@ -4,10 +4,21 @@ package jsonstrict
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
+
+// MaxNestingDepth matches encoding/json's maximum nesting depth (10000).
+// Documents nested deeper than this limit are rejected immediately to prevent
+// stack or memory exhaustion before downstream decoders run.
+const MaxNestingDepth = 10000
+
+// ErrMaxDepthExceeded is returned when JSON container nesting exceeds MaxNestingDepth.
+var ErrMaxDepthExceeded = errors.New("JSON nesting depth exceeds maximum (10000)")
 
 // DuplicateKeyError means a duplicate field appeared inside one JSON object.
 //
@@ -68,6 +79,12 @@ func RejectDuplicateKeysFold(data []byte) error {
 	)
 }
 
+type pathSegment struct {
+	key     string
+	index   int
+	isIndex bool
+}
+
 func rejectDuplicateKeys(
 	data []byte,
 	fold bool,
@@ -77,13 +94,18 @@ func rejectDuplicateKeys(
 	)
 	decoder.UseNumber()
 
+	var path []pathSegment
 	err := scanJSONValue(
 		decoder,
-		"",
+		path,
+		0,
 		fold,
 	)
 	if duplicate, ok := err.(*DuplicateKeyError); ok {
 		return duplicate
+	}
+	if errors.Is(err, ErrMaxDepthExceeded) {
+		return err
 	}
 
 	return nil
@@ -91,7 +113,8 @@ func rejectDuplicateKeys(
 
 func scanJSONValue(
 	decoder *json.Decoder,
-	path string,
+	path []pathSegment,
+	depth int,
 	fold bool,
 ) error {
 	token, err := decoder.Token()
@@ -104,9 +127,16 @@ func scanJSONValue(
 		return nil
 	}
 
+	depth++
+	if depth > MaxNestingDepth {
+		return ErrMaxDepthExceeded
+	}
+
 	switch delimiter {
 	case '{':
-		// seen indexes the complete field path of the first occurrence by the comparison key (folded or as it is).
+		// seen indexes the first occurrence's raw key at this object level by
+		// the comparison key (folded or exact). Full path strings are formatted
+		// only when a collision is actually detected (O(depth) memory).
 		seen := map[string]string{}
 
 		for decoder.More() {
@@ -122,29 +152,27 @@ func scanJSONValue(
 				)
 			}
 
-			fieldPath := joinJSONPath(
-				path,
-				key,
-			)
 			lookup := key
 			if fold {
 				lookup = foldKey(key)
 			}
-			if first, exists := seen[lookup]; exists {
+			if firstKey, exists := seen[lookup]; exists {
+				fieldPath := formatJSONPath(path, key)
 				conflicts := ""
-				if first != fieldPath {
-					conflicts = first
+				if firstKey != key {
+					conflicts = formatJSONPath(path, firstKey)
 				}
 				return &DuplicateKeyError{
 					Path:      fieldPath,
 					Conflicts: conflicts,
 				}
 			}
-			seen[lookup] = fieldPath
+			seen[lookup] = key
 
 			if err := scanJSONValue(
 				decoder,
-				fieldPath,
+				append(path, pathSegment{key: key}),
+				depth,
 				fold,
 			); err != nil {
 				return err
@@ -158,14 +186,10 @@ func scanJSONValue(
 		position := 0
 
 		for decoder.More() {
-			itemPath := fmt.Sprintf(
-				"%s[%d]",
-				path,
-				position,
-			)
 			if err := scanJSONValue(
 				decoder,
-				itemPath,
+				append(path, pathSegment{index: position, isIndex: true}),
+				depth,
 				fold,
 			); err != nil {
 				return err
@@ -181,14 +205,28 @@ func scanJSONValue(
 	}
 }
 
-func joinJSONPath(
-	parent,
+func formatJSONPath(
+	parent []pathSegment,
 	key string,
 ) string {
-	if parent == "" {
-		return key
+	var b strings.Builder
+	for i, seg := range parent {
+		if seg.isIndex {
+			b.WriteByte('[')
+			b.WriteString(strconv.Itoa(seg.index))
+			b.WriteByte(']')
+		} else {
+			if i > 0 {
+				b.WriteByte('.')
+			}
+			b.WriteString(seg.key)
+		}
 	}
-	return parent + "." + key
+	if len(parent) > 0 {
+		b.WriteByte('.')
+	}
+	b.WriteString(key)
+	return b.String()
 }
 
 // foldKey returns the canonical folded form of a field name: two field names fold the same if and only if

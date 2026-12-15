@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/aoci-spec/aoci-code/internal/authoringcontract"
+	"github.com/aoci-spec/aoci-code/internal/buildinfo"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
@@ -149,6 +150,10 @@ func newIndexAgentGuideCmd() *cobra.Command {
 				}
 			}
 
+			if genCheck, genErr := config.CheckGenerationGuardReadOnly(repoRoot, buildinfo.Version); genErr == nil && genCheck.Blocked() {
+				return writeGenerationBlockedGuide(cmd, repoRoot, agentName, genCheck)
+			}
+
 			cfg, err := config.Load(
 				repoRoot,
 			)
@@ -196,6 +201,9 @@ func writeVolumeAgentGuide(cmd *cobra.Command, root string, cfg *config.Config, 
 	}
 	_, err = fmt.Fprint(cmd.OutOrStdout(), cliMessage("guide.volumes_summary",
 		guide.Stage, guide.Complete, guide.NextAction, strings.Join(guide.AffectedDomains, ",")))
+	if err == nil && guide.Governance != nil && guide.Governance.CodeDriftStatus == machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker {
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), cliMessage("governance.volumes_drift_not_evaluated", guide.Governance.CodeDriftStatusReason))
+	}
 	return err
 }
 
@@ -230,7 +238,9 @@ func buildVolumeAgentGuide(root string, cfg *config.Config, set *cognition.Set, 
 		guide.Instructions = append(instructions, guide.Instructions...)
 		applyVolumeBlockedRemediation(&guide, facts, root)
 	}
-	if bootstrap, sources := facts.DatabaseEvidenceRemediation(); bootstrap {
+	if facts.AutoBootstrapDatabaseOnMaintain() {
+		guide.Instructions = append(guide.Instructions, cliMessage("guide.volumes_instruction_maintain"))
+	} else if bootstrap, sources := facts.DatabaseEvidenceRemediation(); bootstrap {
 		guide.Commands.DatabaseBootstrap = "aoci " + machinecontract.RemediationCommandDatabaseBootstrap
 		guide.Instructions = append(guide.Instructions, cliMessage("governance.next.bootstrap_database_cognition"))
 	} else if len(sources) > 0 {
@@ -333,14 +343,44 @@ func applyVolumeBlockedRemediation(guide *volumeAgentGuide, facts *volumegoverna
 			receipt, _ := cognitiontxn.ParseReceiptName(file)
 			actions = append(actions, recoveryPendingAction(receipt.Operation, file))
 		}
-		affected := ".aoci/transactions"
 		if len(files) > 0 {
-			affected = ".aoci/transactions/" + files[0]
+			guide.Stop = &volumeGuideStopFacts{
+				AffectedAsset: ".aoci/transactions/" + files[0], Field: "transactions", RuleCode: "recovery_pending",
+				Expected: "no_pending_receipt", Actual: "pending=" + strings.Join(files, ","),
+				Cause:          cliMessage("guide.recovery_pending.cause", strings.Join(files, ", ")),
+				SafeNextAction: strings.Join(actions, " "),
+			}
+			guide.Instructions = append(guide.Instructions, actions...)
+			return
+		}
+		for _, finding := range facts.Findings {
+			if finding.Code == "recovery_pending" && finding.Cause == "pending_atomic_write" && finding.Target != "" {
+				files = append(files, finding.Target)
+				if facts.IsReceiptlessAtomicWriteTargetSettleable(finding.Target) {
+					actions = append(actions, cliMessage("guide.recovery_pending.atomic_write", finding.Target))
+				} else if facts.IsReceiptlessAtomicWriteTargetOversize(finding.Target) {
+					actions = append(actions, cliMessage("guide.recovery_pending.atomic_write_oversize", finding.Target))
+				} else if facts.IsReceiptlessAtomicWriteTargetOversizeCompanion(finding.Target) {
+					actions = append(actions, cliMessage("guide.recovery_pending.atomic_write_oversize_companion", finding.Target))
+				} else {
+					actions = append(actions, cliMessage("guide.recovery_pending.atomic_write_manual", finding.Target))
+				}
+			}
+		}
+		if len(files) > 0 {
+			guide.Stop = &volumeGuideStopFacts{
+				AffectedAsset: files[0], Field: "atomic_exchange", RuleCode: "recovery_pending",
+				Expected: "no_pending_atomic_write", Actual: "pending=" + strings.Join(files, ","),
+				Cause:          cliMessage("guide.recovery_pending.atomic_write_cause", strings.Join(files, ", ")),
+				SafeNextAction: strings.Join(actions, " "),
+			}
+			guide.Instructions = append(guide.Instructions, actions...)
+			return
 		}
 		guide.Stop = &volumeGuideStopFacts{
-			AffectedAsset: affected, Field: "transactions", RuleCode: "recovery_pending",
-			Expected: "no_pending_receipt", Actual: "pending=" + strings.Join(files, ","),
-			Cause:          cliMessage("guide.recovery_pending.cause", strings.Join(files, ", ")),
+			AffectedAsset: ".aoci/transactions", Field: "transactions", RuleCode: "recovery_pending",
+			Expected: "no_pending_receipt", Actual: "pending=",
+			Cause:          cliMessage("guide.recovery_pending.cause", ""),
 			SafeNextAction: strings.Join(actions, " "),
 		}
 		guide.Instructions = append(guide.Instructions, actions...)
@@ -560,4 +600,42 @@ func buildLegacyReadOnlyGuide(root, agent string) *volumeAgentGuide {
 			Check:   "aoci " + machinecontract.RemediationCommandAggregateCheck,
 		},
 	}
+}
+
+func writeGenerationBlockedGuide(cmd *cobra.Command, root, agent string, check config.GenerationCheck) error {
+	msg := formatCLIGenerationGuardMessage(check)
+	guide := &volumeAgentGuide{
+		Version:         agentGuideVersion,
+		Agent:           agent,
+		Mode:            agentGuideModeBlocked,
+		Stage:           machinecontract.StatusRepositoryGenerationUnsupported,
+		Complete:        false,
+		NextAction:      machinecontract.MaintainActionUpgradeAOCIBinary,
+		AffectedDomains: []string{},
+		Findings: []volumegovernance.Finding{{
+			Code:  machinecontract.StatusRepositoryGenerationUnsupported,
+			Cause: msg,
+		}},
+		Instructions: []string{msg},
+		Commands: agentGuideCommands{
+			Guide:  "aoci index agent guide --agent " + agent + " --json",
+			Verify: "aoci " + machinecontract.RemediationCommandVerify,
+			Check:  "aoci " + machinecontract.RemediationCommandAggregateCheck,
+		},
+	}
+	if err := finalizeVolumeAgentGuideRuntimeContract(guide, root); err != nil {
+		return &ExitError{Code: ExitInternal, Err: err}
+	}
+	if flagJSON {
+		encoder := json.NewEncoder(cmd.OutOrStdout())
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(guide)
+	}
+	_, err := fmt.Fprint(cmd.OutOrStdout(), cliMessage("guide.volumes_summary",
+		guide.Stage, guide.Complete, guide.NextAction, strings.Join(guide.AffectedDomains, ",")))
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), msg)
+	return err
 }

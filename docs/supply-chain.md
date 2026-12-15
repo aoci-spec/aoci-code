@@ -18,7 +18,7 @@ A signed release upload consists of exactly 16 assets:
   Scope, Apply-authorization, policy-bound Receipt, and cognition-budget machine
   contracts;
 - `SHA256SUMS.sigstore.json`, the Cosign bundle for the checksum file; and
-- `AOCI-CODE_v0.2.0-rc8.provenance.sigstore.json`, the GitHub build-provenance
+- `AOCI-CODE_v0.2.0.provenance.sigstore.json`, the GitHub build-provenance
   bundle for the 12 distributables, `SHA256SUMS`, and
   `RELEASE-MANIFEST.json`.
 
@@ -70,8 +70,8 @@ Database Evidence support uses four reviewed pure-Go direct dependencies:
 | Module | Pinned version | License | Purpose |
 | --- | --- | --- | --- |
 | `github.com/jackc/pgx/v5` | `v5.13.0` | MIT | PostgreSQL `database/sql` driver |
-| `github.com/go-sql-driver/mysql` | `v1.10.1` | MPL-2.0 | MySQL `database/sql` driver |
-| `github.com/ncruces/go-sqlite3` | `v0.37.0` | MIT | SQLite read-only catalog collector |
+| `github.com/go-sql-driver/mysql` | `v1.10.2` | MPL-2.0 | MySQL `database/sql` driver |
+| `github.com/ncruces/go-sqlite3` | `v0.38.0` | MIT | SQLite read-only catalog collector |
 | `gitcode.com/opengauss/openGauss-connector-go-pq` | `v1.0.8` + reviewed AOCI patch | MIT | openGauss `database/sql` driver; the complete patched module is carried under `third_party/` |
 
 The internal MongoDB catalog collector pins the official pure-Go
@@ -94,19 +94,19 @@ Apache-2.0 transition with residual MIT contributions and CC-BY-4.0
 documentation classification are recorded in `THIRD-PARTY-NOTICES`. All three
 server database-driver paths and the SQLite collector build with `CGO_ENABLED=0`.
 
-The SQLite collector pins `github.com/ncruces/go-sqlite3 v0.37.0` (MIT),
+The SQLite collector pins `github.com/ncruces/go-sqlite3 v0.38.0` (MIT),
 `github.com/ncruces/julianday v1.0.0` (MIT), and
-`github.com/ncruces/go-sqlite3-wasm/v6 v6.5.35401` (MIT-0 for the translation;
+`github.com/ncruces/go-sqlite3-wasm/v6 v6.7.35401` (MIT-0 for the translation;
 SQLite's original public-domain status is retained). These are three new
 modules in the release-binary union, with no CGO or system SQLite requirement.
-The selected driver also advances existing `golang.org/x/crypto` to v0.58.0,
-`x/sync` to v0.24.0, and `x/text` to v0.43.0 (all BSD-3-Clause). Extension
+The selected driver also advances existing `golang.org/x/crypto` to v0.59.0,
+`x/sync` to v0.25.0, and `x/text` to v0.44.0 (all BSD-3-Clause). Extension
 packages such as FTS are not imported by the production collector. The full
 module graph may include unlinked driver extensions and tools; the release
 license gate audits the actual six-target binary closure rather than equating
 every downloaded module with distributed code.
 Its pinned go-licenses v1.6.0 cannot identify the translation's MIT-0 text;
-the gate recognizes only v6.5.35401 with its exact reviewed LICENSE SHA-256,
+the gate recognizes only v6.7.35401 with its exact reviewed LICENSE SHA-256,
 and refuses a replacement, a different version, or different license bytes.
 Unknown licenses in other modules remain failures.
 
@@ -167,7 +167,7 @@ private key, PAT, or GPG signing key.
 Tag verification requires this exact certificate identity:
 
 ```text
-https://github.com/aoci-spec/aoci-code/.github/workflows/release.yml@refs/tags/v0.2.0-rc8
+https://github.com/aoci-spec/aoci-code/.github/workflows/release.yml@refs/tags/v0.2.0
 ```
 
 The required OIDC issuer is:
@@ -179,7 +179,7 @@ https://token.actions.githubusercontent.com
 The same workflow uses GitHub Artifact Attestations to generate SLSA build
 provenance for exactly 14 subjects: the six archives, six SBOMs,
 `SHA256SUMS`, and `RELEASE-MANIFEST.json`. The resulting bundle is uploaded as
-`AOCI-CODE_v0.2.0-rc8.provenance.sigstore.json`. Verification constrains the
+`AOCI-CODE_v0.2.0.provenance.sigstore.json`. Verification constrains the
 repository, exact workflow certificate identity, Tag ref, and Tag commit in
 addition to each subject digest.
 

@@ -181,3 +181,59 @@ func TestIndexRelocateResumesAfterCrashBetweenPublishes(t *testing.T) {
 		t.Fatal("repository must be aligned after the resume")
 	}
 }
+
+func TestIndexRelocateRefusesReceiptlessRollbackSwapBeforeSavingReceipt(t *testing.T) {
+	for _, rel := range []string{"aoci.meta.txt", "aoci.code.txt", ".aoci/baseline.json"} {
+		t.Run(rel, func(t *testing.T) {
+			root := localeSwitchFixture(t, true)
+			before := readFixtureFiles(t, root, indexRelocateFormalFiles...)
+			target := filepath.Join(root, filepath.FromSlash(rel))
+			cur := before[rel]
+			planted := []byte("PLANTED third-party bytes for " + rel + "\n")
+			intent, err := json.Marshal(map[string]string{
+				"target":          filepath.Base(target),
+				"expected_sha256": cognitiontxn.SHA256([]byte("some other version\n")),
+				"new_sha256":      cognitiontxn.SHA256(cur),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target+".aoci-cas.intent", intent, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target+".aoci-cas.swap", planted, 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			assertProtected := func(step string) {
+				t.Helper()
+				after := readFixtureFiles(t, root, indexRelocateFormalFiles...)
+				for path, want := range before {
+					if !bytes.Equal(after[path], want) {
+						t.Fatalf("%s modified %s (planted=%v)", step, path, bytes.Equal(after[path], planted))
+					}
+				}
+				for _, suffix := range []string{".aoci-cas.intent", ".aoci-cas.swap"} {
+					if _, err := os.Lstat(target + suffix); err != nil {
+						t.Fatalf("%s removed %s%s: %v", step, rel, suffix, err)
+					}
+				}
+				if entries, err := os.ReadDir(filepath.Join(root, ".aoci", "transactions")); err == nil {
+					for _, e := range entries {
+						if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+							t.Fatalf("%s left pending transaction receipt %s", step, e.Name())
+						}
+					}
+				}
+			}
+
+			for _, step := range []string{"fresh apply", "apply again", "resume"} {
+				code, _, output := runIndexRelocate(t, root)
+				if code == 0 {
+					t.Fatalf("%s must refuse planted rollback swap on %s: %s", step, rel, output)
+				}
+				assertProtected(step)
+			}
+		})
+	}
+}

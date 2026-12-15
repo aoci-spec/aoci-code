@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
@@ -38,7 +39,7 @@ func init() {
 			}
 			cfg, err := config.Load(root)
 			if err != nil {
-				return &ExitError{Code: ExitConfig, Msg: err.Error()}
+				return &ExitError{Code: ExitConfig, Msg: err.Error(), Err: err}
 			}
 			if flagJSON {
 				return writePlannerJSON(cmd, cfg)
@@ -63,7 +64,7 @@ func init() {
 			}
 			cfg, err := config.Load(root)
 			if err != nil {
-				return &ExitError{Code: ExitConfig, Msg: err.Error()}
+				return &ExitError{Code: ExitConfig, Msg: err.Error(), Err: err}
 			}
 
 			value, ok := configValue(cfg, args[0], flagJSON)
@@ -73,7 +74,7 @@ func init() {
 					Msg: cliMessage(
 						"config.unknown_key",
 						args[0],
-						"exclude_dirs/exclude_root_dirs/sensitive_name_rules/exclude_files/curation_exclude/index_path/locale/hook_strict/ledger_enabled/installed_agents/automation_mode/cognition_refresh_threshold/overview_delivery.chunk_tokens/code_cognition_batch_entries/maintain_transport_budget_bytes/code_cognition_parallel_batches/human_approval_channel",
+						"exclude_dirs/exclude_root_dirs/sensitive_name_rules/recurse_submodules/exclude_files/curation_exclude/index_path/locale/hook_strict/ledger_enabled/installed_agents/automation_mode/cognition_refresh_threshold/overview_delivery.chunk_tokens/code_cognition_batch_entries/maintain_transport_budget_bytes/code_cognition_parallel_batches/human_approval_channel",
 					),
 				}
 			}
@@ -96,7 +97,7 @@ func init() {
 			}
 			cfg, err := config.LoadBase(root)
 			if err != nil {
-				return &ExitError{Code: ExitConfig, Msg: err.Error()}
+				return &ExitError{Code: ExitConfig, Msg: err.Error(), Err: err}
 			}
 
 			key, value := args[0], args[1]
@@ -132,6 +133,12 @@ func init() {
 					return &ExitError{Code: ExitConfig, Msg: cliMessage("config.bad_sensitive_name_rules", value)}
 				}
 				cfg.SensitiveNameRules = value
+			case "recurse_submodules":
+				parsed, parseErr := parseBool(value)
+				if parseErr != nil {
+					return &ExitError{Code: ExitConfig, Msg: parseErr.Error()}
+				}
+				cfg.RecurseSubmodules = parsed
 			case "exclude_files":
 				cfg.ExcludeFiles = splitCSV(value)
 			case "curation_exclude":
@@ -156,6 +163,12 @@ func init() {
 				// it too, so the common Save below is skipped for this key.
 				committed, outcome, switchErr := applyLocaleSwitch(root, value)
 				if switchErr != nil {
+					if errors.Is(switchErr, afs.ErrLockTimeout) {
+						return &ExitError{Code: ExitConfig, MachineCode: "config", Msg: formatCLILockTimeoutMessage(switchErr), renderedLocale: textassets.ActiveLocale()}
+					}
+					if errors.Is(switchErr, cognitiontxn.ErrPendingAtomicWrite) {
+						return &ExitError{Code: ExitConfig, MachineCode: "recovery_pending", Msg: switchErr.Error(), renderedLocale: textassets.ActiveLocale()}
+					}
 					if strings.HasPrefix(switchErr.Error(), "locale_switch_") {
 						return &ExitError{Code: ExitConfig, Msg: cliMessage("locale.switch_failed", switchErr)}
 					}
@@ -269,7 +282,7 @@ func init() {
 					Msg: cliMessage(
 						"config.unknown_key",
 						key,
-						"exclude_dirs/exclude_root_dirs/sensitive_name_rules/exclude_files/curation_exclude/index_path/locale/hook_strict/ledger_enabled/automation_mode/cognition_refresh_threshold/overview_delivery.chunk_tokens/code_cognition_batch_entries/maintain_transport_budget_bytes/code_cognition_parallel_batches/human_approval_channel",
+						"exclude_dirs/exclude_root_dirs/sensitive_name_rules/recurse_submodules/exclude_files/curation_exclude/index_path/locale/hook_strict/ledger_enabled/automation_mode/cognition_refresh_threshold/overview_delivery.chunk_tokens/code_cognition_batch_entries/maintain_transport_budget_bytes/code_cognition_parallel_batches/human_approval_channel",
 					),
 				}
 			}
@@ -388,6 +401,8 @@ func configValue(cfg *config.Config, key string, jsonMode bool) (any, bool) {
 		// The effective rule set: an absent key is v1, so an old repository
 		// answers v1 rather than an empty string.
 		return afs.NormalizeSensitiveNameRules(cfg.SensitiveNameRules), true
+	case "recurse_submodules":
+		return cfg.RecurseSubmodules, true
 	case "exclude_files":
 		if jsonMode {
 			return cfg.ExcludeFiles, true

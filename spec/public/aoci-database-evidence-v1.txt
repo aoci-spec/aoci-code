@@ -84,10 +84,14 @@ field.
 Every server collection uses one connection and one repeatable-read, read-only
 transaction with context cancellation and explicit timeouts. Production query
 text is centralized in the engine-specific query inventories under
-internal/dbevidence. Except for engine version, compatibility mode, and
+internal/dbevidence. Except for database identity, engine version, compatibility mode, and
 case-semantics facts, queries are limited to information_schema and the
 necessary PostgreSQL or openGauss pg_catalog objects. Collectors never query a
 user table, read rows, count rows, sample values, or execute DDL/DML.
+
+PostgreSQL compares current_database() with the declared database name before
+reading table metadata. A mismatch makes source inspect, snapshot, and live
+verify fail. The last saved Evidence and accepted Baseline remain available.
 
 SQLite uses one deferred read-only transaction over mode=ro with query_only
 and trusted_schema disabled. An authorizer permits only catalog reads and
@@ -142,6 +146,9 @@ VERSION() selects two queries of the inventory; everything else is shared by
 every supported release. The CHECK constraint query runs only from 8.0.16,
 where information_schema.CHECK_CONSTRAINTS exists; an older server parses a
 CHECK clause and stores nothing, so its empty check list is the exact fact.
+If a selected table has a NOT ENFORCED CHECK, collection fails with
+unsupported_catalog_feature (catalog_query_checks_mysql_check_not_enforced)
+before producing Evidence. CHECKs on excluded tables do not block collection.
 The index query reads STATISTICS.EXPRESSION from 8.0.13 and
 STATISTICS.IS_VISIBLE from 8.0.0; an older server runs a projection of the
 same shape that records NULL and YES, which is all it can have. Canonical
@@ -181,16 +188,21 @@ constraints and indexes sort by name; key/FK columns and index elements retain
 ordinal order; partition children sort by canonical identity; partition
 definitions sort by ordinal. Nil repeated collections encode as empty arrays.
 Catalog text preserves engine syntax, trims surrounding whitespace, and folds
-CRLF to LF, except for MySQL column defaults. MySQL COLUMN_DEFAULT can contain
-an unquoted literal value; default_expression preserves that exact UTF-8 value,
-including surrounding whitespace and CRLF. It is never rewritten or quoted by
-a SQL parser or heuristic.
+CRLF to LF. PostgreSQL and openGauss keep the internal bytes of catalog-rendered
+column defaults and CHECK expressions and trim surrounding whitespace.
+SQLite column defaults preserve all bytes inside quoted strings and quoted
+identifiers.
+In SQL layout and comments, a run of CR before LF folds to one LF.
+MySQL COLUMN_DEFAULT can contain an unquoted literal value. Its
+default_expression preserves that exact UTF-8 value, including surrounding
+whitespace and CRLF. It is never rewritten or quoted by a SQL parser or heuristic.
 
-Previously saved MySQL Evidence remains readable with its existing bytes and
-digests. A fresh capture corrects an affected default, changing its columns,
-table, and source fingerprints through the existing snapshot/accept workflow.
+Previously saved PostgreSQL, openGauss, MySQL, and SQLite Evidence remains
+readable with its existing bytes and digests. A fresh capture corrects an
+affected default or CHECK expression, changing its component, table, and source
+fingerprints through the existing snapshot/accept workflow.
 No JSON field or version changes. A pre-fix binary rejects newly saved Evidence
-containing a preserved default that its canonicalizer would trim or fold, as
+containing a preserved value that its canonicalizer would trim or fold, as
 non-canonical Evidence. Use the corrected binary on every host reading that
 source; an in-flight authoring batch bound to earlier Evidence must be replanned
 when its Evidence changes. No saved Evidence or accepted Baseline is rewritten
@@ -259,6 +271,12 @@ username, IP, DSN, credentials, capture time, row counts, sizes, statistics,
 sample values, and last-update times never enter canonical evidence.
 
 6. Fingerprints and Snapshot
+
+PostgreSQL uses a transaction-local search_path of pg_catalog when rendering
+types and expressions. A reader's search_path therefore does not change the
+table or source fingerprint. Earlier Evidence can contain unqualified names.
+Live verify may report those tables as changed until the operator reviews and
+accepts the new Snapshot.
 
 table_evidence_sha256 is lower-case SHA-256 over the exact canonical Table
 Evidence bytes, including the trailing LF. Seven component SHA-256 values bind

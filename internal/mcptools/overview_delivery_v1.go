@@ -101,8 +101,9 @@ type overviewCheckpointEnvelope struct {
 	// DeliveryPlan is what a fresh complete delivery of the requested scope
 	// would transport; HostCapacity is the server session's capacity verdict
 	// and what a compaction reload of that scope would get (#114).
-	DeliveryPlan *overviewDeliveryPlan `json:"delivery_plan,omitempty"`
-	HostCapacity *hostCapacityFacts    `json:"host_capacity,omitempty"`
+	DeliveryPlan      *overviewDeliveryPlan `json:"delivery_plan,omitempty"`
+	HostCapacity      *hostCapacityFacts    `json:"host_capacity,omitempty"`
+	GenerationWarning string                `json:"generation_warning,omitempty"`
 }
 
 // overviewCheckpointProof retains only the verdicts needed by a checkpoint.
@@ -169,13 +170,13 @@ func (session *cognitionRefreshSession) recordCheckpointProof(owner volumeDelive
 }
 
 func renderOverviewCheckpoint(assessment cognitionRefreshAssessment, input overviewIn, fullScope bool,
-	probe *cognitionProbe, probeResult *cognitionProbeResult, plan *overviewDeliveryPlan, capacity *hostCapacityFacts) string {
+	probe *cognitionProbe, probeResult *cognitionProbeResult, plan *overviewDeliveryPlan, capacity *hostCapacityFacts, generationWarning string) string {
 	envelope := overviewCheckpointEnvelope{
 		RequestMode: overviewRequestCheckOnly, DeliveryMode: overviewDeliveryCheckpoint,
 		FullTextIncluded: false, Reason: "explicit_check_only",
 		ServerDeliveryComplete: true, HostDeliveryStatus: hostDeliveryIncomplete,
 		Assessment: assessment, CognitionProbe: probe, ProbeResult: probeResult,
-		DeliveryPlan: plan, HostCapacity: capacity,
+		DeliveryPlan: plan, HostCapacity: capacity, GenerationWarning: generationWarning,
 	}
 	if cognitionStateV2Requested(input) {
 		attestation := overviewAttestationResult{
@@ -231,6 +232,7 @@ type overviewRenderContext struct {
 	ContentBytes      int
 	EntryCount        int
 	SectionCount      int
+	SectionRoot       string
 	EstimatedTokens   int
 	Receipt           cognitionReceipt
 	Assessment        cognitionRefreshAssessment
@@ -259,10 +261,11 @@ type overviewRenderContext struct {
 	// objects, and the current digest sequence a passing proof anchors the
 	// base at. FallbackReason names why a delta_since request answered the
 	// complete scope instead.
-	Delta          *overviewDeltaFacts
-	DeltaChallenge *overviewChallenge
-	Anchor         *overviewDeltaBase
-	FallbackReason string
+	Delta             *overviewDeltaFacts
+	DeltaChallenge    *overviewChallenge
+	Anchor            *overviewDeltaBase
+	FallbackReason    string
+	GenerationWarning string
 }
 
 type preparedOverview struct {
@@ -448,7 +451,7 @@ func renderOverviewDelivery(ctx overviewRenderContext, input overviewIn, chunkTo
 		if ctx.Delta != nil {
 			facts.DeliveryMode = overviewDeliveryDelta
 		}
-		facts.FullTextIncluded = true
+		facts.FullTextIncluded = ctx.Delta == nil
 		metadata := renderOverviewMetadata(
 			ctx, challenge, facts, framed, attestation, false, false,
 			cognitionStateV2Requested(input),
@@ -561,6 +564,9 @@ func renderOverviewMetadata(
 		formatChallengeOrdinals(challenge.Ordinals), len(challenge.Ordinals),
 		level.Level, level.State, fullScopeReliable(receipt, reliable),
 	)
+	if facts.DeliveryMode == overviewDeliveryFull && ctx.SectionRoot != "" {
+		fmt.Fprintf(&builder, "section_root: %s\n", ctx.SectionRoot)
+	}
 	if includeCognitionLevelMessage {
 		builder.WriteString(renderOverviewCognitionLevelMessage(level))
 	}
@@ -605,6 +611,9 @@ func renderOverviewMetadata(
 	// comes from a service process about to be outdated.
 	if serviceBinaryReplacedOnDisk() {
 		builder.WriteString("service_binary_replaced_on_disk: true\n")
+	}
+	if ctx.GenerationWarning != "" {
+		fmt.Fprintf(&builder, "generation_warning: %s\n", overviewMetadataLineValue(ctx.GenerationWarning))
 	}
 	fmt.Fprintf(&builder, "%s: %s\n", receiptLabel, receiptJSON)
 	return builder.String()
@@ -714,6 +723,9 @@ func renderOverviewChunk(
 	}
 	if chunkIndex == 0 {
 		metadata["runtime_repository_root"] = ctx.Root
+		if ctx.Delta == nil && ctx.SectionRoot != "" {
+			metadata["section_root"] = ctx.SectionRoot
+		}
 		metadata["entry_count"] = ctx.EntryCount
 		metadata["section_count"] = ctx.SectionCount
 		metadata["estimated_tokens"] = ctx.EstimatedTokens
@@ -723,6 +735,9 @@ func renderOverviewChunk(
 		metadata["governance_aligned"] = ctx.Assessment.Semantic.GovernanceAligned
 		if ctx.FallbackReason != "" {
 			metadata["fallback_reason"] = ctx.FallbackReason
+		}
+		if ctx.GenerationWarning != "" {
+			metadata["generation_warning"] = ctx.GenerationWarning
 		}
 		if ctx.Delta != nil {
 			ctx.Delta.chunkMetadata(metadata)
@@ -828,9 +843,37 @@ func encodeOverviewCursor(identity string, chunkTokens, nextOrdinal int, previou
 	return identity + ":" + strconv.Itoa(chunkTokens) + ":" + strconv.Itoa(nextOrdinal) + ":" + previousSHA
 }
 
+func isLowerHex(value string, exactLen int) bool {
+	if len(value) != exactLen {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidOverviewV1CursorSyntax(cursor string) bool {
+	if cursor == "start" {
+		return true
+	}
+	parts := strings.Split(cursor, ":")
+	if len(parts) != 4 || !isLowerHex(parts[0], 64) || !isLowerHex(parts[3], 64) {
+		return false
+	}
+	if _, err := strconv.Atoi(parts[1]); err != nil {
+		return false
+	}
+	ordinal, err := strconv.Atoi(parts[2])
+	return err == nil && ordinal >= 1
+}
+
 func decodeOverviewCursor(cursor, currentIdentity string, currentTokens int) (int, string, error) {
 	parts := strings.Split(cursor, ":")
-	if len(parts) != 4 {
+	if len(parts) != 4 || !isLowerHex(parts[0], 64) {
 		return 0, "", fmt.Errorf("overview_cursor_invalid")
 	}
 	if parts[0] != currentIdentity {
@@ -844,7 +887,7 @@ func decodeOverviewCursor(cursor, currentIdentity string, currentTokens int) (in
 		return 0, "", fmt.Errorf("overview_chunk_tokens_changed")
 	}
 	ordinal, err := strconv.Atoi(parts[2])
-	if err != nil || ordinal < 1 || len(parts[3]) != 64 {
+	if err != nil || ordinal < 1 || !isLowerHex(parts[3], 64) {
 		return 0, "", fmt.Errorf("overview_cursor_invalid")
 	}
 	return ordinal, parts[3], nil

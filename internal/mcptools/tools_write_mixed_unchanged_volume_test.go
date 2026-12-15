@@ -671,7 +671,7 @@ func TestMixedBatchUnchangedVolumeThirdPartyDriftBeforeBaselineFailsClosed(t *te
 			if recovered.Status != autoStatusApplied || !recovered.Aligned || !recovered.FormalWritesStarted {
 				t.Fatalf("replay after restoring %s must recover cleanly with formal_writes_started=true: %s", tc.unchangedRel, recoveredRaw)
 			}
-			if recovered.NextAction != mcpContract(textassets.ContractMaintainActionApplyFinalProof) {
+			if recovered.NextAction != mcpContract(textassets.ContractMaintainActionApplyFinalProofDatabase) {
 				t.Fatalf("recovery replay that published Baseline must return final-proof wording, not zero-write wording: %q", recovered.NextAction)
 			}
 			pendingAfter, err := cognitiontxn.Pending(root)
@@ -727,7 +727,7 @@ func TestReplayAndFingerprintOnlyApplyReportBaselinePublicationTruthfully(t *tes
 			t.Fatalf("replay publishing Baseline must report formal_writes_started=true: status=%q aligned=%v formal=%v next=%q",
 				replay.Status, replay.Aligned, replay.FormalWritesStarted, replay.NextAction)
 		}
-		if replay.NextAction != mcpContract(textassets.ContractMaintainActionApplyFinalProof) {
+		if replay.NextAction != mcpContract(textassets.ContractMaintainActionApplyFinalProofDatabase) {
 			t.Fatalf("replay that wrote Baseline must return final-proof wording, got %q", replay.NextAction)
 		}
 

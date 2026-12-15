@@ -344,24 +344,53 @@ def group_a():
     else:
         record(g, "A1.replayed-cursor", "FAIL", t[:200])
 
-    # A2: tampered ordinal inside the cursor
+    # A2: tampered ordinal inside the cursor (switched to another chunk's ordinal)
     parts = cur2.split(":")
-    # V2 wraps the legacy payload with a session id and MAC. Mutating the
-    # payload must fail without repairing/re-signing its authentication.
     v2 = parts[0] == "v2"
-    ordinal_offset, sha_offset = (4, 5) if v2 else (2, 3)
+    ordinal_offset = 2 if v2 else 2
     ordinal_parts = parts.copy()
-    ordinal_parts[ordinal_offset] = str(int(parts[ordinal_offset]) + 37)
+    # Use chunk 2's first_entry_ordinal (a real other chunk's ordinal; cur2 targets chunk 3).
+    other_ord = m2.get("first_entry_ordinal")
+    ordinal_parts[ordinal_offset] = str(other_ord if other_ord and str(other_ord) != parts[ordinal_offset] else int(parts[ordinal_offset]) + 37)
     bad_ord = ":".join(ordinal_parts)
     t, err = text_of(s.call("aoci_overview", {"cursor": bad_ord}))
-    record(g, "A2.tampered-ordinal", "PASS" if is_rejection(t, err) else "FAIL", t[:150])
+    a2_ok = is_rejection(t, err) and (not v2 or "overview_cursor_chain_mismatch" in t)
+    record(g, "A2.tampered-ordinal", "PASS" if a2_ok else "FAIL", t[:150])
 
-    # A3: tampered previous-chunk sha
-    sha_parts = parts.copy()
-    sha_parts[sha_offset] = "0" * 64
-    bad_sha = ":".join(sha_parts)
-    t, err = text_of(s.call("aoci_overview", {"cursor": bad_sha}))
-    record(g, "A3.tampered-prev-sha", "PASS" if is_rejection(t, err) else "FAIL", t[:150])
+    # A3: v2 tamper coverage (delivery_id flip, mac flip, truncated, extra segment,
+    # legacy 7-part v2 shape); v1 tampered previous-chunk sha.
+    if v2:
+        id_parts = parts.copy()
+        id_parts[1] = id_parts[1][:-1] + ("0" if id_parts[1][-1] != "0" else "1")
+        mac_parts = parts.copy()
+        mac_parts[3] = mac_parts[3][:-1] + ("0" if mac_parts[3][-1] != "0" else "1")
+        legacy_7part = f"v2:{parts[1]}:{m2['index_sha256']}:{m2['chunk_tokens']}:{parts[2]}:{m2['chunk_sha256']}:{'0'*64}"
+        a3_cases = [
+            ("id_flip", ":".join(id_parts), "overview_session_unavailable_restart_required"),
+            ("mac_flip", ":".join(mac_parts), "overview_cursor_chain_mismatch"),
+            ("uppercase_mac", ":".join([parts[0], parts[1], parts[2], parts[3].upper()]), "overview_cursor_invalid"),
+            ("uppercase_prefix", "V2:" + cur2[3:], "overview_cursor_invalid"),
+            ("leading_space", " " + cur2, "overview_cursor_invalid"),
+            ("truncated", ":".join(parts[:-1]), "overview_cursor_invalid"),
+            ("extra_segment", cur2 + ":extra", "overview_cursor_invalid"),
+            ("legacy_7part", legacy_7part, "overview_cursor_invalid"),
+        ]
+        a3_failed = []
+        if len(cur2) > 60:
+            a3_failed.append(f"len({len(cur2)}>60)")
+        for cname, bad_cur, want_code in a3_cases:
+            ct, cerr = text_of(s.call("aoci_overview", {"cursor": bad_cur}))
+            if not (is_rejection(ct, cerr) and want_code in ct):
+                a3_failed.append(f"{cname}({ct[:60]})")
+        record(g, "A3.tampered-prev-sha", "PASS" if not a3_failed else "FAIL",
+               f"v2 compact cursor (len={len(cur2)}<=60) rejected id_flip, mac_flip, uppercase_mac, uppercase_prefix, leading_space, truncated, extra_segment, legacy_7part"
+               if not a3_failed else f"failed={a3_failed}")
+    else:
+        sha_parts = parts.copy()
+        sha_parts[3] = "0" * 64
+        bad_sha = ":".join(sha_parts)
+        t, err = text_of(s.call("aoci_overview", {"cursor": bad_sha}))
+        record(g, "A3.tampered-prev-sha", "PASS" if is_rejection(t, err) else "FAIL", t[:150])
 
     # A4: v2 state is intentionally ephemeral and must reject after restart.
     # Legacy v1 remains reconstructable with live governance validation.
@@ -370,8 +399,8 @@ def group_a():
     mx, bx = meta_and_body(t)
     if v2:
         rejected = bx is None and is_rejection(t, err) and "overview_session_unavailable_restart_required" in t
-        # Keep the old wire compatibility promise under the same safety scenario.
-        legacy_cursor = ":".join(parts[2:6])
+        # Keep the old v1 wire compatibility promise using chunk 2's public receipt fields.
+        legacy_cursor = f"{m2['index_sha256']}:{m2['chunk_tokens']}:{parts[2]}:{m2['chunk_sha256']}"
         legacy_text, legacy_err = text_of(s2.call("aoci_overview", {"cursor": legacy_cursor}))
         legacy_meta, legacy_body = meta_and_body(legacy_text)
         original_text, original_err = text_of(s.call("aoci_overview", {"cursor": cur2}))
@@ -475,6 +504,209 @@ def group_a():
     record(g, "A7.confirmation-needs-the-chain-sent", "PASS" if not failed else "FAIL",
            "a confirmation counts only for a body sent to its end since the last fresh request"
            if not failed else f"failed={failed} replayed={replayed.get('host_delivery_status')}/{replayed.get('server_delivery_complete')}")
+
+    # A8: #236 — a server-rejected continuation cursor (1-char HMAC mismatch)
+    # on an open compaction reload must not poison the next fresh compaction
+    # declaration into capacity_stop; a subsequent fault-free interruption
+    # still trips capacity_stop.
+    s = Session(REAL)
+    first_a8_text, first_a8_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a8-compact-1"}))
+    first_a8, _ = meta_and_body(first_a8_text)
+    cur_a8 = (first_a8 or {}).get("next_cursor") or ""
+    bad_cur_a8 = cur_a8[:-1] + ("0" if cur_a8[-1:] != "0" else "1") if cur_a8 else ""
+    bad_text, bad_err = text_of(s.call("aoci_overview", {"cursor": bad_cur_a8}))
+    second_a8_text, second_a8_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a8-compact-2"}))
+    second_a8, _ = meta_and_body(second_a8_text)
+    third_a8_text, third_a8_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a8-compact-3"}))
+    third_a8 = parse_kv(third_a8_text)
+    s.close()
+    a8_checks = {
+        "first_chunked": not first_a8_err and first_a8 is not None and first_a8.get("continuation_required") is True and bool(cur_a8),
+        "bad_cursor_rejected": is_rejection(bad_text, bad_err) and "overview_cursor_chain_mismatch" in bad_text,
+        "ev2_delivers_normally": not second_a8_err and second_a8 is not None and second_a8.get("chunk_index") == 1
+                                 and second_a8.get("delivery_mode") == "chunked_full",
+        "fault_free_ev3_still_stops": not third_a8_err and third_a8.get("delivery_mode") == "capacity_stop"
+                                      and third_a8.get("fallback_reason") == "host_context_capacity_exceeded",
+    }
+    a8_failed = [name for name, ok in a8_checks.items() if not ok]
+    record(g, "A8.cursor-rejection-does-not-trigger-capacity-stop", "PASS" if not a8_failed else "FAIL",
+           "bad cursor exempts only the damaged reload; fault-free interruption still stops"
+           if not a8_failed else f"failed={a8_failed} bad={bad_text[:80]} ev2={second_a8_text[:80]} ev3={third_a8_text[:80]}")
+
+    # A9: #236 termination bound — an owner gets at most one damaged-reload
+    # exemption between proven completions. Repeating the bad-cursor-then-compact
+    # sequence on ev1 and ev2 must still stop at capacity_stop on ev3.
+    s = Session(REAL)
+    first_a9_text, first_a9_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a9-compact-1"}))
+    first_a9, _ = meta_and_body(first_a9_text)
+    cur1_a9 = (first_a9 or {}).get("next_cursor") or ""
+    bad1_a9 = cur1_a9[:-1] + ("0" if cur1_a9[-1:] != "0" else "1") if cur1_a9 else ""
+    bad1_text, bad1_err = text_of(s.call("aoci_overview", {"cursor": bad1_a9}))
+    second_a9_text, second_a9_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a9-compact-2"}))
+    second_a9, _ = meta_and_body(second_a9_text)
+    cur2_a9 = (second_a9 or {}).get("next_cursor") or ""
+    bad2_a9 = cur2_a9[:-1] + ("0" if cur2_a9[-1:] != "0" else "1") if cur2_a9 else ""
+    bad2_text, bad2_err = text_of(s.call("aoci_overview", {"cursor": bad2_a9}))
+    third_a9_text, third_a9_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a9-compact-3"}))
+    third_a9 = parse_kv(third_a9_text)
+    s.close()
+    a9_checks = {
+        "first_chunked": not first_a9_err and first_a9 is not None and first_a9.get("continuation_required") is True and bool(cur1_a9),
+        "ev1_bad_cursor_rejected": is_rejection(bad1_text, bad1_err) and "overview_cursor_chain_mismatch" in bad1_text,
+        "ev2_exempt_delivers": not second_a9_err and second_a9 is not None and second_a9.get("chunk_index") == 1
+                               and second_a9.get("delivery_mode") == "chunked_full" and bool(cur2_a9),
+        "ev2_bad_cursor_rejected": is_rejection(bad2_text, bad2_err) and "overview_cursor_chain_mismatch" in bad2_text,
+        "second_damaged_ev3_stops": not third_a9_err and third_a9.get("delivery_mode") == "capacity_stop"
+                                    and third_a9.get("fallback_reason") == "host_context_capacity_exceeded",
+    }
+    a9_failed = [name for name, ok in a9_checks.items() if not ok]
+    record(g, "A9.second-damaged-reload-still-triggers-capacity-stop", "PASS" if not a9_failed else "FAIL",
+           "exemption is bounded to one damaged reload per proven completion; second damaged reload stops"
+           if not a9_failed else f"failed={a9_failed} ev2={second_a9_text[:80]} ev3={third_a9_text[:80]}")
+
+    # A10: t19 — alternating a damaged reload with a fully served reload whose
+    # attestation is wrong and end_marker_observed=false must NOT re-arm the
+    # exemption; it must reach capacity_stop in finite steps.
+    s = Session(REAL)
+    a10_stopped = False
+    a10_failed_reasons = []
+    a10_proofs_scored = 0
+    a10_trace = []
+    for rnd in range(1, 5):
+        e_text, e_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": f"a10-d-{rnd}"}))
+        if e_err:
+            a10_failed_reasons.append(f"d{rnd}_err={e_text[:80]}")
+            break
+        e_kv = parse_kv(e_text)
+        if e_kv.get("delivery_mode") == "capacity_stop":
+            a10_stopped = True
+            a10_trace.append(f"d{rnd}:STOP")
+            break
+        e_meta, _ = meta_and_body(e_text)
+        cur = (e_meta or {}).get("next_cursor") or ""
+        if not cur:
+            a10_failed_reasons.append(f"d{rnd}_no_cursor")
+            break
+        bad = cur[:-1] + ("0" if cur[-1:] != "0" else "1")
+        bad_t, bad_err = text_of(s.call("aoci_overview", {"cursor": bad}))
+        if not (is_rejection(bad_t, bad_err) and "overview_cursor_chain_mismatch" in bad_t):
+            a10_failed_reasons.append(f"d{rnd}_bad_cursor={bad_t[:80]}")
+            break
+        a10_trace.append(f"d{rnd}:dmg")
+
+        f_text, f_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": f"a10-f-{rnd}"}))
+        if f_err:
+            a10_failed_reasons.append(f"f{rnd}_err={f_text[:80]}")
+            break
+        f_kv = parse_kv(f_text)
+        if f_kv.get("delivery_mode") == "capacity_stop":
+            a10_stopped = True
+            a10_trace.append(f"f{rnd}:STOP")
+            break
+        f_meta, _ = meta_and_body(f_text)
+        if not f_meta:
+            a10_failed_reasons.append(f"f{rnd}_no_meta")
+            break
+        last_meta = f_meta
+        cur = last_meta.get("next_cursor") or ""
+        hops = 0
+        while cur and hops < 16:
+            nt, nt_err = text_of(s.call("aoci_overview", {"cursor": cur}))
+            nm, _ = meta_and_body(nt)
+            if nt_err or not nm:
+                a10_failed_reasons.append(f"f{rnd}_hop{hops}_err={nt[:80]}")
+                break
+            last_meta = nm
+            cur = nm.get("next_cursor") or ""
+            hops += 1
+        if a10_failed_reasons:
+            break
+        if not last_meta.get("completed"):
+            a10_failed_reasons.append(f"f{rnd}_not_completed")
+            break
+        ords = last_meta.get("challenge_ordinals") or []
+        if isinstance(ords, str):
+            ords = [int(x) for x in ords.replace("[", "").replace("]", "").replace(",", " ").split() if x.isdigit()]
+        if not ords:
+            a10_failed_reasons.append(f"f{rnd}_no_challenge_ordinals")
+            break
+        entry_count = int(last_meta.get("challenge_entry_count") or f_meta.get("entry_count") or 0)
+        est_tokens = int(f_meta.get("estimated_tokens") or 0)
+        wrong_answers = [
+            {"ordinal": int(o), "object_identity": "code:wrong.go", "tag": "CD5T", "core_f": "wrong answer"}
+            for o in ords
+        ]
+        proof_text, proof_err = text_of(s.call("aoci_overview", {
+            "host_delivery_confirmation": {
+                "version": "overview-delivery-receipt/v1",
+                "body_sha256": f_meta.get("body_sha256", ""),
+                "body_bytes": int(f_meta.get("body_utf8_bytes") or 0),
+                "end_marker_observed": False,
+            },
+            "model_cognition_attestation": {
+                "version": "model-cognition-attestation/v1",
+                "index_sha256": last_meta.get("challenge_index_sha256") or last_meta.get("index_sha256", ""),
+                "entry_sequence_sha256": last_meta.get("challenge_entry_sequence_sha256", ""),
+                "entry_count": entry_count,
+                "challenge_digest": last_meta.get("challenge_digest", ""),
+                "reported_entry_count": entry_count,
+                "reported_estimated_tokens": est_tokens,
+                "coverage_percent": 100,
+                "system_mastery_percent": 10,
+                "confidence_percent": 10,
+                "truncation_detected": False,
+                "unseen_sections": [],
+                "uncertainty_reasons": [],
+                "challenge_answers": wrong_answers,
+            },
+        }))
+        proof_kv = parse_kv(proof_text)
+        if proof_err or proof_kv.get("delivery_mode") != "attestation" or \
+                proof_kv.get("host_delivery_status") != "host_delivery_incomplete" or \
+                proof_kv.get("model_attestation") != "fail":
+            a10_failed_reasons.append(
+                f"f{rnd}_proof_rejected(err={proof_err},mode={proof_kv.get('delivery_mode')},"
+                f"host={proof_kv.get('host_delivery_status')},att={proof_kv.get('model_attestation')}): {proof_text[:100]}"
+            )
+            break
+        a10_proofs_scored += 1
+        a10_trace.append(f"f{rnd}:failed_proof")
+    s.close()
+    a10_ok = a10_stopped and not a10_failed_reasons and a10_proofs_scored >= 1
+    record(g, "A10.failed-proof-does-not-rearm-exemption", "PASS" if a10_ok else "FAIL",
+           f"stopped in finite steps after {a10_proofs_scored} scored failed proof(s): {' '.join(a10_trace)}"
+           if a10_ok else f"stopped={a10_stopped} proofs={a10_proofs_scored} reasons={a10_failed_reasons} trace={' '.join(a10_trace)}")
+
+    # A11: 1-char damage in the v2 delivery-ID segment (rejected with
+    # overview_session_unavailable_restart_required) still exempts the next
+    # compaction reload, while a subsequent fault-free interruption stops.
+    s = Session(REAL)
+    first_a11_text, first_a11_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a11-compact-1"}))
+    first_a11, _ = meta_and_body(first_a11_text)
+    cur_a11 = (first_a11 or {}).get("next_cursor") or ""
+    parts_a11 = cur_a11.split(":")
+    bad_id_a11 = ""
+    if len(parts_a11) == 4 and parts_a11[1]:
+        parts_a11[1] = parts_a11[1][:-1] + ("0" if parts_a11[1][-1] != "0" else "1")
+        bad_id_a11 = ":".join(parts_a11)
+    bad_id_text, bad_id_err = text_of(s.call("aoci_overview", {"cursor": bad_id_a11}))
+    ev2_a11_text, ev2_a11_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a11-compact-2"}))
+    ev2_a11, _ = meta_and_body(ev2_a11_text)
+    ev3_a11_text, ev3_a11_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a11-compact-3"}))
+    ev3_a11 = parse_kv(ev3_a11_text)
+    s.close()
+    a11_checks = {
+        "first_chunked": not first_a11_err and first_a11 is not None and first_a11.get("continuation_required") is True and bool(bad_id_a11),
+        "id_flip_rejected": is_rejection(bad_id_text, bad_id_err) and "overview_session_unavailable_restart_required" in bad_id_text,
+        "ev2_delivers": not ev2_a11_err and ev2_a11 is not None and ev2_a11.get("chunk_index") == 1
+                        and ev2_a11.get("delivery_mode") == "chunked_full",
+        "ev3_fault_free_stops": not ev3_a11_err and ev3_a11.get("delivery_mode") == "capacity_stop"
+                                and ev3_a11.get("fallback_reason") == "host_context_capacity_exceeded",
+    }
+    a11_failed = [name for name, ok in a11_checks.items() if not ok]
+    record(g, "A11.damaged-delivery-id-segment-exempts-next-reload", "PASS" if not a11_failed else "FAIL",
+           "damaged delivery-id segment exempts ev2; fault-free ev3 still stops"
+           if not a11_failed else f"failed={a11_failed} bad={bad_id_text[:80]} ev2={ev2_a11_text[:80]} ev3={ev3_a11_text[:80]}")
 
 # ================================================================ GROUP B (+A5)
 def group_b():
@@ -727,11 +959,309 @@ def group_c():
                 recovered = True; break
             time.sleep(8.0 if lock_window else 0.3)
         al, v = fixture_aligned(fx)
-        if not (al and recovered):
-            wedged.append(f"it{it}: aligned={al}")
+        strays = sorted(
+            name for name in os.listdir(fx)
+            if name.startswith(".aoci-tmp-") or ".aoci-cas." in name
+        )
+        if not (al and recovered) or strays:
+            wedged.append(f"it{it}: aligned={al} strays={strays}")
             break
     record(g, "C2.kill-during-apply-x6", "PASS" if not wedged else "FAIL",
-           "all iterations recovered to aligned via public surfaces" if not wedged else "; ".join(wedged))
+           "all iterations recovered to aligned with no root strays" if not wedged else "; ".join(wedged))
+
+    # C3: crash-left atomic staging and CAS exchange files must be hard-excluded
+    # by Safe Inventory (never reported as missing/unbaselined or candidates),
+    # and recovery during the next aoci_update_entry must delete a content-proven
+    # target-bound staging file while leaving unrelated content and untagged
+    # files untouched. Uses its own aligned fixture so a dead-PID .aoci/lock
+    # left by C2's final SIGKILL (after alignment, before lock.Release) cannot
+    # block C3's write for the 60s stale-lock window.
+    fx3 = make_fixture("fx-crash-c3", 12)
+    s3_init = Session(fx3)
+    m3_init, _, _ = maintain(s3_init)
+    submit_batch(s3_init, m3_init)
+    s3_init.close()
+    code_tag = hashlib.sha256(b"aoci.code.txt").hexdigest()[:12]
+    bound_tmp = os.path.join(fx3, f".aoci-tmp-{code_tag}-987654321")
+    unrelated_bound_tmp = os.path.join(fx3, f".aoci-tmp-{code_tag}-222333")
+    untagged_tmp = os.path.join(fx3, ".aoci-tmp-123456789")
+    dummy_sha = "0" * 64
+    with open(bound_tmp, "w", encoding="utf-8") as f:
+        json.dump({"target": "aoci.code.txt", "expected_sha256": dummy_sha, "new_sha256": dummy_sha}, f)
+    with open(unrelated_bound_tmp, "w", encoding="utf-8") as f:
+        f.write("unrelated user bytes\n")
+    with open(untagged_tmp, "w", encoding="utf-8") as f:
+        f.write("untagged leftover\n")
+    s3 = None
+    try:
+        al_before, v_before = fixture_aligned(fx3)
+        s3 = Session(fx3)
+        m3, t3, _ = maintain(s3)
+        cands_before = [c.get("path", "") for c in (m3.get("candidates") or [])]
+        _, ex_b_out, _, _ = cli(fx3, "--json", "scope", "explain", os.path.basename(bound_tmp))
+        _, ex_u_out, _, _ = cli(fx3, "--json", "scope", "explain", os.path.basename(untagged_tmp))
+        _, ex_i_out, _, _ = cli(fx3, "--json", "scope", "explain", "aoci.code.txt.aoci-cas.intent")
+        _, ex_c_out, _, _ = cli(fx3, "--json", "scope", "explain", "aoci.code.txt.aoci-cas-conflict.abcdef123456.1")
+        ex_b = ex_b_out if isinstance(ex_b_out, dict) else {}
+        ex_u = ex_u_out if isinstance(ex_u_out, dict) else {}
+        ex_i = ex_i_out if isinstance(ex_i_out, dict) else {}
+        ex_c = ex_c_out if isinstance(ex_c_out, dict) else {}
+        excluded_ok = (
+            al_before
+            and m3.get("aligned") is True
+            and not any(".aoci-tmp-" in p for p in cands_before)
+            and ex_b.get("role") == "exclude" and ex_b.get("safety_status") == "runtime"
+            and ex_u.get("role") == "exclude" and ex_u.get("safety_status") == "runtime"
+            and ex_i.get("role") == "exclude" and ex_i.get("safety_status") == "runtime"
+            and ex_c.get("role") == "index"
+        )
+        # Add a new source file and author it via aoci_update_entry so aoci.code.txt
+        # is written through AtomicWriteCAS and settles its target-bound staging file.
+        new_src = os.path.join(fx3, "pkg", "f_c3_new.go")
+        with open(new_src, "w", encoding="utf-8") as f:
+            f.write("package pkg\nfunc Fc3New() int { return 9999 }\n")
+        m4, _, _ = maintain(s3)
+        r4, t4, _ = submit_batch(s3, m4)
+        s3.close()
+        s3 = None
+        al_after, _ = fixture_aligned(fx3)
+        bound_cleaned = not os.path.exists(bound_tmp)
+        unrelated_preserved = os.path.exists(unrelated_bound_tmp)
+        untagged_preserved = os.path.exists(untagged_tmp)
+        c3_ok = (
+            excluded_ok
+            and r4.get("status") == "applied"
+            and al_after
+            and bound_cleaned
+            and unrelated_preserved
+            and untagged_preserved
+        )
+        record(
+            g,
+            "C3.atomic-tmp-leftover-ignored-and-cleaned",
+            "PASS" if c3_ok else "FAIL",
+            f"excluded={excluded_ok} applied={r4.get('status')} aligned={al_after} "
+            f"bound_cleaned={bound_cleaned} unrelated_preserved={unrelated_preserved} "
+            f"untagged_preserved={untagged_preserved}",
+        )
+    finally:
+        if s3 is not None:
+            s3.close()
+        for stray in (bound_tmp, unrelated_bound_tmp, untagged_tmp):
+            if os.path.exists(stray):
+                os.remove(stray)
+
+    # C4: receiptless CAS exchange leftovers beside a formal asset.
+    # A provable intent must surface as recovery_pending on read-only verify and
+    # Guide without mutating disk, clear in a single no-argument aoci_maintain
+    # call, and emit candidates normally; an unprovable swap-only file must stay
+    # blocked with accurate atomic-exchange guidance (not foreign-receipt text).
+    fx4 = make_fixture("fx-crash-c4", 12)
+    s4_init = Session(fx4)
+    m4_init, _, _ = maintain(s4_init)
+    submit_batch(s4_init, m4_init)
+    s4_init.close()
+    code_file = os.path.join(fx4, "aoci.code.txt")
+    c4_intent = code_file + ".aoci-cas.intent"
+    c4_swap = code_file + ".aoci-cas.swap"
+    s4 = None
+    try:
+        with open(code_file, "rb") as f:
+            code_sha = hashlib.sha256(f.read()).hexdigest()
+        with open(c4_intent, "w", encoding="utf-8") as f:
+            json.dump(
+                {"target": "aoci.code.txt", "expected_sha256": code_sha, "new_sha256": "a" * 64},
+                f,
+            )
+        new_c4_src = os.path.join(fx4, "pkg", "f_c4_new.go")
+        with open(new_c4_src, "w", encoding="utf-8") as f:
+            f.write("package pkg\nfunc Fc4New() int { return 4242 }\n")
+
+        _, v4_out, _, _ = cli(fx4, "verify", "--json")
+        _, g4_out, _, _ = cli(fx4, "index", "agent", "guide", "--agent", "claude-code", "--json")
+        v4 = v4_out if isinstance(v4_out, dict) else {}
+        g4 = g4_out if isinstance(g4_out, dict) else {}
+        v4_gov = v4.get("governance") if isinstance(v4.get("governance"), dict) else {}
+        g4_stop = g4.get("stop") if isinstance(g4.get("stop"), dict) else {}
+        ro_ok = (
+            v4_gov.get("recovery_pending") is True
+            and v4_gov.get("next_required_action") == "call_no_argument_aoci_maintain_for_current_machine_batch"
+            and g4.get("next_action") == "call_no_argument_aoci_maintain_for_current_machine_batch"
+            and g4_stop.get("field") == "atomic_exchange"
+            and g4_stop.get("affected_asset") == "aoci.code.txt.aoci-cas.intent"
+            and os.path.exists(c4_intent)
+        )
+
+        s4 = Session(fx4)
+        m4_settled, _, _ = maintain(s4)
+        c4_cands = [c.get("path", "") for c in (m4_settled.get("candidates") or [])]
+        settled_ok = (
+            m4_settled.get("status") == "repair_required"
+            and m4_settled.get("result") == "authoring_required"
+            and "pkg/f_c4_new.go" in c4_cands
+            and not os.path.exists(c4_intent)
+        )
+        r4_apply, _, _ = submit_batch(s4, m4_settled)
+        al4, _ = fixture_aligned(fx4)
+
+        with open(c4_swap, "w", encoding="utf-8") as f:
+            f.write("unprovable swap only\n")
+        m4_blocked, _, _ = maintain(s4)
+        _, g4_swap_out, _, _ = cli(fx4, "index", "agent", "guide", "--agent", "claude-code", "--json")
+        g4_swap = g4_swap_out if isinstance(g4_swap_out, dict) else {}
+        g4_swap_stop = g4_swap.get("stop") if isinstance(g4_swap.get("stop"), dict) else {}
+        swap_action = str(g4_swap_stop.get("safe_next_action") or "")
+        blocked_ok = (
+            m4_blocked.get("status") == "stopped"
+            and m4_blocked.get("result") == "blocked"
+            and m4_blocked.get("next_action") == "close_pending_recovery"
+            and os.path.exists(c4_swap)
+            and g4_swap.get("next_action") == "blocked"
+            and g4_swap_stop.get("field") == "atomic_exchange"
+            and g4_swap_stop.get("affected_asset") == "aoci.code.txt.aoci-cas.swap"
+            and "aoci_maintain" in swap_action
+            and "not a receipt AOCI writes" not in swap_action
+            and "restore the asset from Git" not in swap_action
+        )
+        os.remove(c4_swap)
+
+        # S9: target==new with unrelated swap bytes must NEVER overwrite the
+        # guarded asset without a receipt; all four guarded asset digests stay
+        # identical, Maintain and Guide stay blocked without looping.
+        guarded_rels = ["aoci.txt", "aoci.meta.txt", "aoci.code.txt", os.path.join(".aoci", "baseline.json")]
+        sha_of = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+        s9_before = {rel: sha_of(os.path.join(fx4, rel)) for rel in guarded_rels}
+        with open(c4_intent, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "target": "aoci.code.txt",
+                    "expected_sha256": hashlib.sha256(b"something else").hexdigest(),
+                    "new_sha256": s9_before["aoci.code.txt"],
+                },
+                f,
+            )
+        with open(c4_swap, "wb") as f:
+            f.write(b"#AOCI-CODE-VOLUME: 1\nan unplanned capture\n")
+        m4_s9, _, _ = maintain(s4)
+        _, v4_s9_out, _, _ = cli(fx4, "verify", "--json")
+        _, g4_s9_out, _, _ = cli(fx4, "index", "agent", "guide", "--agent", "claude-code", "--json")
+        v4_s9 = v4_s9_out if isinstance(v4_s9_out, dict) else {}
+        v4_s9_gov = v4_s9.get("governance") if isinstance(v4_s9.get("governance"), dict) else {}
+        g4_s9 = g4_s9_out if isinstance(g4_s9_out, dict) else {}
+        g4_s9_stop = g4_s9.get("stop") if isinstance(g4_s9.get("stop"), dict) else {}
+        s9_action = str(g4_s9_stop.get("safe_next_action") or "")
+        s9_after = {rel: sha_of(os.path.join(fx4, rel)) for rel in guarded_rels}
+        s9_ok = (
+            m4_s9.get("status") == "stopped"
+            and m4_s9.get("result") == "blocked"
+            and m4_s9.get("next_action") == "close_pending_recovery"
+            and s9_before == s9_after
+            and os.path.exists(c4_intent)
+            and os.path.exists(c4_swap)
+            and v4_s9_gov.get("recovery_pending") is True
+            and v4_s9_gov.get("next_required_action") == "blocked"
+            and g4_s9.get("next_action") == "blocked"
+            and g4_s9_stop.get("field") == "atomic_exchange"
+            and "aoci_maintain" in s9_action
+            and "restore the asset from Git" not in s9_action
+        )
+
+        # Hostile exchange artifacts (symlink -> /dev/zero, FIFO intent, oversize
+        # regular swap, oversize intent, directory swap): all four read-only
+        # commands must answer blocked within bounded time and memory without
+        # OOM or hanging, and Maintain must stop without altering formal assets.
+        def cleanup_c4_exchange():
+            for stray in (c4_intent, c4_swap):
+                if os.path.islink(stray) or os.path.isfile(stray) or (os.path.exists(stray) and not os.path.isdir(stray)):
+                    os.remove(stray)
+                elif os.path.isdir(stray):
+                    shutil.rmtree(stray)
+
+        def run_bounded_cli(args):
+            preexec = None
+            try:
+                import resource
+                def _cap():
+                    resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+                preexec = _cap
+            except Exception:
+                preexec = None
+            p = subprocess.run(
+                [BIN, "--repo", fx4] + args,
+                capture_output=True, text=True, timeout=10, preexec_fn=preexec,
+            )
+            return p.returncode, p.stdout, p.stderr
+
+        hostile_shapes = ["oversize_swap", "oversize_intent", "dir_swap"]
+        if os.name == "posix":
+            hostile_shapes = ["symlink_dev_zero", "fifo_intent"] + hostile_shapes
+        hostile_ok = True
+        hostile_detail = []
+        for shape in hostile_shapes:
+            cleanup_c4_exchange()
+            cur_sha = sha_of(os.path.join(fx4, "aoci.code.txt"))
+            if shape == "symlink_dev_zero":
+                with open(c4_intent, "w", encoding="utf-8") as f:
+                    json.dump({"target": "aoci.code.txt", "expected_sha256": hashlib.sha256(b"e").hexdigest(), "new_sha256": cur_sha}, f)
+                os.symlink("/dev/zero", c4_swap)
+            elif shape == "fifo_intent":
+                os.mkfifo(c4_intent)
+            elif shape == "oversize_swap":
+                with open(c4_intent, "w", encoding="utf-8") as f:
+                    json.dump({"target": "aoci.code.txt", "expected_sha256": hashlib.sha256(b"e").hexdigest(), "new_sha256": cur_sha}, f)
+                with open(c4_swap, "wb") as f:
+                    f.truncate(20 << 20)
+            elif shape == "oversize_intent":
+                base_j = json.dumps({"target": "aoci.code.txt", "expected_sha256": cur_sha, "new_sha256": "a" * 64})
+                with open(c4_intent, "w", encoding="utf-8") as f:
+                    f.write((" " * 4096) + base_j)
+            elif shape == "dir_swap":
+                with open(c4_intent, "w", encoding="utf-8") as f:
+                    json.dump({"target": "aoci.code.txt", "expected_sha256": cur_sha, "new_sha256": "a" * 64}, f)
+                os.mkdir(c4_swap)
+            try:
+                rc_v, out_v, err_v = run_bounded_cli(["verify", "--json"])
+                rc_s, out_s, err_s = run_bounded_cli(["status"])
+                rc_c, out_c, err_c = run_bounded_cli(["check", "--json"])
+                rc_g, out_g, err_g = run_bounded_cli(["index", "agent", "guide", "--agent", "claude-code", "--json"])
+                jv = jload(out_v)
+                jc = jload(out_c)
+                jg = jload(out_g)
+                m_h, _, _ = maintain(s4)
+                shape_ok = (
+                    "out of memory" not in (err_v + err_s + err_c + err_g)
+                    and (jv.get("governance") or {}).get("next_required_action") == "blocked"
+                    and rc_s == 0
+                    and jc.get("next_action") == "blocked"
+                    and jg.get("next_action") == "blocked"
+                    and m_h.get("status") == "stopped"
+                    and m_h.get("next_action") == "close_pending_recovery"
+                    and sha_of(os.path.join(fx4, "aoci.code.txt")) == cur_sha
+                )
+            except Exception as exc:
+                shape_ok = False
+                hostile_detail.append(f"{shape}:EXC({exc})")
+            if not shape_ok:
+                hostile_ok = False
+                hostile_detail.append(f"{shape}:FAIL")
+            cleanup_c4_exchange()
+
+        c4_ok = ro_ok and settled_ok and r4_apply.get("status") == "applied" and al4 and blocked_ok and s9_ok and hostile_ok
+        record(
+            g,
+            "C4.receiptless-cas-leftover-settle-and-block",
+            "PASS" if c4_ok else "FAIL",
+            f"ro={ro_ok} settled={settled_ok} applied={r4_apply.get('status')} "
+            f"aligned={al4} blocked={blocked_ok} s9={s9_ok} hostile={hostile_ok} {','.join(hostile_detail)}",
+        )
+    finally:
+        if s4 is not None:
+            s4.close()
+        for stray in (c4_intent, c4_swap):
+            if os.path.islink(stray) or os.path.isfile(stray) or (os.path.exists(stray) and not os.path.isdir(stray)):
+                os.remove(stray)
+            elif os.path.isdir(stray):
+                shutil.rmtree(stray)
 
 # ================================================================ GROUP D
 def group_d(bigfx=None):
@@ -765,6 +1295,140 @@ def group_d(bigfx=None):
            f"A={rA.get('status')}/{rA.get('applied')} B={b_state}/{rB.get('applied')} aligned={al}")
     sA.close(); sB.close()
 
+    # D4 (#241): two sessions maintain the same drift and submit distinct entries;
+    # the loser must receive normal-concurrency re-maintain guidance, never "resubmit the same complete batch".
+    with open(os.path.join(fx, "pkg", "f007.go"), "a") as f:
+        f.write("\nfunc F007b() int { return 2007 }\n")
+    sA, sB = Session(fx), Session(fx)
+    mA, _, _ = maintain(sA)
+    mB, _, _ = maintain(sB)
+    rA, tA, _ = submit_batch(sA, mA, mutate=lambda es: es[0].update({"new_entry": "f007.go[EG5T]: F:Session A revised fixture unit 7 | R:- | A:- | S:-"}))
+    rB, tB, _ = submit_batch(sB, mB, mutate=lambda es: es[0].update({"new_entry": "f007.go[EG5T]: F:Session B revised fixture unit 7 | R:- | A:- | S:-"}))
+    fB = (rB.get("findings") or [{}])[0]
+    msgB = fB.get("message") or ""
+    actB = fB.get("safe_repair_action") or ""
+    nxtB = rB.get("next_action") or ""
+    mB2, _, _ = maintain(sB)
+    ok_d4 = (
+        rA.get("status") == "applied"
+        and rB.get("status") == "stopped"
+        and rB.get("formal_writes_started") is False
+        and rB.get("applied") == 0
+        and fB.get("code") == "write_conflict"
+        and "code_candidate_plan_stale" in msgB
+        and "aoci_maintain" in nxtB
+        and "Preserve the current state" not in nxtB
+        and "aoci_maintain" in actB
+        and "resubmit the same complete batch" not in actB
+        and mB2.get("aligned") is True
+    )
+    record(g, "D4.concurrent-stale-plan-guidance", "PASS" if ok_d4 else "FAIL",
+           f"status={rB.get('status')} code={fB.get('code')} next={nxtB[:80]} act={actB[:80]} after_aligned={mB2.get('aligned')}")
+    sA.close(); sB.close()
+
+    # D5 (#241): live holder vs dead (SIGKILL) holder lock-timeout diagnostics.
+    d5_start = time.monotonic()
+    with open(os.path.join(fx, "pkg", "f008.go"), "a") as f:
+        f.write("\nfunc F008b() int { return 2008 }\n")
+    sL = Session(fx)
+    mL, _, _ = maintain(sL)
+    lock_path = os.path.join(fx, ".aoci", "lock")
+    holder_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        with open(lock_path, "w") as lf:
+            json.dump({"pid": holder.pid, "token": "bb-live-lock", "created_at": holder_ts}, lf)
+        rL, tL, _ = submit_batch(sL, mL)
+    finally:
+        try:
+            os.remove(lock_path)
+        except FileNotFoundError:
+            pass
+        holder.terminate()
+        try:
+            holder.wait(timeout=5)
+        except Exception:
+            holder.kill()
+    fL = (rL.get("findings") or [{}])[0]
+    msgL = fL.get("message") or ""
+    actL = fL.get("safe_repair_action") or ""
+    nxtL = rL.get("next_action") or ""
+
+    # Dead-owner check: SIGKILL the holder process while lock is still fresh (< 60s stale window).
+    dead_holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    dead_pid = dead_holder.pid
+    dead_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with open(lock_path, "w") as lf:
+        json.dump({"pid": dead_pid, "token": "bb-dead-lock", "created_at": dead_ts}, lf)
+    dead_holder.kill()
+    dead_holder.wait(timeout=5)
+    scan_proc = subprocess.Popen(
+        [BIN, "--repo", fx, "--json", "scan", "--force"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        rD, tD, _ = submit_batch(sL, mL)
+        scan_out, _ = scan_proc.communicate(timeout=20)
+        scan_rc = scan_proc.returncode
+    finally:
+        if scan_proc.poll() is None:
+            scan_proc.kill()
+            scan_proc.wait(timeout=5)
+        try:
+            os.remove(lock_path)
+        except FileNotFoundError:
+            pass
+    fD = (rD.get("findings") or [{}])[0]
+    msgD = fD.get("message") or ""
+    actD = fD.get("safe_repair_action") or ""
+    nxtD = rD.get("next_action") or ""
+    m_rem = re.search(r"in about (\d+)s", msgD)
+    rem_sec = int(m_rem.group(1)) if m_rem else 0
+    try:
+        scan_json = json.loads(scan_out)
+    except Exception:
+        scan_json = {}
+
+    mL2, _, _ = maintain(sL)
+    rL2, _, _ = submit_batch(sL, mL2)
+    alL, _ = fixture_aligned(fx)
+    d5_elapsed = time.monotonic() - d5_start
+    ok_d5 = (
+        rL.get("status") == "stopped"
+        and rL.get("formal_writes_started") is False
+        and rL.get("applied") == 0
+        and fL.get("code") == "write_conflict"
+        and f"pid={holder.pid}" in msgL
+        and holder_ts in msgL
+        and "no longer exists" not in msgL
+        and "non-localized diagnostic" not in msgL
+        and "aoci_maintain" in nxtL
+        and "Another session is currently writing" in nxtL
+        and "Preserve the current state" not in nxtL
+        and "aoci_maintain" in actL
+        and "resubmit the same complete batch" not in actL
+        and rD.get("status") == "stopped"
+        and rD.get("formal_writes_started") is False
+        and rD.get("applied") == 0
+        and fD.get("code") == "write_conflict"
+        and f"pid={dead_pid}" in msgD
+        and "not running in this process's view" in msgD
+        and rem_sec > 0
+        and "non-localized diagnostic" not in msgD
+        and "not running in this process's view" in nxtD
+        and "aoci_maintain" in nxtD
+        and "aoci_maintain" in actD
+        and scan_rc == 10
+        and scan_json.get("error_code") == "index_lock_timeout"
+        and f"pid={dead_pid}" in (scan_json.get("message") or "")
+        and "not running in this process's view" in (scan_json.get("message") or "")
+        and rL2.get("status") == "applied"
+        and alL
+    )
+    record(g, "D5.live-and-dead-lock-timeout-guidance", "PASS" if ok_d5 else "FAIL",
+           f"elapsed={d5_elapsed:.1f}s live_pid={holder.pid} dead_pid={dead_pid} rem_sec={rem_sec} scan_code={scan_json.get('error_code')} scan_rc={scan_rc} recovered={alL}")
+    sL.close()
+
     # D2: REAL index-byte change mid-chain must fail closed (overview_snapshot_changed)
     fx = bigfx or fx
     cli(fx, "config", "set", "overview_delivery.chunk_tokens", "4000")
@@ -796,7 +1460,7 @@ def group_d(bigfx=None):
         mc, bc = meta_and_body(t)
         if cur.startswith("v2:"):
             stopped = bc is None and is_rejection(t, err) and "overview_snapshot_changed" in t
-            legacy_cursor = ":".join(cur.split(":")[2:6])
+            legacy_cursor = f"{mm['index_sha256']}:{mm['chunk_tokens']}:{mm['last_entry_ordinal'] + 1}:{mm['chunk_sha256']}"
             legacy_text, legacy_err = text_of(sC.call("aoci_overview", {"cursor": legacy_cursor}))
             legacy_meta, legacy_body = meta_and_body(legacy_text)
             compatible = (not legacy_err and legacy_body is not None

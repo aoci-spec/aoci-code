@@ -20,7 +20,6 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/index"
-	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 )
@@ -62,6 +61,7 @@ func planVolumeRemoveEntry(root, objectRef string, _ bool) (*removePlan, *Fail) 
 		switch current {
 		case recovery.PreIndexSHA256, recovery.PostIndexSHA256:
 			plan := volumeRemovePlanFromRecovery(root, loaded, asset, recovery)
+			plan.resumingReceipt = true
 			if guardFail := validateVolumeRemoveGuards(root, plan, true); guardFail != nil {
 				return nil, guardFail
 			}
@@ -164,6 +164,14 @@ func planVolumeRemoveEntry(root, objectRef string, _ bool) (*removePlan, *Fail) 
 	}
 	postFingerprint := asManagedIndexFingerprint(loaded.bl, baseline.HashBytes(asset.Descriptor.Path, []byte(newText)))
 	baseline.UpdateOne(loaded.bl, asset.Descriptor.Path, postFingerprint)
+	if volumeID == cognition.ScopeCode && ownershipFinding == nil {
+		rel := strings.TrimPrefix(objectRef, "code:")
+		if rel != "" && rel != asset.Descriptor.Path {
+			if before, exists := loaded.bl.Files[rel]; exists && baseline.EffectiveRole(before) == machinecontract.ScopeRoleIndex {
+				baseline.RemoveOne(loaded.bl, rel)
+			}
+		}
+	}
 	if volumeID == cognition.ScopeDatabase {
 		if err := baseline.RemoveDatabaseCognitionBinding(loaded.bl, objectRef); err != nil {
 			return nil, &Fail{Code: errWriteConflict, Msg: "remove_database_binding_required"}
@@ -221,7 +229,7 @@ func volumeRemovePlanFromRecovery(root string, loaded *cognitionRepoCtx, asset *
 		objectRef: recovery.ObjectRef, volumeID: recovery.VolumeID, guardSHA256: recovery.GuardSHA256,
 		evidenceIdentity: recovery.EvidenceIdentity, baselinePreSHA256: recovery.BaselinePreSHA256,
 		baselinePostSHA256: recovery.BaselinePostSHA256, baselinePostimage: recovery.BaselinePostimage,
-		ledgerTransactionID: volumeRemoveTransactionID(root, *recovery),
+		ledgerTransactionID: recovery.LedgerTransactionID,
 	}
 }
 
@@ -412,9 +420,15 @@ func validateVolumeRemoveGuards(root string, plan *removePlan, allowTargetPostim
 func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
+		if errors.Is(err, afs.ErrLockTimeout) {
+			return lockTimeoutFail(err)
+		}
 		return &Fail{Code: errWriteConflict, Msg: writeMessage("remove.lock_failed", localeSafeWriteDetail(err.Error()))}
 	}
 	defer lock.Release()
+	if check, blocked := checkMCPGenerationGuard(root, ""); blocked {
+		return generationGuardFail(check)
+	}
 	if transactionFail := pendingHeaderTransactionFail(root); transactionFail != nil {
 		return transactionFail
 	}
@@ -453,6 +467,15 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 		}
 	}
 	transactionID := plan.ledgerTransactionID
+	if plan.resumingReceipt && (transactionID == "" || transactionID == removeTransactionID(root, plan.objectRef)) {
+		transactionID = volumeRemoveTransactionID(root, source, removeRecovery{
+			Rel:                plan.objectRef,
+			PreIndexSHA256:     plan.indexHash,
+			PostIndexSHA256:    indexTextHash(plan.newText),
+			BaselinePreSHA256:  plan.baselinePreSHA256,
+			BaselinePostSHA256: plan.baselinePostSHA256,
+		})
+	}
 	if transactionID == "" {
 		var nonce [32]byte
 		if _, err := rand.Read(nonce[:]); err != nil {
@@ -470,8 +493,27 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 		PreservedOwner:      plan.out.PreservedOwner,
 		LedgerTransactionID: transactionID,
 	}
+	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
+	if !plan.resumingReceipt {
+		// Fresh removal with no existing receipt naming these targets: only
+		// delete-only settlement is permitted, BEFORE saving any new receipt.
+		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(plan.rc.paths.IndexPath); err != nil {
+			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", plan.rc.cfg.IndexPath), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
+		}
+		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(baselinePath); err != nil {
+			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", ".aoci/baseline.json"), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
+		}
+	}
 	if err := saveRemoveRecovery(root, recovery); err != nil {
 		return &Fail{Code: errInternal, Msg: writeMessage("remove.recovery_save_failed", localeSafeWriteDetail(err.Error()))}
+	}
+	if plan.resumingReceipt {
+		if err := afs.SettlePendingAtomicWriteCAS(plan.rc.paths.IndexPath); err != nil {
+			return &Fail{Code: errWriteConflict, Msg: "remove_volume_exchange_unsettled"}
+		}
+		if err := afs.SettlePendingAtomicWriteCAS(baselinePath); err != nil {
+			return &Fail{Code: errWriteConflict, Msg: "remove_baseline_exchange_unsettled"}
+		}
 	}
 	volumeRaw, readErr := os.ReadFile(plan.rc.paths.IndexPath)
 	if readErr != nil {
@@ -487,12 +529,17 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 			if after, readErr := os.ReadFile(plan.rc.paths.IndexPath); readErr == nil && indexTextHash(string(after)) == recovery.PreIndexSHA256 {
 				_ = removeRecoveryFile(removeRecoveryPath(root, plan.objectRef))
 			}
-			return &Fail{Code: errWriteConflict, Msg: writeMessage("remove.index_write_failed", localeSafeWriteDetail(err.Error()))}
+			detail := afs.AtomicCASFailureFacts(err)
+			if detail == "" {
+				detail = localeSafeWriteDetail(err.Error())
+			} else {
+				detail = writeMessage("entry.write.cas_failure_facts", detail)
+			}
+			return &Fail{Code: errWriteConflict, Msg: writeMessage("remove.index_write_failed", detail)}
 		}
 	} else if volumeSHA != recovery.PostIndexSHA256 {
 		return &Fail{Code: errWriteConflict, Msg: "remove_volume_third_party_conflict"}
 	}
-	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
 	baselineRaw, baselineErr := os.ReadFile(baselinePath)
 	if baselineErr != nil {
 		return &Fail{Code: errInternal, Msg: "remove_baseline_read_failed"}
@@ -524,10 +571,7 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 	// A removal changes what work is left: a build one session was marked as
 	// working alone is judged afresh by the next Maintain.
 	codebatch.ClearSoloBuild(root)
-	event := ledger.Event{Op: "remove_entry", Source: source, Result: ledger.ResultOK, AppliedCount: 1,
-		RecoveryTransactionID: transactionID, PreIndexSHA256: recovery.PreIndexSHA256,
-		PostIndexSHA256: recovery.PostIndexSHA256, IndexSHA256: recovery.PostIndexSHA256,
-		BaselineSHA256: recovery.BaselinePostSHA256}
+	event := volumeRemoveTerminalEvent(source, transactionID, recovery)
 	if err := cognitiontxn.EnsureLedger(root, plan.rc.cfg.LedgerEnabled, event); err != nil {
 		return &Fail{Code: errInternal, Msg: "remove_ledger_completion_failed: " + localeSafeWriteDetail(err.Error()),
 			Hint: writeMessage("remove.hint.retry_recovery")}

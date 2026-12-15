@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/index"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -65,6 +67,94 @@ func workCounters(t *testing.T, result *mcp.CallToolResult) overviewWork {
 	return work
 }
 
+func TestOverviewCodeSectionRootMetadata(t *testing.T) {
+	for _, fixture := range []struct{ kind, path string }{
+		{kind: "neutral", path: "/<repository>"},
+		{kind: "recorded", path: "/original/checkout"},
+	} {
+		t.Run(fixture.kind, func(t *testing.T) {
+			root := buildVolumeRepo(t, true, false)
+			names := make([]string, 60)
+			for i := range names {
+				names[i] = fmt.Sprintf("entry-%03d.go", i)
+			}
+			writeVolumeAttestationEntries(t, root, names)
+			code, err := os.ReadFile(filepath.Join(root, "aoci.code.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			codeText := strings.Replace(string(code), filepath.ToSlash(root)+"/===", fixture.path+"/===", 1)
+			writeVolumeTestFile(t, root, "aoci.code.txt", codeText)
+
+			cfg, err := config.LoadBase(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.OverviewDelivery.ChunkTokens = machinecontract.OverviewChunkTokensMax
+			if err := config.Save(root, cfg); err != nil {
+				t.Fatal(err)
+			}
+			full := sessionOverview(t, root, newCognitionRefreshSession(), "host", overviewIn{Scope: "all"})
+			metadata, _, found := strings.Cut(resText(t, full), "<<<AOCI_OVERVIEW_BODY_BEGIN/v1")
+			if full.IsError || !found || !strings.Contains(metadata, "\nsection_root: "+fixture.kind+"\n") {
+				t.Fatalf("full delivery did not report section_root=%s: %s", fixture.kind, metadata)
+			}
+
+			cfg.OverviewDelivery.ChunkTokens = machinecontract.OverviewChunkTokensMin
+			if err := config.Save(root, cfg); err != nil {
+				t.Fatal(err)
+			}
+			session := newCognitionRefreshSession()
+			first, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", overviewIn{Scope: "all"}))
+			if first["section_root"] != fixture.kind {
+				t.Fatalf("first chunk section_root=%v, want %s", first["section_root"], fixture.kind)
+			}
+			cursor, ok := first["next_cursor"].(string)
+			if !ok || cursor == "" {
+				t.Fatal("first chunk has no cursor")
+			}
+			next, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: cursor}))
+			if _, present := next["section_root"]; present {
+				t.Fatalf("continuation carries section_root: %v", next["section_root"])
+			}
+		})
+	}
+
+	root := buildVolumeRepo(t, true, false)
+	meta := sessionOverview(t, root, newCognitionRefreshSession(), "host", overviewIn{Scope: "meta"})
+	header, _, found := strings.Cut(resText(t, meta), "<<<AOCI_OVERVIEW_BODY_BEGIN/v1")
+	if meta.IsError || !found || strings.Contains(header, "\nsection_root:") {
+		t.Fatalf("meta delivery should omit section_root: %s", header)
+	}
+}
+
+func TestVolumeSectionMetadataJudgesEveryCodeSection(t *testing.T) {
+	view := func(paths ...string) cognition.ScopeView {
+		sections := []*index.Section{{Name: "header"}}
+		for _, path := range paths {
+			sections = append(sections, &index.Section{AbsPath: path})
+		}
+		return cognition.ScopeView{Assets: []*cognition.Asset{{}, {Document: &index.Document{Sections: sections}}}}
+	}
+	for _, test := range []struct {
+		name  string
+		paths []string
+		count int
+		want  string
+	}{
+		{"none", nil, 0, ""},
+		{"neutral", []string{"/<repository>", "/<repository>/internal/cli"}, 2, machinecontract.OverviewSectionRootNeutral},
+		{"recorded", []string{"/home/a/repo", "/home/a/repo/cmd"}, 2, machinecontract.OverviewSectionRootRecorded},
+		{"mixed", []string{"/<repository>", "/home/a/repo/cmd"}, 2, machinecontract.OverviewSectionRootRecorded},
+		{"lookalike", []string{"/<repository>x", "/<repository>x/cmd"}, 2, machinecontract.OverviewSectionRootRecorded},
+	} {
+		count, root := volumeSectionMetadata(view(test.paths...))
+		if count != test.count || root != test.want {
+			t.Errorf("%s: got (%d, %q), want (%d, %q)", test.name, count, root, test.count, test.want)
+		}
+	}
+}
+
 func TestOverviewV2CanonicalChunksAndWork(t *testing.T) {
 	root := chunkSessionRepo(t)
 	session := newCognitionRefreshSession()
@@ -84,6 +174,7 @@ func TestOverviewV2CanonicalChunksAndWork(t *testing.T) {
 	expected := frameOverviewBody(root, view.EffectiveScope, view.ScopeIdentity, view.ObjectCount, body)
 	var canonical strings.Builder
 	cursor := ""
+	legacy := ""
 	for ordinal := 1; ordinal < 20; ordinal++ {
 		result := sessionOverview(t, root, session, "host-a", overviewIn{Scope: "all", Cursor: cursor})
 		meta, chunk := chunkMetadata(t, result)
@@ -99,11 +190,6 @@ func TestOverviewV2CanonicalChunksAndWork(t *testing.T) {
 		}
 		if int(meta["chunk_index"].(float64)) != ordinal {
 			t.Fatal("chunk order changed")
-		}
-		legacy := cursor
-		if cursor != "" {
-			parts := strings.Split(cursor, ":")
-			legacy = strings.Join(parts[2:6], ":")
 		}
 		original, err := renderOverviewSent(ctx, overviewIn{Cursor: legacy}, loaded.cfg.OverviewDelivery.ChunkTokens)
 		if err != nil {
@@ -124,6 +210,12 @@ func TestOverviewV2CanonicalChunksAndWork(t *testing.T) {
 		if !strings.HasPrefix(cursor, "v2:") {
 			t.Fatal("not a session cursor")
 		}
+		legacy = encodeOverviewCursor(
+			meta["index_sha256"].(string),
+			int(meta["chunk_tokens"].(float64)),
+			int(meta["last_entry_ordinal"].(float64))+1,
+			meta["chunk_sha256"].(string),
+		)
 	}
 	t.Fatal("never completed")
 }
@@ -256,8 +348,12 @@ func TestOverviewV2IsolationIntegrityRestartAndEviction(t *testing.T) {
 		t.Fatal("evicted session accepted")
 	}
 	// V1 continues to use the documented reconstructable live-validation path.
-	parts := strings.Split(cursor, ":")
-	legacy := strings.Join(parts[2:6], ":")
+	legacy := encodeOverviewCursor(
+		a["index_sha256"].(string),
+		int(a["chunk_tokens"].(float64)),
+		int(a["last_entry_ordinal"].(float64))+1,
+		a["chunk_sha256"].(string),
+	)
 	result := sessionOverview(t, root, newCognitionRefreshSession(), "a", overviewIn{Cursor: legacy})
 	chunkMetadata(t, result)
 	if work := workCounters(t, result); work != (overviewWork{GovernanceEvals: 2, BodyBuilds: 1}) {

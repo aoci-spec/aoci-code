@@ -24,7 +24,7 @@ var agentsCognitionContractAnchors = map[string][][]string{
 			"Agent显式调用普通 `aoci_overview`", "完整交付请求scope", "`check_only=true`", "进入当前AOCI Guide",
 			"如果需要建立正式完整AOCI索引", "`aoci_maintain` 不替代索引建立流程",
 			"`current_system_cognition_reliable=true`", "纯只读问答、分析、版本核验",
-			"最终稳定状态后，只调用一次 `aoci_maintain`", "自0.2.0起 `aoci_report` 不再写入", "`repair_required`", "`stopped`", "`source_sha256`",
+			"最终稳定状态后再调用 `aoci_maintain` 开始收尾", "自0.2.0起 `aoci_report` 不再写入", "`repair_required`", "`stopped`", "`source_sha256`",
 			"冲突、审批、人工裁决、权限和安全信号不得忽略",
 			"用户明确禁止修改 `aoci.txt`、`.aoci`、元数据或任何额外文件时",
 		},

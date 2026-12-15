@@ -116,7 +116,18 @@ func validateObserveReviewRequest(input maintainIn) *Fail {
 	case !observeReviewDigestPattern.MatchString(request.ReviewDigest):
 		return &Fail{Code: errBadArgs, Msg: "observe_review_digest_invalid"}
 	case !cognitiontxn.ValidAuditActor(request.ReviewedBy):
-		return &Fail{Code: errBadArgs, Msg: "observe_review_reviewer_invalid"}
+		return &Fail{
+			Code: errBadArgs,
+			Msg:  "observe_review_reviewer_invalid",
+			Findings: []cognition.RepairFinding{{
+				Field:    "observe_review.reviewed_by",
+				RuleCode: "observe_review_reviewer_invalid",
+				Code:     "observe_review_reviewer_invalid",
+				Expected: cognitiontxn.AuditActorPattern,
+				Actual:   request.ReviewedBy,
+			}},
+			Repairable: true,
+		}
 	}
 	return nil
 }

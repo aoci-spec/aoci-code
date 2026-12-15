@@ -144,6 +144,24 @@ func TestCollectorUsesReadOnlyTransactionAndOnlyCatalogQueries(t *testing.T) {
 	}
 }
 
+func TestPostgreSQLInspectRejectsMismatchedDatabaseBeforeReadingTables(t *testing.T) {
+	registerMockCatalogDriver.Do(func() { sql.Register("aoci_mock_catalog", mockCatalogDriver{}) })
+	state := &mockCatalogState{engine: EnginePostgreSQL}
+	activeMockCatalogState = state
+	collector := newCollectorForTest(func(string) string { return "test-only" }, func(string, string) (*sql.DB, error) {
+		return sql.Open("aoci_mock_catalog", "test-only")
+	})
+	source := SourceConfig{SourceID: "primary", Engine: EnginePostgreSQL, Database: "App", CredentialEnv: "AOCI_DB_PRIMARY_DSN", Enabled: true}
+	_, err := collector.Inspect(context.Background(), source)
+	var sourceErr *SourceError
+	if !errors.As(err, &sourceErr) || sourceErr.Code != "unsupported_catalog_feature" || sourceErr.Op != "catalog_query_facts_database_identity" {
+		t.Fatalf("expected a database identity refusal, got %v", err)
+	}
+	if len(state.queries) != 1 || state.queries[0] != postgresFactsSQL {
+		t.Fatalf("expected only the PostgreSQL facts query, got %v", state.queries)
+	}
+}
+
 func TestConnectionFailureIsRedacted(t *testing.T) {
 	registerMockCatalogDriver.Do(func() { sql.Register("aoci_mock_catalog", mockCatalogDriver{}) })
 	state := &mockCatalogState{engine: EnginePostgreSQL, pingErr: errors.New("dial user:credential_sentinel@secret-host failed")}
@@ -197,6 +215,54 @@ func TestCollectorClassifiesCancellationAndPermissionWithoutRawDetails(t *testin
 			}
 			if strings.Contains(err.Error(), "secret-host") || strings.Contains(err.Error(), "sentinel") {
 				t.Fatalf("error leaked raw detail: %v", err)
+			}
+		})
+	}
+}
+
+func TestMySQLCheckEnforcementSelection(t *testing.T) {
+	const selected, excluded = "Order Items", "Archived Orders"
+	want := CheckConstraint{Name: "nonempty_name", Expression: "length(`select`) > 0"}
+	enforced := []driver.Value{"aoci_test", selected, want.Name, want.Expression, "YES"}
+	for _, test := range []struct {
+		name    string
+		checks  [][]driver.Value
+		wantErr bool
+	}{
+		{"selected_enforced", [][]driver.Value{enforced}, false},
+		{"selected_not_enforced", [][]driver.Value{
+			enforced, {"aoci_test", selected, "short_name", "length(`select`) < 32", "NO"},
+		}, true},
+		{"excluded_not_enforced", [][]driver.Value{
+			{"aoci_test", excluded, "short_name", "length(`select`) < 32", "NO"}, enforced,
+		}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			collector := partitionTestCollector(t, &mockCatalogState{
+				engine: EngineMySQL, catalogRows: map[string][][]driver.Value{
+					mysqlTablesSQL: {{"aoci_test", selected}, {"aoci_test", excluded}},
+					mysqlChecksSQL: test.checks,
+				},
+			})
+			source := SourceConfig{
+				SourceID: "primary", Engine: EngineMySQL, Database: "aoci_test",
+				ExcludeTables: []string{excluded}, CredentialEnv: "AOCI_DB_PRIMARY_DSN", Enabled: true,
+			}
+			_, snapshot, files, err := collector.Snapshot(context.Background(), source)
+			if test.wantErr {
+				var sourceErr *SourceError
+				if !errors.As(err, &sourceErr) || sourceErr.Code != "unsupported_catalog_feature" ||
+					sourceErr.Op != "catalog_query_checks_mysql_check_not_enforced" || sourceErr.Object != selected {
+					t.Fatalf("expected unsupported NOT ENFORCED check on %q, got %#v", selected, err)
+				}
+				if len(snapshot.Tables) != 0 || len(files) != 0 {
+					t.Fatalf("unexpected partial evidence: tables=%v files=%d", snapshot.Tables, len(files))
+				}
+				return
+			}
+			table := onlyPartitionTestTable(t, snapshot, files, err)
+			if table.Name != selected || len(table.Checks) != 1 || table.Checks[0] != want {
+				t.Fatalf("got table %q checks %#v, want %q with check %#v", table.Name, table.Checks, selected, want)
 			}
 		})
 	}
@@ -427,7 +493,7 @@ func mockCatalogResult(engine Engine, query string) ([]string, [][]driver.Value)
 	}
 	switch query {
 	case postgresFactsSQL:
-		return []string{"server_version"}, [][]driver.Value{{"18.1"}}
+		return []string{"server_version", "current_database"}, [][]driver.Value{{"18.1", "app"}}
 	case postgresTablesSQL:
 		return []string{"table_schema", "table_name"}, [][]driver.Value{{"public", "users"}, {"pg_catalog", "pg_class"}}
 	case postgresColumnsSQL:
@@ -517,7 +583,7 @@ func mockMySQLResult(query string) ([]string, [][]driver.Value) {
 	case mysqlForeignKeysSQL:
 		return []string{"schema", "table", "name", "ordinal", "column", "ref_schema", "ref_table", "ref_column", "update", "delete"}, nil
 	case mysqlChecksSQL:
-		return []string{"schema", "table", "name", "check"}, nil
+		return []string{"schema", "table", "name", "check", "enforced"}, nil
 	case mysqlIndexesSQL, mysqlIndexesPre8013SQL:
 		return []string{"schema", "table", "name", "non_unique", "position", "column", "expression", "prefix", "collation", "method", "visible"}, [][]driver.Value{{"aoci_test", "Order Items", "name_prefix", int64(1), int64(1), "select", nil, int64(12), "A", "BTREE", "NO"}}
 	case mysqlIndexesPre80SQL:

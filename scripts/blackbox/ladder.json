@@ -5,7 +5,7 @@
    "id": "make-fast",
    "cadence": "change",
    "command": "make fast",
-   "proves": "Tier-0: format, vet, dependency direction, public text, fast builds, every package but internal/cli under -short",
+   "proves": "Tier-0: format, vet, dependency direction, public text, fast builds, every package including internal/cli under -short",
    "preconditions": [],
    "runs_in": [
     "ci.yml",
@@ -13,16 +13,16 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": "make fast at the rc8 cut tree (d64f709 plus release pointers): passed"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": "make fast inside make verify at the 0.2.0 cut tree (9ea12e8): passed"
    }
   },
   {
    "id": "make-verify",
    "cadence": "closure",
    "command": "make verify BUILD_BIN=build/aoci-<label>",
-   "proves": "Every make full gate under -k (licenses, race, vuln, clean room, database integration) then the three black-box suites",
+   "proves": "Every make full gate plus coverage-floors under -k (licenses, race, vuln, clean room, database integration, coverage floors) then the three black-box suites and axis-self",
    "preconditions": [
     "Docker running for database-integration and the lifecycle database suite",
     "base Go toolchain equal to go.mod"
@@ -31,9 +31,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/make-verify.log (19ddf69, build/aoci-rc8c: make full constituents green, conformance 58/0 with 4 receipt checks skipped pre-governance, scenarios 110/0, lifecycle 98 PASS/2 CHAR/0 FAIL with the database group, axis-self 80/0)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log (build/aoci-020 at 9ea12e8, Go 1.26.12: make full constituents and coverage-floors green, three black-box suites and axis-self passed)"
    }
   },
   {
@@ -50,9 +50,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/conformance-aligned.log (d64f709, aligned host: 62 passed, 0 failed)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: RESULT 62 passed, 0 failed"
    }
   },
   {
@@ -70,9 +70,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/make-verify.log (scenarios inside make verify at 19ddf69: 110 PASS, 0 FAIL)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: SCENARIOS 118 PASS, 0 CHARACTERIZED, 0 FAIL"
    }
   },
   {
@@ -86,9 +86,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/make-verify.log (lifecycle inside make verify at 19ddf69: bringup, incremental, governance with auto-Maintain SQLite Bootstrap, scale; 98 PASS/2 CHAR/0 FAIL)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: LIFECYCLE PASS 98, CHAR 2"
    }
   },
   {
@@ -104,22 +104,10 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/make-verify.log (database group inside make verify at 19ddf69 on Docker MySQL: PASS)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: database suite inside the 98 PASS (Docker MySQL)"
    }
-  },
-  {
-   "id": "lifecycle-model",
-   "cadence": "manual",
-   "command": "python3 scripts/blackbox/mcp_lifecycle.py --suites model --model <name>",
-   "proves": "A real AI agent drives the authoring lifecycle end to end",
-   "preconditions": [
-    "a configured agent host and model",
-    "budget"
-   ],
-   "runs_in": [],
-   "last_verified": null
   },
   {
    "id": "upgrade-axis-released",
@@ -132,9 +120,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/axis-released-020rc8.txt (released 0.2.0-rc8 over v0.2.0-rc7,v0.2.0-rc8: 160 passed, 0 failed)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": "~/.cache/aoci-axis-020-released.log: AOCI_BIN=released v0.2.0 linux binary (16 assets and manifest verified), mcp_upgrade.py --versions v0.2.0-rc16,v0.2.0: RESULT 160 passed, 0 failed"
    }
   },
   {
@@ -150,9 +138,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc7",
-    "date": "2026-11-29",
-    "evidence": "full-confidence push run 46196639745 at c594ff9 (axis over the three most recent releases): success; axis-self 80/0 inside make verify"
+    "version": "v0.2.0-rc16",
+    "date": "2026-12-11",
+    "evidence": "~/.cache/aoci-code-review/axis-full-1211/axis.log: python3 scripts/blackbox/mcp_upgrade.py with the rc16 fix set (7c572fd) over all 40 published versions: RESULT 3200 passed, 0 failed"
    }
   },
   {
@@ -168,25 +156,26 @@
     "release-rehearsal.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/axis-self.log (make axis-self, build/aoci-rc8c at 19ddf69: 80 passed, 0 failed)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: RESULT 80 passed, 0 failed"
    }
   },
   {
    "id": "realrepo",
    "cadence": "release",
-   "command": "python3 scripts/blackbox/realrepo.py RuoYi build/aoci-<label> --label=<label>; python3 scripts/blackbox/realrepo.py excalidraw build/aoci-<label> --label=<label>; python3 scripts/blackbox/realrepo.py excalidraw build/aoci-<label> --label=<label>-alone --play=alone --author-delay=0.1; python3 scripts/blackbox/realrepo.py excalidraw build/aoci-<label> --label=<label>-concurrent --play=concurrent --author-delay=0.1",
-   "proves": "Transport budget, first-build rounds and calls_to_closing (every MCP call from the first Maintain to the Apply whose terminal_proof reports aligned), update wave, optimization and hook on two real trees with a planted ignored node_modules; compare rounds, calls, and bytes against the previous release record; the alone and concurrent runs prove the three-sibling default on a real tree: one session with no subagent reaches aligned in the rounds of one batch per Maintain, and three sessions applying at once reach aligned with no refused sibling",
+   "command": "python3 scripts/blackbox/realrepo.py --matrix=release build/aoci-<label> --label=<label> --evidence=.aoci/dev-tools/gates-<label>/realrepo --compare=.aoci/dev-tools/gates-<prev>/realrepo",
+   "proves": "Release matrix (RuoYi fetch, excalidraw fetch/alone/concurrent, plus ruoyi-db-evidence-first and ruoyi-db-code-first when Docker is available) in one command writing per-run reports and summary.json into --evidence: pinned source verification, separate init/config/scan timings, effective maintain_transport_budget_bytes compliance, first-build rounds and calls_to_closing, persistent-session Overview delivery/probe/delta/compaction, update wave, MySQL evidence-first and code-first database onboarding + schema drift wave, optimization, hook, and deterministic regression checks via --compare",
    "preconditions": [
-    "local clones under $AOCI_REALREPO_SOURCES (default ~/aoci-demo-cand)",
+    "local clones under $AOCI_REALREPO_SOURCES (default ~/aoci-demo-cand) matching scripts/blackbox/realrepo-sources.json (or pass --fetch)",
+    "Docker running with mysql:8.4 (or --mysql-image) for the ruoyi-db-evidence-first and ruoyi-db-code-first legs (when Docker is absent, the matrix marks status=incomplete, passed=null, and exits 3)",
     "local binary from the positional argument, AOCI_BIN, or the platform build default (build/aoci.exe on Windows, build/aoci elsewhere)"
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/realrepo-{ruoyi,excal,alone,concurrent}.log (build/aoci-rc8c at 19ddf69: RuoYi, excalidraw fetch/alone/concurrent all aligned, over_budget_rounds 0)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/realrepo/summary.json (build/aoci-020: six legs pass, 0 regressions against gates-020rc16/realrepo, both MySQL legs ran)"
    }
   },
   {
@@ -199,9 +188,26 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/perf.log (build/aoci-rc8c: RuoYi, excalidraw, umami, hoppscotch, deepseek-harness timed; deepseek-harness 13850 files total 5.42 s)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/perf.log (deepseek-harness 11.52 s under load average ~50 from other projects; rerun alone at load ~6: 6.45 s vs rc16 6.15 s; no Go change since rc16)"
+   }
+  },
+  {
+   "id": "perf-scale",
+   "cadence": "release",
+   "command": "python3 scripts/blackbox/perf_scale.py --binary=build/aoci-<label> --label=<label> --files=6000 --repos=1,10,50 --count-git",
+   "proves": "Checkpoint scale latency (overview check_only, verify, status, idle maintain, and two real maintain -> update_entry rounds) and deterministic git subprocess counts across 1, 10, and 50 child Git repositories inside a non-Git container at 6,000 files; --compare prints advisory timing percentage deltas and fails strictly on deterministic counter regressions",
+   "preconditions": [
+    "a built binary (--binary, AOCI_BIN, or build/aoci)",
+    "python3 and git",
+    "writable disk work directory (~/.cache/aoci-perf-scale by default; avoid RAM-backed /tmp)"
+   ],
+   "runs_in": [],
+   "last_verified": {
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/perf-scale.log (6002 files, 1/10/50 repos, git counts recorded)"
    }
   },
   {
@@ -217,9 +223,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "unreleased",
-    "date": "2026-10-27",
-    "evidence": "full-confidence 40468456782 on 576d711: opengauss-integration ran TestOpenGaussRealCatalogCollectionAndDrift against opengauss 6.0.5, green"
+    "version": "v0.2.0-rc9",
+    "date": "2026-12-03",
+    "evidence": "full-confidence 46948439532 on dfa2922: opengauss-integration ran against opengauss 6.0.5, green"
    }
   },
   {
@@ -232,9 +238,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/fuzz.log (make fuzz-smoke FUZZTIME=30s at 19ddf69: all targets ok)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/fuzz.log: every fuzz target ran 30s without a crash"
    }
   },
   {
@@ -244,12 +250,13 @@
    "proves": "Statement coverage of the safety-core packages never drops below the recorded floor",
    "preconditions": [],
    "runs_in": [
-    "full-confidence.yml"
+    "full-confidence.yml",
+    "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/coverage.log (make coverage-floors at 19ddf69: 13 packages at or above floors)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: 13 packages at or above their floors"
    }
   },
   {
@@ -262,9 +269,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/longrun.log (make longrun-refresh BUILD_BIN=build/aoci-rc8c: overall_passed true)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/longrun.log: overall_passed true (BUILD_BIN=build/aoci-020)"
    }
   },
   {
@@ -279,9 +286,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/legacy.log (make legacy-migration BUILD_BIN=build/aoci-rc8c: 24 passed, 0 failed)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/legacy.log: RESULT 24 passed, 0 failed"
    }
   },
   {
@@ -296,9 +303,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/bench.log (advisory only: BootstrapScale/objects-1 +54% and MigrationScale/objects-1 completed-reversal +95% on single-object ms-scale cases in code this release did not touch, read as machine noise; no failing test)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/bench.log: run at load average ~50; planner, database-status and migration groups flagged slower; no Go code changed since rc16 (only a test string), planner rerun at lower load 1.37 ms vs baseline 1.27 ms"
    }
   },
   {
@@ -313,9 +320,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/clean-room.log (bash scripts/release/clean-room-smoke.sh at 19ddf69: all checks passed)"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: clean-room smoke inside make full passed"
    }
   },
   {
@@ -330,9 +337,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc4",
-    "date": "2026-11-26",
-    "evidence": "CI full-confidence run 45779681932 at 7a93781: native-lifecycle macos-15, macos-15-intel, windows-latest all success"
+    "version": "v0.2.0-rc11",
+    "date": "2026-12-04",
+    "evidence": "CI full-confidence 47217181134 at 766960b: native-lifecycle macos-15, macos-15-intel, windows-latest all success (now including internal/config, internal/jsonstrict and the guard CLI cases)"
    }
   },
   {
@@ -346,9 +353,9 @@
     "ci.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": "bash scripts/check-public-text.sh at the rc8 cut tree: 349 files clean"
+    "version": "v0.2.0",
+    "date": "2026-12-14",
+    "evidence": "bash scripts/check-public-text.sh on the 0.2.0 cut tree with the review fixes: rc=0, 366 files clean"
    }
   },
   {
@@ -380,9 +387,25 @@
     "ci.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc8",
-    "date": "2026-11-30",
-    "evidence": ".aoci/dev-tools/gates-020rc8/index-quality.log (build/aoci-rc8c at d64f709: 503 Entries, 10 floors, 0 broken)"
+    "version": "v0.2.0-rc16",
+    "date": "2026-12-11",
+    "evidence": "bash scripts/check-index-quality.sh build/aoci-rc16 on the rc16 cut tree: 518 Entries, 10 floors, 0 broken"
+   }
+  },
+  {
+   "id": "hosttest",
+   "cadence": "release",
+   "command": "python3 scripts/blackbox/hosttest.py prepare --source=<repo> --label=<label> --binary=<release-aoci> --readme=<release-readme> --scenario=first-build|day2 && python3 scripts/blackbox/hosttest.py collect --repo=<work>/<label> --report=<work>/report-<label>.md --binary=<release-aoci> --out=<work>/summary-<label>.json",
+   "proves": "A real coding-assistant host session using only the release binary and accompanying README completes a first-build or day-2 maintenance lifecycle on an isolated real repository, with objective Ledger and CLI verification separated from model-reported friction and outcome fields",
+   "preconditions": [
+    "a person opens a fresh coding-assistant host session inside the prepared isolated repository directory",
+    "a release aoci binary, its accompanying README, and a local real repository clone"
+   ],
+   "runs_in": [],
+   "last_verified": {
+    "version": "v0.2.0-rc16",
+    "date": "2026-12-11",
+    "evidence": "day2 on RuoYi-Vue-Plus with a MySQL source (one table dropped), Claude Code host, Sonnet 5.5, about 7 minutes, no human intervention: verify/check aligned, database verify unchanged=82, 2 Maintain, 1 applied update batch (12 items) after one zero-write R budget repair, Overview 13 chunks attestation 10/10; business compile passed in a Maven container; no AOCI defect, frictions were wording items"
    }
   }
  ]

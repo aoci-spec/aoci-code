@@ -43,8 +43,11 @@ func exchangeAtomicPaths(first, second string) error {
 		// performs it (#210). Name the volume instead of leaving a failure
 		// that reads like a lock or permission problem.
 		if name := volumeFileSystemName(first); name != "" && !strings.EqualFold(name, "NTFS") {
-			return fmt.Errorf("%s[%s]: this volume does not support the atomic file replacement AOCI's governed writes need; keep the repository on an NTFS volume (ReplaceFileW: %w)",
-				AtomicExchangeUnsupportedFilesystem, name, callErr)
+			return &unsupportedAtomicExchangeFilesystemError{
+				name: name,
+				error: fmt.Errorf("%s[%s]: this volume does not support the atomic file replacement AOCI's governed writes need; keep the repository on an NTFS volume (ReplaceFileW: %w)",
+					AtomicExchangeUnsupportedFilesystem, name, callErr),
+			}
 		}
 		return fmt.Errorf("ReplaceFileW失败: %w", callErr)
 	}
@@ -52,11 +55,20 @@ func exchangeAtomicPaths(first, second string) error {
 }
 
 func normalizeAtomicExchangeArtifacts(swapPath string) error {
+	if _, err := os.Lstat(swapPath + ".capture"); err == nil {
+		return fmt.Errorf("%w: unexpected exchange capture %s", ErrAtomicCASRecovery, swapPath+".capture")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	backup := swapPath + ".exchange-backup"
-	if _, err := os.Lstat(backup); os.IsNotExist(err) {
+	backupInfo, err := os.Lstat(backup)
+	if os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
 		return err
+	}
+	if !backupInfo.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, backup)
 	}
 	if _, err := os.Lstat(swapPath); err == nil {
 		return fmt.Errorf("交换副本与swap同时存在: %s", swapPath)
@@ -87,11 +99,20 @@ func volumeFileSystemName(path string) string {
 // effectiveAtomicExchangeSwap names, without renaming anything, the file
 // normalizeAtomicExchangeArtifacts would leave as the swap.
 func effectiveAtomicExchangeSwap(swapPath string) (string, error) {
+	if _, err := os.Lstat(swapPath + ".capture"); err == nil {
+		return "", fmt.Errorf("%w: unexpected exchange capture %s", ErrAtomicCASRecovery, swapPath+".capture")
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
 	backup := swapPath + ".exchange-backup"
-	if _, err := os.Lstat(backup); os.IsNotExist(err) {
+	backupInfo, err := os.Lstat(backup)
+	if os.IsNotExist(err) {
 		return swapPath, nil
 	} else if err != nil {
 		return "", err
+	}
+	if !backupInfo.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, backup)
 	}
 	if _, err := os.Lstat(swapPath); err == nil {
 		return "", fmt.Errorf("交换副本与swap同时存在: %s", swapPath)

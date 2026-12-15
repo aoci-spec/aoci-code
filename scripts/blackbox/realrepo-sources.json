@@ -1,0 +1,34 @@
+{
+  "RuoYi": {
+    "url": "https://github.com/yangzongzhuan/RuoYi.git",
+    "commit": "7995a83e04e1a88aaea5a8a7c50570dffcb145e0"
+  },
+  "RuoYi-Vue": {
+    "url": "https://github.com/yangzongzhuan/RuoYi-Vue.git",
+    "commit": "13db1fcef36bee9ce45d2d636a1d4e8f5ed5bbc3"
+  },
+  "RuoYi-Vue-gitee": {
+    "url": "https://gitee.com/y_project/RuoYi-Vue.git",
+    "commit": "13db1fcef36bee9ce45d2d636a1d4e8f5ed5bbc3"
+  },
+  "RuoYi-Vue3": {
+    "url": "https://github.com/yangzongzhuan/RuoYi-Vue3.git",
+    "commit": "838965c5a18d2c61b73ec30c6e288057aaa08b63"
+  },
+  "deepseek-harness": {
+    "url": "https://github.com/deepseek-ai/deepseek-harness.git",
+    "commit": "477b4f420553e8a52c2fbccc464d7561b239c443"
+  },
+  "excalidraw": {
+    "url": "https://github.com/excalidraw/excalidraw.git",
+    "commit": "1118751f3e4958a0dc3d71934c093584fdb7c6f5"
+  },
+  "hoppscotch": {
+    "url": "https://github.com/hoppscotch/hoppscotch.git",
+    "commit": "a9ffa29ce5036ef5be0768db35a8b6bae32e1160"
+  },
+  "umami": {
+    "url": "https://github.com/umami-software/umami.git",
+    "commit": "ec0ff50388c264ed8ce46f00967e92f7e71476ae"
+  }
+}

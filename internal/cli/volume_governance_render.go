@@ -69,6 +69,9 @@ func writeVolumeGovernanceFindings(out io.Writer, facts *volumegovernance.Facts)
 		}
 	}
 	drift := facts.CodeDrift
+	if facts.CodeDriftStatus == machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker {
+		fmt.Fprintln(out, cliMessage("governance.volumes_drift_not_evaluated", facts.CodeDriftStatusReason))
+	}
 	if len(drift.Missing) > 0 {
 		section(cliMessage("governance.volumes_missing", len(drift.Missing)), drift.Missing)
 	}
@@ -127,6 +130,9 @@ func writeVolumeGovernanceSummary(out io.Writer, facts *volumegovernance.Facts) 
 	}
 	fmt.Fprintln(out, cliMessage("governance.volumes_status", facts.Result,
 		len(drift.Missing), len(drift.Stale), len(drift.Orphan), len(drift.Unbaselined), other))
+	if facts.CodeDriftStatus == machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker {
+		fmt.Fprintln(out, cliMessage("governance.volumes_drift_not_evaluated", facts.CodeDriftStatusReason))
+	}
 }
 
 func volumeHasFinding(facts *volumegovernance.Facts, code string) bool {
@@ -147,6 +153,12 @@ func volumeGovernanceNextStep(facts *volumegovernance.Facts) string {
 	switch {
 	case volumeHasFinding(facts, "baseline_missing"):
 		return cliMessage("governance.next.baseline_missing")
+	case facts.HasOnlySettleableReceiptlessAtomicWritePending():
+		return cliMessage("governance.next.pending_atomic_write")
+	case facts.HasOversizeReceiptlessAtomicWritePending():
+		return cliMessage("governance.next.pending_atomic_write_oversize")
+	case facts.HasOnlyReceiptlessAtomicWritePending():
+		return cliMessage("governance.next.pending_atomic_write_manual")
 	case volumeHasFinding(facts, "recovery_pending"):
 		return cliMessage("governance.next.recovery_pending")
 	case volumeHasFinding(facts, "scope_change_required"):
@@ -158,6 +170,9 @@ func volumeGovernanceNextStep(facts *volumegovernance.Facts) string {
 	case facts.Result == volumegovernance.ResultBlocked:
 		return cliMessage("governance.next.blocked")
 	case facts.Result == volumegovernance.ResultEvidenceRequired:
+		if facts.AutoBootstrapDatabaseOnMaintain() {
+			return cliMessage("governance.next.authoring_required")
+		}
 		if bootstrap, _ := facts.DatabaseEvidenceRemediation(); bootstrap {
 			return cliMessage("governance.next.bootstrap_database_cognition")
 		}

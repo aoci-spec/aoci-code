@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -182,6 +183,10 @@ func CodeDrift(root string, cfg *config.Config, document *index.Document, manage
 	return drift, detected, err
 }
 
+// assessCodeDrift is a package hook only so tests can exercise the fail-closed
+// code_drift_unavailable guard directly.
+var assessCodeDrift = codeDrift
+
 func codeDrift(root string, cfg *config.Config, document *index.Document, managed *managedstate.State) (Drift, *baseline.DetectResult, heldSources, error) {
 	if managed == nil {
 		return Drift{}, nil, heldSources{}, fmt.Errorf("managed_state_required")
@@ -318,6 +323,7 @@ type DatabaseEvidenceFacts struct {
 
 type Facts struct {
 	BaselineSHA256          string                 `json:"-"` // Exact Baseline bytes used by this assessment.
+	AutomationMode          string                 `json:"-"` // Assessed team automation mode; drives AutoBootstrapDatabaseOnMaintain.
 	Version                 string                 `json:"version"`
 	Layout                  string                 `json:"layout"`
 	EnabledDomains          []string               `json:"enabled_domains"`
@@ -333,6 +339,8 @@ type Facts struct {
 	DatabaseEntryCount      int                    `json:"database_entry_count"`
 	DatabaseBindingCount    int                    `json:"database_binding_count"`
 	CodeDrift               Drift                  `json:"code_drift"`
+	CodeDriftStatus         string                 `json:"code_drift_status,omitempty"`
+	CodeDriftStatusReason   string                 `json:"code_drift_status_reason,omitempty"`
 	ManagedScope            ManagedScopeFacts      `json:"managed_scope"`
 	Budget                  BudgetFacts            `json:"budget"`
 	DatabaseCognition       dbcognition.Assessment `json:"database_cognition"`
@@ -360,6 +368,13 @@ type Facts struct {
 	// so a review confirms exactly the bytes it was shown.
 	ObservedEvidence     []ObservedEvidence `json:"-"`
 	ObservedReviewDigest string             `json:"-"`
+	// receiptlessAtomicWriteAllSettleable is true when at least one guarded
+	// asset has pending exchange files and every such asset can be settled
+	// without changing its bytes.
+	receiptlessAtomicWriteAllSettleable      bool
+	receiptlessAtomicWriteSettleableTargets  map[string]bool
+	receiptlessAtomicWriteOversizeTargets    map[string]bool
+	receiptlessAtomicWriteOversizeCompanions map[string]bool
 }
 
 // CodeReadyForDatabaseBootstrap is shared by governance routing and the
@@ -384,10 +399,30 @@ func (facts *Facts) DatabaseCognitionReport() dbcognition.Assessment {
 	return report
 }
 
-// DatabaseEvidenceRemediation describes the next operation for an Evidence
-// stop. Only sources with missing or invalid Evidence need a snapshot.
+// AutoBootstrapDatabaseOnMaintain reports whether the next no-argument
+// aoci_maintain will run Database Cognition Bootstrap automatically instead of
+// requiring the operator to run the CLI bootstrap command. Every governance
+// outlet (finalize, DatabaseEvidenceRemediation, TerminalProof, next_commands,
+// Guide, CLI render, UI, and Maintain itself) reads this one predicate.
+func (facts *Facts) AutoBootstrapDatabaseOnMaintain() bool {
+	if facts == nil {
+		return false
+	}
+	return facts.AutomationMode == config.AutomationModeAuto &&
+		facts.Layout == cognition.LayoutVolumesV1 &&
+		facts.Result == ResultEvidenceRequired &&
+		!facts.Database.Enabled &&
+		(facts.Database.AssetState == "" || facts.Database.AssetState == cognition.AssetAbsent) &&
+		facts.DatabaseCognition.NextAction == machinecontract.DatabaseCognitionActionBootstrapVolume &&
+		facts.CodeReadyForDatabaseBootstrap()
+}
+
+// DatabaseEvidenceRemediation describes the next CLI operation for an Evidence
+// stop. Only sources with missing or invalid Evidence need a snapshot. When
+// AutoBootstrapDatabaseOnMaintain holds, no CLI command is owed because the
+// next no-argument Maintain runs Bootstrap itself.
 func (facts *Facts) DatabaseEvidenceRemediation() (bootstrap bool, snapshotSources []string) {
-	if facts.Result != ResultEvidenceRequired {
+	if facts == nil || facts.Result != ResultEvidenceRequired || facts.AutoBootstrapDatabaseOnMaintain() {
 		return false, nil
 	}
 	if facts.NextRequiredAction == machinecontract.DatabaseCognitionActionBootstrapVolume {
@@ -574,9 +609,10 @@ func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **mana
 		return nil, fmt.Errorf("volumes_governance_input_invalid")
 	}
 	facts := &Facts{
-		Version: Version, Layout: set.LayoutMode, StructureValid: len(set.Errors) == 0,
+		AutomationMode: cfg.EffectiveAutomationMode(),
+		Version:        Version, Layout: set.LayoutMode, StructureValid: len(set.Errors) == 0,
 		CompositeIdentity: set.CompositeIdentity, EnabledDomains: []string{},
-		CodeDrift: emptyDrift(), RelationFindings: append([]cognition.Finding{}, set.Warnings...),
+		CodeDrift: emptyDrift(), CodeDriftStatus: machinecontract.CodeDriftStatusNotApplicable, RelationFindings: append([]cognition.Finding{}, set.Warnings...),
 		Findings: []Finding{}, AffectedDomains: []string{}, NetworkAccessed: false,
 		Root: assetFacts(&set.Root, true), Meta: assetFacts(&set.Meta, true),
 		Code: absentAsset("aoci.code.txt"), Database: absentAsset("aoci.database.txt"),
@@ -713,12 +749,172 @@ func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **mana
 			facts.Findings = append(facts.Findings, Finding{Code: "recovery_pending", Target: receipt.Filename, Cause: receipt.Operation})
 		}
 	}
+	assessPendingAtomicExchanges(root, set, facts)
 
 	for _, finding := range facts.RelationFindings {
 		facts.Findings = append(facts.Findings, Finding{Code: finding.Code, Domain: finding.AssetID})
 	}
 	finalize(facts)
 	return facts, nil
+}
+
+// GuardedAtomicWritePaths returns the deduplicated repository-relative paths
+// whose AtomicWriteCAS exchange files (.aoci-cas.intent and .aoci-cas.swap)
+// guard cognition delivery, governance alignment, and receiptless settlement.
+func GuardedAtomicWritePaths(set *cognition.Set) []string {
+	paths := []string{}
+	seen := map[string]bool{}
+	add := func(rel string) {
+		if rel == "" || seen[rel] {
+			return
+		}
+		seen[rel] = true
+		paths = append(paths, rel)
+	}
+	if set != nil {
+		add(set.Root.Descriptor.Path)
+		add(set.Meta.Descriptor.Path)
+		if set.LayoutMode == cognition.LayoutVolumesV1 {
+			for _, id := range set.DeclaredOrder {
+				if asset := set.Volumes[id]; asset != nil {
+					add(asset.Descriptor.Path)
+				}
+			}
+		}
+	}
+	add(".aoci/baseline.json")
+	return paths
+}
+
+// HasOnlyReceiptlessAtomicWritePending reports that recovery_pending is caused
+// solely by unsettled .aoci-cas.{intent,swap} exchange files beside guarded
+// assets with no pending transaction receipt under .aoci/transactions.
+func (facts *Facts) HasOnlyReceiptlessAtomicWritePending() bool {
+	if facts == nil || !facts.RecoveryPending || facts.PendingTransactions > 0 || len(facts.PendingTransactionFiles) > 0 {
+		return false
+	}
+	found := false
+	for _, finding := range facts.Findings {
+		if finding.Code != "recovery_pending" {
+			continue
+		}
+		if finding.Cause != "pending_atomic_write" {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// HasOnlySettleableReceiptlessAtomicWritePending reports that
+// HasOnlyReceiptlessAtomicWritePending holds and every pending guarded asset
+// can be settled by ordinary Maintain without modifying any asset's bytes.
+func (facts *Facts) HasOnlySettleableReceiptlessAtomicWritePending() bool {
+	return facts.HasOnlyReceiptlessAtomicWritePending() && facts.receiptlessAtomicWriteAllSettleable
+}
+
+// IsReceiptlessAtomicWriteTargetSettleable reports whether a specific
+// pending_atomic_write finding target (e.g. "aoci.code.txt.aoci-cas.intent")
+// can be settled by ordinary Maintain without modifying its asset's bytes.
+func (facts *Facts) IsReceiptlessAtomicWriteTargetSettleable(target string) bool {
+	if facts == nil || !facts.HasOnlyReceiptlessAtomicWritePending() {
+		return false
+	}
+	return facts.receiptlessAtomicWriteSettleableTargets[target]
+}
+
+// IsReceiptlessAtomicWriteTargetOversize reports whether a specific
+// pending_atomic_write finding target itself exceeded the automatic-settlement
+// size limit (distinct from both unprovable and normal-sized companions).
+func (facts *Facts) IsReceiptlessAtomicWriteTargetOversize(target string) bool {
+	if facts == nil || !facts.HasOnlyReceiptlessAtomicWritePending() {
+		return false
+	}
+	return facts.receiptlessAtomicWriteOversizeTargets[target]
+}
+
+// IsReceiptlessAtomicWriteTargetOversizeCompanion reports whether a specific
+// pending_atomic_write finding target is a normal-sized exchange file paired
+// with an oversize sibling on the same guarded asset.
+func (facts *Facts) IsReceiptlessAtomicWriteTargetOversizeCompanion(target string) bool {
+	if facts == nil || !facts.HasOnlyReceiptlessAtomicWritePending() {
+		return false
+	}
+	return facts.receiptlessAtomicWriteOversizeCompanions[target]
+}
+
+// HasOversizeReceiptlessAtomicWritePending reports that at least one pending
+// receiptless exchange target exceeded the automatic-settlement size limit.
+func (facts *Facts) HasOversizeReceiptlessAtomicWritePending() bool {
+	return facts != nil && facts.HasOnlyReceiptlessAtomicWritePending() && len(facts.receiptlessAtomicWriteOversizeTargets) > 0
+}
+
+// assessPendingAtomicExchanges mirrors transaction_guard.go on the read-only
+// governance surfaces (verify, status, Maintain, Guide): a cut AtomicWriteCAS
+// exchange (.aoci-cas.intent, .aoci-cas.swap, .aoci-cas.swap.capture, or
+// .aoci-cas.swap.exchange-backup beside any formal asset or .aoci/baseline.json)
+// must surface as recovery_pending even when no receipt remains under
+// .aoci/transactions, without writing anything on read-only paths.
+func assessPendingAtomicExchanges(root string, set *cognition.Set, facts *Facts) {
+	anyPending := false
+	allSettleable := true
+	settleableTargets := map[string]bool{}
+	oversizeTargets := map[string]bool{}
+	oversizeCompanions := map[string]bool{}
+	for _, rel := range GuardedAtomicWritePaths(set) {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		relTargets := make([]string, 0, 4)
+		for _, suffix := range afs.AtomicCASExchangeSuffixes() {
+			if _, statErr := os.Lstat(full + suffix); statErr == nil {
+				target := rel + suffix
+				relTargets = append(relTargets, target)
+				facts.RecoveryPending = true
+				facts.Findings = append(facts.Findings, Finding{
+					Code:   "recovery_pending",
+					Target: target,
+					Cause:  "pending_atomic_write",
+				})
+			} else if !os.IsNotExist(statErr) {
+				allSettleable = false
+				facts.Findings = append(facts.Findings, Finding{Code: "pending_transaction_state_invalid"})
+			}
+		}
+		if len(relTargets) > 0 {
+			anyPending = true
+			reason, _, oversizeSuffixes := afs.InspectAtomicWriteCASDetailWithoutContentChange(full)
+			switch reason {
+			case afs.AtomicCASSettleOK:
+				for _, target := range relTargets {
+					settleableTargets[target] = true
+				}
+			case afs.AtomicCASSettleOversize:
+				allSettleable = false
+				perAssetOversize := map[string]bool{}
+				for _, suffix := range oversizeSuffixes {
+					target := rel + suffix
+					oversizeTargets[target] = true
+					perAssetOversize[target] = true
+				}
+				for _, target := range relTargets {
+					if !perAssetOversize[target] {
+						oversizeCompanions[target] = true
+					}
+				}
+			default:
+				allSettleable = false
+			}
+		}
+	}
+	facts.receiptlessAtomicWriteAllSettleable = anyPending && allSettleable
+	if len(settleableTargets) > 0 {
+		facts.receiptlessAtomicWriteSettleableTargets = settleableTargets
+	}
+	if len(oversizeTargets) > 0 {
+		facts.receiptlessAtomicWriteOversizeTargets = oversizeTargets
+	}
+	if len(oversizeCompanions) > 0 {
+		facts.receiptlessAtomicWriteOversizeCompanions = oversizeCompanions
+	}
 }
 
 // assessRootLocale reports a Root whose #Locale line disagrees with the
@@ -791,6 +987,8 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 	ownershipOrphans = sortedUnique(ownershipOrphans)
 	facts.CodeDrift.Orphan = ownershipOrphans
 	if managed == nil {
+		facts.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
+		facts.CodeDriftStatusReason = machinecontract.CodeDriftReasonManagedScopeInvalid
 		facts.Findings = append(facts.Findings, Finding{Code: "managed_scope_invalid", Domain: cognition.ScopeCode})
 		return
 	}
@@ -808,6 +1006,15 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 		}
 	}
 	if managed.ScopeChangeRequired {
+		// Before the first Baseline there is no active identity to compare;
+		// omit code_drift_status and reason so pre-Baseline JSON stays unchanged.
+		if managed.Baseline != nil {
+			facts.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
+			facts.CodeDriftStatusReason = machinecontract.CodeDriftReasonScopeChangeRequired
+		} else {
+			facts.CodeDriftStatus = ""
+			facts.CodeDriftStatusReason = ""
+		}
 		facts.Findings = append(facts.Findings, Finding{Code: "scope_change_required", Domain: cognition.ScopeCode})
 		// A Scope Change guards the bytes of every formal asset, so a Volume
 		// that left its Baseline record is still named here: activation would
@@ -818,8 +1025,10 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 	// Formal assets leave both the snapshot and the Baseline here, through the
 	// projection Scope status and the Scope Change Plan use, so a Volume's own
 	// Baseline record can never read as removed Observe evidence (#158).
-	drift, detected, held, err := codeDrift(root, cfg, asset.Document, managed)
+	drift, detected, held, err := assessCodeDrift(root, cfg, asset.Document, managed)
 	if err != nil {
+		facts.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
+		facts.CodeDriftStatusReason = machinecontract.CodeDriftReasonUnavailable
 		facts.Findings = append(facts.Findings, Finding{Code: "code_drift_unavailable", Domain: cognition.ScopeCode})
 		return
 	}
@@ -827,6 +1036,8 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 	orphans := sortedUnique(append(append([]string{}, drift.Orphan...), ownershipOrphans...))
 	drift.Orphan = orphans
 	facts.CodeDrift = drift
+	facts.CodeDriftStatus = machinecontract.CodeDriftStatusEvaluated
+	facts.CodeDriftStatusReason = ""
 	if managed.Evaluation == nil {
 		facts.CodeSourceCount = len(projectedSnapshot)
 	}
@@ -1381,7 +1592,7 @@ func (facts *Facts) BlockingRemediation() (string, string) {
 }
 
 func finalize(facts *Facts) {
-	blocked, evidence, authoring := false, false, false
+	blocked, otherBlocked, evidence, authoring := false, false, false, false
 	observedPending := false
 	domains := map[string]bool{}
 	for _, finding := range facts.Findings {
@@ -1407,6 +1618,9 @@ func finalize(facts *Facts) {
 			authoring = true
 		default:
 			blocked = true
+			if finding.Code != "recovery_pending" || finding.Cause != "pending_atomic_write" {
+				otherBlocked = true
+			}
 		}
 	}
 	facts.AffectedDomains = []string{}
@@ -1418,6 +1632,9 @@ func finalize(facts *Facts) {
 	switch {
 	case blocked:
 		facts.Result, facts.NextRequiredAction = ResultBlocked, ResultBlocked
+		if !otherBlocked && facts.HasOnlySettleableReceiptlessAtomicWritePending() {
+			facts.NextRequiredAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
+		}
 	case observedPending:
 		facts.Result, facts.NextRequiredAction = ResultBlocked, machinecontract.ActionReviewObservedEvidence
 	// Evidence collection can run independently. Publishing a Database Volume
@@ -1425,9 +1642,13 @@ func finalize(facts *Facts) {
 	case evidence && !(facts.DatabaseCognition.NextAction == machinecontract.DatabaseCognitionActionBootstrapVolume &&
 		authoring && !facts.CodeReadyForDatabaseBootstrap()):
 		facts.Result = ResultEvidenceRequired
-		facts.NextRequiredAction = facts.DatabaseCognition.NextAction
-		if facts.NextRequiredAction == "" || facts.NextRequiredAction == machinecontract.DatabaseCognitionActionNoActionRequired {
-			facts.NextRequiredAction = machinecontract.DatabaseCognitionActionSnapshotOrRepair
+		if facts.AutoBootstrapDatabaseOnMaintain() {
+			facts.NextRequiredAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
+		} else {
+			facts.NextRequiredAction = facts.DatabaseCognition.NextAction
+			if facts.NextRequiredAction == "" || facts.NextRequiredAction == machinecontract.DatabaseCognitionActionNoActionRequired {
+				facts.NextRequiredAction = machinecontract.DatabaseCognitionActionSnapshotOrRepair
+			}
 		}
 	case authoring:
 		facts.Result, facts.NextRequiredAction = ResultAuthoringRequired, machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch

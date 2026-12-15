@@ -85,11 +85,16 @@ func recordOverviewProofEvents(root string, enabled bool, input overviewIn, deli
 func recordCapacityEvents(root string, enabled bool, indexSHA256 string, interruption *hostCapacityInterruption, stop *hostCapacityFacts, plan overviewDeliveryPlan, reasons []string) {
 	if interruption != nil {
 		completed := false
+		result := interruption.Result
+		if result == "" {
+			result = machinecontract.OverviewFallbackHostContextCapacityExceeded
+		}
 		ledger.Append(root, enabled, ledger.Event{
 			Op: "overview_delivery_interrupted", Source: ledger.SourceAgent, IndexSHA256: indexSHA256,
 			DeliveryChainID: interruption.ChainID, ChunkIndex: interruption.ChunksServed, ChunkCount: interruption.ChunkCount,
 			DeliveryCompleted: &completed, EstimatedTokens: interruption.EstimatedTokens, RefreshEventID: interruption.EventID,
-			RefreshReasons: []string{machinecontract.RefreshReasonContextCompaction}, Result: machinecontract.OverviewFallbackHostContextCapacityExceeded,
+			RefreshReasons: []string{machinecontract.RefreshReasonContextCompaction}, Result: result,
+			FallbackReason: interruption.FallbackReason,
 		})
 	}
 	if stop != nil {
@@ -98,7 +103,33 @@ func recordCapacityEvents(root string, enabled bool, indexSHA256 string, interru
 			DeliveryMode: machinecontract.OverviewDeliveryModeCapacityStop, FallbackReason: machinecontract.OverviewFallbackHostContextCapacityExceeded,
 			EstimatedTokens: plan.EstimatedTokens, ChunkCount: plan.ChunkCount, EntryCount: plan.EntryCount,
 			DeliveryChainID: stop.InterruptedDeliveryChainID, RefreshReasons: reasons, AOCIToolCalls: 1,
-			Result: machinecontract.OverviewDeliveryModeCapacityStop,
+			Result: fmt.Sprintf("capacity_stop failed_estimated_tokens=%d interrupted_chunks=%d/%d interruptions=%d",
+				stop.FailedEstimatedTokens, stop.InterruptedChunksServed, stop.InterruptedChunkCount, stop.Interruptions),
 		})
 	}
+}
+
+// recordOverviewContinuationRejected writes one Ledger row when a continuation
+// request is rejected by the server for a cursor or snapshot fault (#235). When
+// the delivery is known it carries delivery_chain_id, chunk_index (chunks
+// already served for that delivery), and chunk_count; when the delivery cannot
+// be identified (e.g. damaged ID segment, missing prefix, oversized, expired,
+// evicted, or unretained v1 cursor) it carries fail_code and the current
+// index_sha256 only. It never records cursor bytes, file paths, or bodies.
+func recordOverviewContinuationRejected(root string, enabled bool, indexSHA256, chainID string, chunkIndex, chunkCount int, failCode, fallbackReason string) {
+	if !isNonCapacityContinuationFault(failCode) {
+		return
+	}
+	ledger.Append(root, enabled, ledger.Event{
+		Op:              "overview_continuation_rejected",
+		Source:          ledger.SourceAgent,
+		Result:          ledger.ResultRejected,
+		FailCode:        failCode,
+		FallbackReason:  fallbackReason,
+		DeliveryChainID: chainID,
+		ChunkIndex:      chunkIndex,
+		ChunkCount:      chunkCount,
+		IndexSHA256:     indexSHA256,
+		AOCIToolCalls:   1,
+	})
 }

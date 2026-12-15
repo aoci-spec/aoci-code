@@ -31,8 +31,10 @@ in Chunk 1, and only the final Chunk has the end marker. A single Entry larger
 than the configured budget fails without truncation.
 
 The existing `overview-chunk-receipt/v1` proves Chunk order, Entry ordinals,
-bytes, token estimate, SHA, cursor, and completion. A cursor binds the Index,
-Chunk budget, next Entry ordinal, and prior Chunk SHA. Invalid, skipped,
+bytes, token estimate, SHA, cursor, and completion. A reconstructable v1 cursor
+carries the Index, Chunk budget, next Entry ordinal, and prior Chunk SHA; an
+opaque v2 cursor binds the same chain state through the server's retained
+delivery. Invalid, skipped,
 reordered, cross-Index, or cross-configuration chains fail closed; an exact
 replay of a genuine cursor idempotently re-serves the identical Chunk. A Host
 confirmation counts only for a body the server has sent to its end, to that
@@ -52,12 +54,14 @@ inventory listing and, per governed source, one stat against the fingerprint
 cache that scan and Maintain already trust (a changed size or mtime is hashed
 again), instead of repeating the policy evaluation and rebuilding the body, so
 a continuation that took over a minute on a large repository takes seconds,
-and one that reread every source on Windows no longer does. The cursor of such a delivery
-starts with `v2:` and is bound to the MCP Host session: a changed input
-answers `overview_snapshot_changed`, and expiry (15 idle minutes or 60
-minutes in all), eviction, a foreign Host, or a process restart answers
-`overview_session_unavailable_restart_required`. In every such case the Host
-starts again at Chunk 1; nothing is reconstructed from a `v2:` token. The
+and one that reread every source on Windows no longer does. The cursor of such a delivery is a compact opaque token starting with `v2:`
+and bound to the MCP Host session (the server resolves scope identity, Chunk
+budget, and prior Chunk SHA from its retained delivery rather than embedding
+them in the token): a changed input answers `overview_snapshot_changed`, and
+expiry (15 idle minutes or 60 minutes in all), eviction, a foreign Host, or a
+process restart answers `overview_session_unavailable_restart_required`. In
+every such case the Host starts again at Chunk 1; nothing is reconstructed from
+a `v2:` token. The
 proof halves submitted after the chain reuse the same delivery, so the
 Attestation call no longer repeats the assessment either. A repository with
 an enabled Database Volume reuses deliveries too: the guard binds the
@@ -109,8 +113,14 @@ Memory, source, Spec, direct `aoci.txt`, historical sessions, and local AOCI
 reads are prohibited as cognition supplements. Each Chunk is requested in its own
 tool call: several Chunks fetched in one script and printed together are the
 usual cause of a truncated Chunk, and a smaller `chunk_tokens` does not cure
-that. A Chunk the Host truncated is requested once more with the same cursor;
-the server returns the identical bytes and `chunk_sha256` proves it. Only when
+that. When a Host collapses inline tool output for display while saving that call's
+complete output to a per-call file, reading that file through its end
+(including the chunk-end marker) counts as received rather than truncated: do
+not stop, lower `chunk_tokens`, or ask the model to hash the spilled file
+itself (a pseudoterminal may normalize line endings). Integrity is still proved
+by `host_delivery_confirmation` and Attestation. Only when bytes are genuinely
+missing with no complete carrier is the same cursor requested once more; the
+server returns the identical bytes and `chunk_sha256` proves it. Only when
 that single Chunk is truncated again does the Agent stop, and the user may set
 a smaller valid `overview_delivery.chunk_tokens` value and restart. AOCI does
 not detect Host capacity or shrink Chunks automatically.

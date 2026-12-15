@@ -1757,7 +1757,7 @@ def suite_governance_database_before_code(rep, work):
                 assert not err and jload(sibling_text).get("status") == "repair_required", sibling_text[:350]
                 applied = update_code(jload(sibling_text))
             proof = applied.get("terminal_proof") or {}
-            if proof.get("guide_next_action") == "bootstrap_database_cognition":
+            if proof.get("governance_result") == "evidence_required":
                 break
             code, _, err = maintain(session)
             assert not err, code
@@ -1765,9 +1765,14 @@ def suite_governance_database_before_code(rep, work):
             raise AssertionError("Code authoring did not reach Database bootstrap")
         assert tested_sibling, "fixture needs a parallel wave with partial Code authoring"
         proof = applied.get("terminal_proof") or {}
-        assert proof.get("guide_next_action") == "bootstrap_database_cognition" and not proof.get("aligned"), proof
-        assert any("database cognition bootstrap" in cmd for cmd in applied.get("next_commands", [])), applied.get("next_commands")
-        next_step("bootstrap_database_cognition")
+        assert (proof.get("governance_result") == "evidence_required"
+                and proof.get("guide_next_action") == maintain_action
+                and not proof.get("aligned") and not proof.get("check_passed")
+                and not proof.get("guide_complete")), proof
+        assert not any("database cognition bootstrap" in cmd for cmd in applied.get("next_commands", [])), applied.get("next_commands")
+        _, ready_guide = command("index", "agent", "guide", "--agent", "codex")
+        assert not (ready_guide.get("commands") or {}).get("database_bootstrap"), ready_guide.get("commands")
+        next_step(maintain_action)
 
         # A newly changed Observe file must be reviewed before Bootstrap.
         with open(os.path.join(fx, "package-lock.json"), "a", encoding="utf-8") as observed:
@@ -1778,7 +1783,7 @@ def suite_governance_database_before_code(rep, work):
         rc, stopped = command("database", "cognition", "bootstrap", expect_ok=False)
         assert rc != 0 and (stopped.get("details") or {}).get("safe_next_action") == maintain_action, stopped
         command("scope", "acknowledge", "--reviewed-by", "sqlite-lifecycle-fixture")
-        next_step("bootstrap_database_cognition")
+        next_step(maintain_action)
 
         # In auto mode, once Code is aligned and Observe review is complete,
         # no-argument Maintain runs Database Cognition Bootstrap automatically

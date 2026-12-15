@@ -10,30 +10,6 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 )
 
-func cognitionFormalAssetPaths(set *cognition.Set) []string {
-	if set == nil {
-		return nil
-	}
-	paths := []string{set.Root.Descriptor.Path}
-	if set.LayoutMode == cognition.LayoutVolumesV1 {
-		for _, id := range set.DeclaredOrder {
-			if asset := set.Volumes[id]; asset != nil {
-				paths = append(paths, asset.Descriptor.Path)
-			}
-		}
-	}
-	seen := map[string]bool{}
-	unique := make([]string, 0, len(paths))
-	for _, path := range paths {
-		if path == "" || seen[path] {
-			continue
-		}
-		seen[path] = true
-		unique = append(unique, path)
-	}
-	return unique
-}
-
 // confirmCognitionSnapshot re-reads every formal asset after rendering. A
 // changed byte, replaced file type, or unreadable participant invalidates the
 // whole delivery; callers never return a body assembled from mixed images.

@@ -29,7 +29,8 @@ tag, and F/R/A/S fields, taken from the formal line without rewriting.
 `Overview` frames the body exactly as `aoci_overview` delivers it, so the
 `SHA256` and `Bytes` it reports are the `body_sha256` and `body_utf8_bytes` a
 Host confirms. `Governance` returns the decision (`Aligned`, `Result`,
-`NextRequiredAction`), the findings and drift counts, and the complete fact
+`NextRequiredAction`), the findings, drift counts, and typed
+`CodeDriftStatus` / `CodeDriftStatusReason` fields, plus the complete fact
 set as JSON in `Facts`, without writing Verify History or a Ledger event.
 `Identity` carries the SHA-256 of each formal asset, the composite identity,
 the complete-scope identity, the Baseline digest, and the engine version: two
