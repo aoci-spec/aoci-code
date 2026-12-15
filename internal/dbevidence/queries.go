@@ -1,10 +1,13 @@
 package dbevidence
 
 const (
-	// Using set_config in FROM fixes name qualification for later catalog
-	// queries in this transaction without adding a round trip.
+	// Pin name qualification and temporal output for later catalog queries
+	// in this transaction without adding a round trip.
 	postgresFactsSQL = `SELECT pg_catalog.current_setting('server_version'), pg_catalog.current_database()
-FROM pg_catalog.set_config('search_path', 'pg_catalog', true)`
+FROM pg_catalog.set_config('search_path', 'pg_catalog', true) AS path_setting
+CROSS JOIN pg_catalog.set_config('TimeZone', 'UTC', true) AS tz_setting
+CROSS JOIN pg_catalog.set_config('DateStyle', 'ISO, MDY', true) AS date_setting
+CROSS JOIN pg_catalog.set_config('IntervalStyle', 'postgres', true) AS interval_setting`
 	postgresTablesSQL = `
 SELECT table_schema, table_name
 FROM information_schema.tables

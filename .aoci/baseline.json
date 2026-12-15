@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-13T18:08:15Z",
+  "updated_at": "2026-12-15T09:45:23Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "1a4dae45b9620d3f39ff55b28a6f4f1a09801dbcf2758349f78f6200061f1dbc",
-      "size": 252918,
-      "normalized_sha256": "1a4dae45b9620d3f39ff55b28a6f4f1a09801dbcf2758349f78f6200061f1dbc"
+      "sha256": "e9adeb77b7a0313c4557d94f2ae6b70c8c7f0a5e270dedff6565ce22277831b8",
+      "size": 252881,
+      "normalized_sha256": "e9adeb77b7a0313c4557d94f2ae6b70c8c7f0a5e270dedff6565ce22277831b8"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -209,9 +209,9 @@
     },
     "docs/database-evidence.md": {
       "role": "index",
-      "sha256": "75380d75acb09e328abea35423863b821f5c5f35aee87ab02b78efae582c4965",
-      "size": 28737,
-      "normalized_sha256": "75380d75acb09e328abea35423863b821f5c5f35aee87ab02b78efae582c4965"
+      "sha256": "3521a36acde8e22d8ffb37997368d7da7051f68686c52680572d7b9fca619855",
+      "size": 28976,
+      "normalized_sha256": "3521a36acde8e22d8ffb37997368d7da7051f68686c52680572d7b9fca619855"
     },
     "docs/engine-library.md": {
       "role": "index",
@@ -3960,10 +3960,10 @@
     },
     "internal/dbevidence/postgresql_default_integration_test.go": {
       "role": "observe",
-      "sha256": "39b9ab2ba18c80f3229e056c812dbb060a5a98835d0aefefa115ff4bf6f10ea3",
-      "size": 2831,
-      "normalized_sha256": "39b9ab2ba18c80f3229e056c812dbb060a5a98835d0aefefa115ff4bf6f10ea3",
-      "format_sha256": "39b9ab2ba18c80f3229e056c812dbb060a5a98835d0aefefa115ff4bf6f10ea3",
+      "sha256": "4c6b4e1be1df14555776fdf994219b98e8503126e592331f0bdd726fff31c289",
+      "size": 5132,
+      "normalized_sha256": "4c6b4e1be1df14555776fdf994219b98e8503126e592331f0bdd726fff31c289",
+      "format_sha256": "4c6b4e1be1df14555776fdf994219b98e8503126e592331f0bdd726fff31c289",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/postgresql_index_direction_integration_test.go": {
@@ -3976,18 +3976,18 @@
     },
     "internal/dbevidence/queries.go": {
       "role": "index",
-      "sha256": "a90c2098e98c4e7d1dd68078184d07a845b61f230fc8d04eb34feb582d770436",
-      "size": 21277,
-      "normalized_sha256": "a90c2098e98c4e7d1dd68078184d07a845b61f230fc8d04eb34feb582d770436",
-      "format_sha256": "a90c2098e98c4e7d1dd68078184d07a845b61f230fc8d04eb34feb582d770436",
+      "sha256": "625c8c02b1c9633246711f27da1b83b531bc88b552ba76633bd135219c040c20",
+      "size": 21526,
+      "normalized_sha256": "625c8c02b1c9633246711f27da1b83b531bc88b552ba76633bd135219c040c20",
+      "format_sha256": "625c8c02b1c9633246711f27da1b83b531bc88b552ba76633bd135219c040c20",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/security_test.go": {
       "role": "observe",
-      "sha256": "958941dda6fc0b1976548be8190765ccad049a73da7ac4b8a2c1f1cdeb75672d",
-      "size": 6178,
-      "normalized_sha256": "958941dda6fc0b1976548be8190765ccad049a73da7ac4b8a2c1f1cdeb75672d",
-      "format_sha256": "958941dda6fc0b1976548be8190765ccad049a73da7ac4b8a2c1f1cdeb75672d",
+      "sha256": "8325b252d508def1fabba6c9ebeebdd10973b84860d9c95021ff901ce21c5cad",
+      "size": 6399,
+      "normalized_sha256": "8325b252d508def1fabba6c9ebeebdd10973b84860d9c95021ff901ce21c5cad",
+      "format_sha256": "8325b252d508def1fabba6c9ebeebdd10973b84860d9c95021ff901ce21c5cad",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/store.go": {
@@ -8524,9 +8524,9 @@
     },
     "spec/public/aoci-database-evidence-v1.txt": {
       "role": "index",
-      "sha256": "70b238bec5922f011ff8fc1848910db25164fe7caf8d009552597cf96adc85e0",
-      "size": 23961,
-      "normalized_sha256": "70b238bec5922f011ff8fc1848910db25164fe7caf8d009552597cf96adc85e0"
+      "sha256": "c3e65c8c46ce78334f00383185c95c4e5ca20763c16d3533ebdc1bae46a414a0",
+      "size": 24076,
+      "normalized_sha256": "c3e65c8c46ce78334f00383185c95c4e5ca20763c16d3533ebdc1bae46a414a0"
     },
     "spec/public/aoci-database-table-fras-v1.txt": {
       "role": "index",

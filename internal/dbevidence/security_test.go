@@ -104,9 +104,16 @@ func TestCatalogQueriesStayInsideMetadataBoundary(t *testing.T) {
 	}
 }
 
-func TestPostgreSQLFactsPinTransactionSearchPath(t *testing.T) {
-	if !strings.Contains(postgresFactsSQL, "pg_catalog.set_config('search_path', 'pg_catalog', true)") {
-		t.Fatal("PostgreSQL catalog queries must use a transaction-local pg_catalog search_path")
+func TestPostgreSQLFactsPinTransactionSettings(t *testing.T) {
+	for _, setting := range []string{
+		"pg_catalog.set_config('search_path', 'pg_catalog', true)",
+		"pg_catalog.set_config('TimeZone', 'UTC', true)",
+		"pg_catalog.set_config('DateStyle', 'ISO, MDY', true)",
+		"pg_catalog.set_config('IntervalStyle', 'postgres', true)",
+	} {
+		if !strings.Contains(postgresFactsSQL, setting) {
+			t.Errorf("PostgreSQL catalog query missing transaction-local setting: %s", setting)
+		}
 	}
 }
 

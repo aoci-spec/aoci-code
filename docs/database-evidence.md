@@ -265,11 +265,15 @@ Queries use `information_schema` and the necessary `pg_catalog` functions and
 tables. `information_schema`, `pg_catalog`, `pg_toast*`, and `pg_temp_*` are
 always excluded as object namespaces.
 
-After upgrading, `aoci database verify` may report a table as `changed` even
-when its schema is unchanged. The collector now qualifies names that the
-reader's `search_path` previously left unqualified, such as a sequence in a
-`SERIAL` default or a user-defined enum, domain, or function. Review the
-saved Snapshot. If name qualification accounts for the change, accept it once
+The collector sets `search_path` to `pg_catalog`, `TimeZone` to `UTC`,
+`DateStyle` to `ISO, MDY`, and `IntervalStyle` to `postgres` for the read-only
+transaction. Readers with different settings then see the same qualified
+names and the same date, timestamp, and interval literals in catalog expressions.
+
+After upgrading, `aoci database verify` may report changes if an earlier
+snapshot used unqualified names (such as a sequence in a `SERIAL` default)
+or formatted those literals differently. Run `aoci database snapshot --source <id>`
+and review the result. If these differences explain the drift, accept it once
 with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
 
 PostgreSQL column defaults and CHECK constraints retain the bytes inside the
