@@ -219,6 +219,14 @@ fingerprints. Changing only SQL or comment line endings leaves the fingerprint
 unchanged. Older snapshots remain readable. If an older snapshot folded a
 literal CRLF to LF, review the corrected snapshot before accepting its digest.
 
+SQLite index names retain their catalog spelling, including leading and
+trailing spaces. Existing snapshots keep their original fingerprints. After
+upgrading, a fresh capture can report index drift where an earlier version
+trimmed a name. Review the corrected snapshot before accepting its digest.
+AOCI v0.2.0 rejects new snapshots with index names its canonicalizer would
+trim or rewrite. Upgrade every host that reads that Evidence before writing
+an affected snapshot.
+
 Selected virtual tables (including FTS), generated columns, CHECK constraints,
 DEFERRABLE clauses, ON CONFLICT clauses, STRICT or WITHOUT ROWID tables,
 expression or partial indexes, explicit column COLLATE clauses, and non-BINARY
