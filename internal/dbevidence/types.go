@@ -123,13 +123,14 @@ type IndexElement struct {
 }
 
 type Index struct {
-	Name      string         `json:"name"`
-	Unique    bool           `json:"unique"`
-	Primary   bool           `json:"primary,omitempty"`
-	Visible   *bool          `json:"visible,omitempty"`
-	Method    string         `json:"method,omitempty"`
-	Elements  []IndexElement `json:"elements"`
-	Predicate string         `json:"predicate,omitempty"`
+	Name             string         `json:"name"`
+	Unique           bool           `json:"unique"`
+	NullsNotDistinct bool           `json:"nulls_not_distinct,omitempty"`
+	Primary          bool           `json:"primary,omitempty"`
+	Visible          *bool          `json:"visible,omitempty"`
+	Method           string         `json:"method,omitempty"`
+	Elements         []IndexElement `json:"elements"`
+	Predicate        string         `json:"predicate,omitempty"`
 }
 
 type Partition struct {

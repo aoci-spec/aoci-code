@@ -225,6 +225,15 @@ without an applicable ordering property are not marked descending. The existing
 optional `descending` field participates in the index component identity, so a
 direction-only change is reported as index drift without changing the v1 shape.
 
+PostgreSQL 15 and later expose the NULL uniqueness mode of indexes through
+pg_index.indnullsnotdistinct. Evidence includes nulls_not_distinct: true
+only for unique indexes that treat NULLs as equal, including indexes that
+back unique constraints. This field participates in the index component
+fingerprint. It is absent for the default behavior and on older servers.
+Earlier snapshots can also omit the field for affected indexes. They remain
+readable, and a fresh capture can report drift. AOCI v0.2.0 rejects the new
+field when reading an affected snapshot.
+
 The version is database-evidence/v1. A complete example is:
 
   {

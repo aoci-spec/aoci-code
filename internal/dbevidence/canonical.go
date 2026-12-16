@@ -199,6 +199,9 @@ func canonicalizeTable(table *TableEvidence) error {
 	for index := range table.Indexes {
 		idx := &table.Indexes[index]
 		idx.Name = normalizeCatalogText(idx.Name)
+		if idx.NullsNotDistinct && (table.Engine != EnginePostgreSQL || !idx.Unique) {
+			return fmt.Errorf("index %q has unsupported NULL uniqueness semantics", idx.Name)
+		}
 		idx.Method = strings.ToLower(normalizeCatalogText(idx.Method))
 		idx.Predicate = normalizeCatalogText(idx.Predicate)
 		if idx.Name == "" || len(idx.Elements) == 0 {

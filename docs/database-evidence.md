@@ -272,6 +272,17 @@ reader's `search_path` previously left unqualified, such as a sequence in a
 saved Snapshot. If name qualification accounts for the change, accept it once
 with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
 
+For PostgreSQL 15 and later, an index declared with `NULLS NOT DISTINCT`
+records `nulls_not_distinct: true` in Evidence. This applies to standalone
+unique indexes and the indexes that back unique constraints. Ordinary unique
+indexes and servers without this feature omit the field.
+
+Older snapshots remain readable with their original digests. Recapturing can
+report index drift if an older snapshot omitted this setting. Review the new
+snapshot before accepting its digest. AOCI v0.2.0 rejects snapshots that
+contain `nulls_not_distinct`. Upgrade all readers before saving affected
+snapshots.
+
 PostgreSQL column defaults and CHECK constraints retain the bytes inside the
 catalog expression. CRLF and LF in a quoted value yield different fingerprints.
 Older snapshots remain readable. If a previous capture folded a literal CRLF
