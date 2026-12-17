@@ -15,6 +15,7 @@ func TestCreateBatchInventoryFailureLeavesBaselineUntouched(t *testing.T) {
 		{"create", codebatch.ErrPlanStale.Error()},
 		{"rebind", codebatch.ErrPlanStale.Error()},
 		{"new-child-under-lock", "code_candidate_receipt_stale"},
+		{"rebind-new-child-under-lock", "code_candidate_receipt_stale"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := buildVolumeRepo(t, true, false)
@@ -22,7 +23,7 @@ func TestCreateBatchInventoryFailureLeavesBaselineUntouched(t *testing.T) {
 			enableProductionManagedScope(t, root)
 			session := connectMCPClient(t, root)
 			batch := codeBatchArguments(wireCodePlan(maintainVolumeBatch(t, session)))
-			if tc.name == "rebind" {
+			if strings.HasPrefix(tc.name, "rebind") {
 				if got := applyVolumeBatch(t, session, batch); got.Status != autoStatusApplied {
 					t.Fatal(got)
 				}
@@ -31,7 +32,7 @@ func TestCreateBatchInventoryFailureLeavesBaselineUntouched(t *testing.T) {
 			}
 			code := volumeFileText(t, root, "aoci.code.txt")
 			bl := volumeFileText(t, root, ".aoci/baseline.json")
-			if tc.name == "new-child-under-lock" {
+			if strings.HasSuffix(tc.name, "new-child-under-lock") {
 				before := beforeVolumeBatchCommitLocked
 				t.Cleanup(func() { beforeVolumeBatchCommitLocked = before })
 				beforeVolumeBatchCommitLocked = func(path string) {
@@ -74,7 +75,8 @@ func TestCreateBatchDefersInventoryUntilCommit(t *testing.T) {
 		if err != nil && !os.IsNotExist(err) {
 			t.Error(err)
 		}
-		return strings.Count(string(data), "--show-toplevel")
+		// Every git process writes one trace2 start event, whatever it runs.
+		return strings.Count(string(data), `"event":"start"`)
 	}
 	before, after := beforeVolumeBatchCommitLocked, beforeAutoAlignmentSnapshot
 	t.Cleanup(func() { beforeVolumeBatchCommitLocked, beforeAutoAlignmentSnapshot = before, after })
@@ -84,5 +86,14 @@ func TestCreateBatchDefersInventoryUntilCommit(t *testing.T) {
 	got := applyVolumeBatch(t, session, batch)
 	if got.Status != autoStatusApplied || pre != 0 || locked <= 0 || scans() <= locked {
 		t.Fatalf("status=%s Git probes at lock=%d after commit=%d after alignment=%d", got.Status, pre, locked, scans())
+	}
+}
+
+func TestParallelSiblingKeepsPreLockAssessment(t *testing.T) {
+	if deferredInventoryAdmissible(codebatch.Receipt{LogicalPlan: "plan"}, false, false, false, false, true) {
+		t.Fatal("a parallel sibling must keep its pre-lock assessment")
+	}
+	if !deferredInventoryAdmissible(codebatch.Receipt{}, false, false, false, false, true) {
+		t.Fatal("a lone create-only batch should defer its inventory")
 	}
 }

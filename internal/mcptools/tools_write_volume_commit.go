@@ -116,6 +116,14 @@ func createBatchPolicyIdentity(root string, loaded *cognitionRepoCtx, issued cod
 	return policy
 }
 
+// deferredInventoryAdmissible says whether a Code submission may skip the
+// pre-lock assessment. Only a lone create-only batch qualifies: a parallel
+// sibling's plan check needs the assessment's view of the tree, and previews,
+// locked replans, recoveries, and mixed Database batches keep their path.
+func deferredInventoryAdmissible(issued codebatch.Receipt, dryRun, underLock, recovering, database, codeOnly bool) bool {
+	return issued.LogicalPlan == "" && !dryRun && !underLock && !recovering && !database && codeOnly
+}
+
 // Capture only the container's top-level directories. This distinguishes a
 // new child arriving during lock acquisition from a broken layout already
 // present at planning time. It affects diagnostics only, never authorization.
@@ -218,7 +226,7 @@ func planCognitionVolumeUpdatesMode(
 			}
 			issued, loadErr := codebatch.LoadReceipt(root, codeBatchID)
 			var policy string
-			if loadErr == nil && !dryRun && !underLock && recovery == nil && databaseBatchID == "" && len(normalized) == len(submissions) {
+			if loadErr == nil && deferredInventoryAdmissible(issued, dryRun, underLock, recovery != nil, databaseBatchID != "", len(normalized) == len(submissions)) {
 				policy = createBatchPolicyIdentity(root, loaded, issued)
 			}
 			if policy != "" {
@@ -1959,6 +1967,7 @@ func reconcileCognitionVolumeBatch(root, source string, plan *atomicBatchPlan, r
 }
 
 func reconcileCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan, retainRecovery bool) (string, bool, *Fail) {
+	beforeVolumeBatchCommitLocked(root)
 	if fail := rejectFreshBatchOverPendingWrite(root, plan); fail != nil {
 		return "", false, fail
 	}
@@ -2003,9 +2012,12 @@ func reconcileCognitionVolumeBatchLocked(root, source string, plan *atomicBatchP
 			}
 		}
 	}
-	// Even a create receipt can replay bytes already present. Check the
-	// deferred inventory before a Baseline-only publication in that case.
-	if plan.volumePlan.preflightDirs != nil {
+	// A Baseline-only publication (every target already at its postimage, as
+	// when a resubmitted Entry is unchanged) must pass the same locked prewrite
+	// check as a commit: the managed scope can break while the batch waits for
+	// the lock, and the Baseline must not bind sources a broken scope no longer
+	// governs. A recovery replay is proven by its own receipt instead.
+	if plan.volumePlan.recovery == nil && plan.volumePlan.codeReceipt != nil {
 		if fail := validateVolumePlanPrewrite(root, plan.volumePlan); fail != nil {
 			return "", false, fail
 		}
