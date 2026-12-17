@@ -24,7 +24,9 @@
 // in order past the interrupted chunk index (as accepted by transport
 // accounting), its holder is still alive, so that false interruption is
 // retracted back to any prior verdict while the compaction attempt stays armed
-// until an accepted post-compaction proof closes it.
+// until an accepted post-compaction proof closes it (a fresh ordinary
+// full-scope Overview from the same Host session takes over that armed attempt
+// so later interruptions and proofs bind to the new chain).
 package mcptools
 
 import (
@@ -300,10 +302,15 @@ func (session *cognitionRefreshSession) canFinishCompaction(owner volumeDelivery
 }
 
 // noteFreshDelivery records the delivery chain a fresh complete request just
-// started. Under a pending compaction refresh it opens (or replaces) the
-// compaction reload attempt. The caller holds session.mu.
+// started. Under a pending compaction refresh, or while the same Host session
+// still has an open compaction reload attempt (for example, an attempt kept
+// armed after in-order continuation retracted a false shared-session
+// interruption), a fresh full-scope delivery opens or takes over that attempt
+// so later progress, interruptions, and proofs bind to the live chain.
+// The caller holds session.mu.
 func (session *cognitionRefreshSession) noteFreshDelivery(owner volumeDeliveryOwner, chainID string, plan overviewDeliveryPlan, chunkIndex int) {
-	if !session.compactionPendingFor(owner) {
+	openForOwner := session.compactionAttempt != nil && session.compactionAttempt.Owner == owner
+	if !session.compactionPendingFor(owner) && !openForOwner {
 		return
 	}
 	session.compactionAttempt = &compactionDeliveryAttempt{

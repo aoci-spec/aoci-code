@@ -400,7 +400,8 @@ chain cannot restart compaction reloads in a loop. Transport from a delivery
 started before the newest compaction event cannot establish current delivery
 confirmation or reliability even if remaining chunks are fetched afterward; a
 living Host that needs a reliable receipt starts a fresh ordinary complete
-Overview in the current generation and proves it.
+Overview in the current generation (taking over the still-open compaction
+attempt so later interruptions and proofs bind to the new chain) and proves it.
 
 check_only reports delivery_plan (scope, scope identity, Entry count, estimated
 tokens, framed-body bytes, chunk_tokens, and chunk count, measured by the

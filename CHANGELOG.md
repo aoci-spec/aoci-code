@@ -53,9 +53,10 @@ All notable public changes to AOCI-CODE will be documented in this file.
   post-compaction proof closes it. Pre-compaction chains remain readable by
   their held cursor but still cannot confirm or attest post-compaction
   cognition (`stale_pre_compaction_delivery`); a living conversation starts a
-  fresh ordinary full Overview in the current generation to establish a
-  reliable receipt and unblock subsequent compaction reloads. Ordinary
-  `overview` Ledger rows also record `refresh_event_id` when declared.
+  fresh ordinary full Overview in the current generation (taking over the armed
+  compaction attempt so later interruptions and proofs bind to the new chain)
+  to establish a reliable receipt and unblock subsequent compaction reloads.
+  Ordinary `overview` Ledger rows also record `refresh_event_id` when declared.
 
 ## v0.2.0
 

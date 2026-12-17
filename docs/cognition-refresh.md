@@ -277,8 +277,10 @@ it, so an unproved chain cannot restart compaction reloads in a loop. Because
 that old chain began before the compaction declaration, its transport remains
 pre-compaction (`stale_pre_compaction_delivery`); once a living conversation
 finishes reading it and needs a reliable receipt, it starts a fresh ordinary
-full Overview in the current generation, proves that complete delivery, and
-closes the armed attempt so later compaction reloads deliver normally. Scoped reads never count toward
+full Overview in the current generation — which takes over the armed compaction
+attempt so later interruptions and proofs bind to the new chain — proves that
+complete delivery, and closes the attempt so later compaction reloads deliver
+normally. Scoped reads never count toward
 the verdict. The verdict is never written to disk; a fresh Host session starts
 without it, and a Host that stopped a reload for its own reasons (a user
 interrupt, a cost cap, an unreachable model) clears it the first time it
