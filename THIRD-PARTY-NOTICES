@@ -1585,7 +1585,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ----- END PINNED LICENSE TEXT -----
 
-Module: github.com/ncruces/go-sqlite3 v0.38.0
+Module: github.com/ncruces/go-sqlite3 v0.38.2
 Pinned license file: LICENSE
 Pinned license SHA-256: 8929c89a593807bf0c042272adc7301376a661050876bd702ebdd36cd7c55d2b
 ----- BEGIN PINNED LICENSE TEXT -----
@@ -1712,7 +1712,7 @@ github.com/modelcontextprotocol/go-sdk v1.8.0
   must determine the notices and terms applicable to the distributed archive;
   this inventory does not reduce that upstream status to a single license.
 
-github.com/ncruces/go-sqlite3 v0.38.0
+github.com/ncruces/go-sqlite3 v0.38.2
   Reachability: all release targets
   Detected license: MIT
 
