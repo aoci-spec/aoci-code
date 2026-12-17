@@ -952,40 +952,41 @@ func (session *cognitionRefreshSession) beginDelivery(owner volumeDeliveryOwner,
 // same retained delivery, and only as the next Chunk in order: a cursor of a
 // superseded delivery, one still in flight when its successor began, a Chunk
 // out of order, and a body this process has no fresh request for all leave
-// the record as it is. Reaching the final Chunk in order after a compaction
-// declaration proves the delivery completed after that compaction, so it is no
-// longer a stale pre-compaction delivery. The caller holds session.mu.
-func (session *cognitionRefreshSession) advanceDelivery(owner volumeDeliveryOwner, scope, bodySHA256, delivery string, index, count int) {
+// the record as it is. It reports whether the transport record advanced in
+// order. It never clears beforeCompaction: a delivery started before a
+// compaction declaration cannot become a post-compaction proof by fetching
+// remaining chunks. The caller holds session.mu.
+func (session *cognitionRefreshSession) advanceDelivery(owner volumeDeliveryOwner, scope, bodySHA256, delivery string, index, count int) bool {
 	if session == nil {
-		return
+		return false
 	}
 	current := session.currentDeliveries[deliveryScope{owner: owner, scope: scope}]
 	if current == nil || current.body != bodySHA256 || current.delivery != delivery || index != current.sent+1 {
-		return
+		return false
 	}
 	current.sent, current.count = index, count
-	if count > 0 && index >= count {
-		current.beforeCompaction = false
-	}
+	return true
 }
 
 // commitTransport records a response that carried body bytes, once nothing
 // can refuse it any more: a fresh one becomes the current delivery of its
-// Host session and scope, a continuation advances it. A request that failed
-// after rendering never reaches this point, so it leaves the record, and the
-// proof memory beginDelivery drops, as they were. A proof response carries no
-// body and records no transport; its proof memory is committed beside this
-// call (pendingEvidence). delivery names the retained delivery the response
-// came through, empty on the live path. The caller holds session.mu.
-func (session *cognitionRefreshSession) commitTransport(owner volumeDeliveryOwner, scope, delivery string, input overviewIn, facts overviewDeliveryFacts) {
+// Host session and scope, a continuation advances it. It reports whether the
+// transport layer accepted this response as current delivery progress (a fresh
+// delivery or an in-order next Chunk of the current delivery). A request that
+// failed after rendering never reaches this point, so it leaves the record,
+// and the proof memory beginDelivery drops, as they were. A proof response
+// carries no body and records no transport; its proof memory is committed
+// beside this call (pendingEvidence). delivery names the retained delivery the
+// response came through, empty on the live path. The caller holds session.mu.
+func (session *cognitionRefreshSession) commitTransport(owner volumeDeliveryOwner, scope, delivery string, input overviewIn, facts overviewDeliveryFacts) bool {
 	if session == nil || !facts.ChunkKnown {
-		return
+		return false
 	}
 	if input.Cursor == "" {
 		session.beginDelivery(owner, scope, facts.BodySHA256, delivery, facts.ChunkIndex, facts.ChunkCount)
-		return
+		return facts.BodySHA256 != ""
 	}
-	session.advanceDelivery(owner, scope, facts.BodySHA256, delivery, facts.ChunkIndex, facts.ChunkCount)
+	return session.advanceDelivery(owner, scope, facts.BodySHA256, delivery, facts.ChunkIndex, facts.ChunkCount)
 }
 
 // deliveryServed reports whether that body is the current delivery of its

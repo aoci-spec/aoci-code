@@ -344,9 +344,9 @@ func registerReadTools(
 						return failResult(snapshotFail)
 					}
 					delivery.evidence.commit()
-					refreshSession.commitTransport(owner, cognitionScopeRepositoryFull, "", input, delivery.Facts)
+					transportAdvanced := refreshSession.commitTransport(owner, cognitionScopeRepositoryFull, "", input, delivery.Facts)
 					refreshSession.recordCheckpointProof(owner, deliveredReceipt, semantic.baselineSHA256, input, delivery.Facts)
-					refreshSession.noteDeliveryChain(owner, &delivery, legacyFramed.Receipt.BodySHA256, fresh, true, assessment.RefreshReasons, estimatedTokens)
+					refreshSession.noteDeliveryChain(owner, &delivery, legacyFramed.Receipt.BodySHA256, fresh, true, transportAdvanced, assessment.RefreshReasons, estimatedTokens)
 					refreshSession.recordAttestedDelivery(
 						owner, true, deliveredReceipt, delivery.Attestation, markDelivered,
 					)

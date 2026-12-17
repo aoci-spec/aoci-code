@@ -144,7 +144,7 @@ func (session *cognitionRefreshSession) recordCheckpointProof(owner volumeDelive
 		return
 	}
 	if facts.ChunkKnown {
-		if input.Cursor == "" || delivery.checkpoint == nil {
+		if input.Cursor == "" {
 			delivery.checkpoint = &overviewCheckpointProof{
 				receipt: receipt, baselineSHA256: baselineSHA256, hostStatus: hostDeliveryUnconfirmed,
 			}
@@ -152,16 +152,7 @@ func (session *cognitionRefreshSession) recordCheckpointProof(owner volumeDelive
 		return
 	}
 	proof := delivery.checkpoint
-	if proof == nil {
-		if delivery.sent < delivery.count {
-			return
-		}
-		proof = &overviewCheckpointProof{
-			receipt: receipt, baselineSHA256: baselineSHA256, hostStatus: hostDeliveryUnconfirmed,
-		}
-		delivery.checkpoint = proof
-	}
-	if delivery.sent < delivery.count || proof.baselineSHA256 != baselineSHA256 ||
+	if proof == nil || delivery.sent < delivery.count || proof.baselineSHA256 != baselineSHA256 ||
 		!receiptIdentityMatches(proof.receipt, receipt) {
 		return
 	}

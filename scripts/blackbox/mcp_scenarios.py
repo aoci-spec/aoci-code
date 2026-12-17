@@ -711,10 +711,12 @@ def group_a():
     # A12: multi-conversation shared stdio MCP session — conversation A starts a
     # compaction reload and reads chunk 2, conversation B declares a fresh
     # context_compaction on the same session (getting capacity_stop without
-    # superseding A), and A continues its chain to completion and confirms it.
-    # Continuing the blamed chain retracts the false capacity verdict, completing
-    # the final chunk after B's compaction allows A's confirmation, and B's next
-    # compaction reload delivers normally.
+    # superseding A), and A continues its chain in order to completion.
+    # Continuing the blamed chain retracts the false capacity verdict BEFORE any
+    # confirmation is submitted; the pre-compaction chain's own confirmation is
+    # still rejected as incomplete/stale; a fresh ordinary full Overview in the
+    # current generation delivers, confirms, closes the armed attempt, and
+    # unblocks B's next compaction reload.
     s = Session(REAL)
     a12_ch1_text, a12_ch1_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a12-conv-a-1"}))
     a12_ch1, _ = meta_and_body(a12_ch1_text)
@@ -723,6 +725,9 @@ def group_a():
     a12_ch2, _ = meta_and_body(a12_ch2_text) if not a12_ch2_err else (None, None)
     a12_stop_text, a12_stop_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a12-conv-b-1"}))
     a12_stop = parse_kv(a12_stop_text)
+    a12_chk_before_text, a12_chk_before_err = text_of(s.call("aoci_overview", {"check_only": True}))
+    a12_chk_before = jload(a12_chk_before_text) if not a12_chk_before_err else {}
+    a12_cap_before = a12_chk_before.get("host_capacity") or {}
     a12_last = a12_ch2 or {}
     a12_drain_err = False
     a12_hops = 0
@@ -734,7 +739,11 @@ def group_a():
             break
         a12_last = nm
         a12_hops += 1
-    a12_confirm_text, a12_confirm_err = text_of(s.call("aoci_overview", {
+    # Check capacity state BEFORE any confirmation or fresh delivery!
+    a12_chk_after_text, a12_chk_after_err = text_of(s.call("aoci_overview", {"check_only": True}))
+    a12_chk_after = jload(a12_chk_after_text) if not a12_chk_after_err else {}
+    a12_cap_after = a12_chk_after.get("host_capacity") or {}
+    a12_old_confirm_text, a12_old_confirm_err = text_of(s.call("aoci_overview", {
         "host_delivery_confirmation": {
             "version": "overview-delivery-receipt/v1",
             "body_sha256": (a12_ch1 or {}).get("body_sha256", ""),
@@ -742,10 +751,30 @@ def group_a():
             "end_marker_observed": True,
         }
     }))
-    a12_confirm = parse_kv(a12_confirm_text)
-    a12_chk_text, a12_chk_err = text_of(s.call("aoci_overview", {"check_only": True}))
-    a12_chk = jload(a12_chk_text) if not a12_chk_err else {}
-    a12_cap = a12_chk.get("host_capacity") or {}
+    a12_old_confirm = parse_kv(a12_old_confirm_text)
+    # Fresh ordinary Overview in the current generation delivers and confirms cleanly.
+    a12_fresh_text, a12_fresh_err = text_of(s.call("aoci_overview", {}))
+    a12_fresh, _ = meta_and_body(a12_fresh_text)
+    a12_fresh_last = a12_fresh or {}
+    a12_fresh_drain_err = False
+    a12_fresh_hops = 0
+    while a12_fresh_last.get("continuation_required") and a12_fresh_hops < 128:
+        nt, nt_err = text_of(s.call("aoci_overview", {"cursor": a12_fresh_last["next_cursor"]}))
+        nm, _ = meta_and_body(nt)
+        if nt_err or not nm:
+            a12_fresh_drain_err = True
+            break
+        a12_fresh_last = nm
+        a12_fresh_hops += 1
+    a12_fresh_confirm_text, a12_fresh_confirm_err = text_of(s.call("aoci_overview", {
+        "host_delivery_confirmation": {
+            "version": "overview-delivery-receipt/v1",
+            "body_sha256": (a12_fresh or {}).get("body_sha256", ""),
+            "body_bytes": int((a12_fresh or {}).get("body_utf8_bytes") or 0),
+            "end_marker_observed": True,
+        }
+    }))
+    a12_fresh_confirm = parse_kv(a12_fresh_confirm_text)
     a12_next_text, a12_next_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a12-conv-b-2"}))
     a12_next, _ = meta_and_body(a12_next_text)
     s.close()
@@ -754,19 +783,25 @@ def group_a():
                                 and (a12_ch2 or {}).get("chunk_index") == 2 and (a12_ch2 or {}).get("continuation_required") is True,
         "b_initially_stops_at_chunk2": not a12_stop_err and a12_stop.get("delivery_mode") == "capacity_stop"
                                        and a12_stop.get("interrupted_chunks_served") == 2,
+        "verdict_active_before_resume": not a12_chk_before_err and a12_cap_before.get("verdict") is True
+                                        and a12_cap_before.get("compaction_reload") == "capacity_stop",
         "a_drains_to_completion": not a12_drain_err and a12_last.get("completed") is True,
-        "a_post_compaction_confirmation_accepted": not a12_confirm_err
-                                                   and a12_confirm.get("host_delivery_status") == "host_delivery_confirmed"
-                                                   and a12_confirm.get("server_delivery_complete") is True,
-        "verdict_revoked_in_check_only": not a12_chk_err and a12_cap.get("verdict") is False
-                                         and a12_cap.get("compaction_reload") == "deliver",
+        "verdict_revoked_before_confirmation": not a12_chk_after_err and a12_cap_after.get("verdict") is False
+                                               and a12_cap_after.get("compaction_reload") == "deliver",
+        "pre_compaction_chain_confirmation_rejected": not a12_old_confirm_err
+                                                      and a12_old_confirm.get("host_delivery_status") == "host_delivery_incomplete"
+                                                      and a12_old_confirm.get("server_delivery_complete") is False,
+        "fresh_ordinary_delivery_confirms": not a12_fresh_err and not a12_fresh_drain_err and not a12_fresh_confirm_err
+                                            and a12_fresh_last.get("completed") is True
+                                            and a12_fresh_confirm.get("host_delivery_status") == "host_delivery_confirmed"
+                                            and a12_fresh_confirm.get("server_delivery_complete") is True,
         "b_next_compaction_delivers": not a12_next_err and a12_next is not None
                                       and a12_next.get("chunk_index") == 1 and a12_next.get("delivery_mode") == "chunked_full",
     }
     a12_failed = [name for name, ok in a12_checks.items() if not ok]
     record(g, "A12.interleaved-multisession-compaction-revokes-false-capacity-stop", "PASS" if not a12_failed else "FAIL",
-           "surviving chain revokes false capacity verdict, confirms after completion, and unblocks subsequent compaction reloads"
-           if not a12_failed else f"failed={a12_failed} stop={a12_stop_text[:80]} confirm={a12_confirm_text[:80]} next={a12_next_text[:80]}")
+           "in-order continuation revokes verdict before confirmation; pre-compaction proof stays rejected; fresh delivery confirms and unblocks next compaction"
+           if not a12_failed else f"failed={a12_failed} cap_after={a12_cap_after} old_confirm={a12_old_confirm_text[:80]} next={a12_next_text[:80]}")
 
 # ================================================================ GROUP B (+A5)
 def group_b():

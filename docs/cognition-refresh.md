@@ -268,16 +268,17 @@ scope (`code`, `database`, `meta`, or `project`) still delivers, and a chain
 the Host already holds a cursor for continues. When multiple conversations
 share one MCP stdio session, a compaction declaration from another conversation
 can interrupt an active chain and trigger `capacity_stop` without superseding
-that chain; if the blamed chain subsequently serves a later chunk past its
-interrupted chunk index, its holder is still alive, so that false interruption
-is retracted back to any prior verdict. While that surviving chain still has
-remaining chunks, its attempt stays armed so another mid-chain compaction does
-not supersede it and a Host that abandons a partial resume still stops; once it
-serves its final chunk in order after the compaction declaration, the re-armed
-attempt closes and the completed delivery is no longer treated as predating the
-compaction, so its `host_delivery_confirmation` and Attestation are accepted.
-Deliveries whose final chunk was served before the latest compaction remain
-stale (`stale_pre_compaction_delivery`). Scoped reads never count toward
+that chain; if the blamed chain subsequently advances in order past its
+interrupted chunk index (as accepted by transport accounting — skipped chunks
+never count), its holder is still alive, so that false interruption is
+retracted back to any prior verdict. The compaction attempt stays armed
+(including on the final chunk) until an accepted post-compaction proof closes
+it, so an unproved chain cannot restart compaction reloads in a loop. Because
+that old chain began before the compaction declaration, its transport remains
+pre-compaction (`stale_pre_compaction_delivery`); once a living conversation
+finishes reading it and needs a reliable receipt, it starts a fresh ordinary
+full Overview in the current generation, proves that complete delivery, and
+closes the armed attempt so later compaction reloads deliver normally. Scoped reads never count toward
 the verdict. The verdict is never written to disk; a fresh Host session starts
 without it, and a Host that stopped a reload for its own reasons (a user
 interrupt, a cost cap, an unreachable model) clears it the first time it
