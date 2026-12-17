@@ -17,7 +17,7 @@ func TestPostgreSQLCollectorPreservesIndexDirections(t *testing.T) {
 			{"public", "users", "mixed", false, false, "btree", int64(1), "id", nil, false, "", false, false, false},
 			{"public", "users", "mixed", false, false, "btree", int64(3), "name", nil, true, "", false, false, nil},
 			{"public", "users", "expression", false, false, "btree", int64(1), nil, "lower(email)", false, "", true, false, true},
-			{"public", "users", "unordered", false, false, "hash", int64(1), "id", nil, false, "", false, false, nil},
+			{"public", "users", "unordered", false, false, "hash", int64(1), "id", nil, false, "", false, false, false},
 		},
 	}
 	database, err := sql.Open("aoci_mock_catalog", "test-only")

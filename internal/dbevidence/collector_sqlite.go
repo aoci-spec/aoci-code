@@ -141,7 +141,7 @@ func collectSQLite(ctx context.Context, tx *sql.Tx, source SourceConfig) (string
 			}
 			for i := range table.Columns {
 				column := &table.Columns[i]
-				if !indexed && column.Name == table.PrimaryKey.Columns[0] && strings.EqualFold(column.NativeType, "INTEGER") {
+				if !indexed && column.Name == table.PrimaryKey.Columns[0] && sqliteFold(column.NativeType) == "integer" {
 					column.Nullable = false
 					column.AutoIncrement = tokens["autoincrement"]
 				}
@@ -246,7 +246,7 @@ func sqliteIndexes(ctx context.Context, tx *sql.Tx, table *TableEvidence) error 
 			if !key {
 				continue
 			}
-			if cid < 0 || !name.Valid || !strings.EqualFold(coll, "BINARY") {
+			if cid < 0 || !name.Valid || sqliteFold(coll) != "binary" {
 				rows.Close()
 				return &unsupportedCatalogFeature{feature: "sqlite_index_expression_or_collation", object: table.Name, objectKnown: true}
 			}

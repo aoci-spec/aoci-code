@@ -311,7 +311,6 @@ Review the new snapshot before accepting its digest. AOCI v0.2.0 rejects
 snapshots that contain `nulls_first`. Upgrade all readers before saving
 affected snapshots.
 
-
 PostgreSQL preserves the internal bytes of column defaults, generated columns,
 CHECK constraints, index predicates and expressions, partition keys, and
 partition bounds as rendered by the catalog. CRLF and LF in a quoted value

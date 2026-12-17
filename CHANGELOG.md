@@ -60,9 +60,13 @@ All notable public changes to AOCI-CODE will be documented in this file.
   from the default for its direction (#269, thanks @dayebishouji for both).
   Both fields are optional and omitted in the default case, so Evidence without
   them keeps its digest; Evidence v1 keeps its version.
-- A 0.2.0 binary rejects newly saved Evidence that carries one of these
-  preserved values or new fields, so upgrade every machine that reads a source
-  before capturing it again.
+- A 0.2.0 binary rejects newly saved Evidence that carries SQLite index names
+  with leading or trailing spaces (#267), newly preserved CRLF in PostgreSQL,
+  openGauss, or MySQL expressions (#262, #264), or PostgreSQL's
+  `nulls_not_distinct` and `nulls_first` fields (#268, #269); upgrade every
+  machine that reads an affected source before capturing it again. Snapshots
+  that only add newly admitted non-ASCII `sqlite_`-like SQLite tables (#265) or
+  reflect pinned reader session settings (#266, #271) remain readable by 0.2.0.
 - Several conversations sharing one `aoci mcp` process no longer lock each
   other out of Overview. When one conversation declared `context_compaction`
   while another was reading chunks, AOCI blamed the reader's chain as a Host
