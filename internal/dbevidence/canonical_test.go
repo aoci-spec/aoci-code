@@ -408,3 +408,101 @@ func TestNormalizeCatalogTextIdempotentOnCRRuns(t *testing.T) {
 		})
 	}
 }
+
+func TestCanonicalRejectsInvalidNullsNotDistinctAndNullsFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*TableEvidence)
+	}{
+		{
+			name: "nulls_not_distinct_non_unique_pg",
+			mutate: func(table *TableEvidence) {
+				table.Indexes[0].Unique = false
+				table.Indexes[0].NullsNotDistinct = true
+			},
+		},
+		{
+			name: "nulls_not_distinct_mysql",
+			mutate: func(table *TableEvidence) {
+				table.Engine = EngineMySQL
+				table.Indexes[0].Unique = true
+				table.Indexes[0].NullsNotDistinct = true
+			},
+		},
+		{
+			name: "nulls_not_distinct_opengauss",
+			mutate: func(table *TableEvidence) {
+				table.Engine = EngineOpenGauss
+				table.Indexes[0].Unique = true
+				table.Indexes[0].NullsNotDistinct = true
+			},
+		},
+		{
+			name: "nulls_not_distinct_sqlite",
+			mutate: func(table *TableEvidence) {
+				table.Engine = EngineSQLite
+				table.Indexes[0].Unique = true
+				table.Indexes[0].NullsNotDistinct = true
+			},
+		},
+		{
+			name: "nulls_first_mysql",
+			mutate: func(table *TableEvidence) {
+				table.Engine = EngineMySQL
+				table.Indexes[0].Elements[0].NullsFirst = boolPointer(true)
+			},
+		},
+		{
+			name: "nulls_first_opengauss",
+			mutate: func(table *TableEvidence) {
+				table.Engine = EngineOpenGauss
+				table.Indexes[0].Elements[0].NullsFirst = boolPointer(true)
+			},
+		},
+		{
+			name: "nulls_first_sqlite",
+			mutate: func(table *TableEvidence) {
+				table.Engine = EngineSQLite
+				table.Indexes[0].Elements[0].Descending = true
+				table.Indexes[0].Elements[0].NullsFirst = boolPointer(false)
+			},
+		},
+		{
+			name: "nulls_first_included_true",
+			mutate: func(table *TableEvidence) {
+				table.Indexes[0].Elements[0].Included = true
+				table.Indexes[0].Elements[0].NullsFirst = boolPointer(true)
+			},
+		},
+		{
+			name: "nulls_first_included_false",
+			mutate: func(table *TableEvidence) {
+				table.Indexes[0].Elements[0].Included = true
+				table.Indexes[0].Elements[0].Descending = true
+				table.Indexes[0].Elements[0].NullsFirst = boolPointer(false)
+			},
+		},
+		{
+			name: "nulls_first_default_asc",
+			mutate: func(table *TableEvidence) {
+				table.Indexes[0].Elements[0].Descending = false
+				table.Indexes[0].Elements[0].NullsFirst = boolPointer(false)
+			},
+		},
+		{
+			name: "nulls_first_default_desc",
+			mutate: func(table *TableEvidence) {
+				table.Indexes[0].Elements[0].Descending = true
+				table.Indexes[0].Elements[0].NullsFirst = boolPointer(true)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			table := fixtureTable("users")
+			tc.mutate(&table)
+			if _, _, _, _, err := CanonicalTable(table); err == nil {
+				t.Fatalf("%s: expected CanonicalTable to reject invalid NULL index metadata", tc.name)
+			}
+		})
+	}
+}
