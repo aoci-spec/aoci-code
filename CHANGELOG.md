@@ -42,21 +42,17 @@ All notable public changes to AOCI-CODE will be documented in this file.
 - A 0.2.0 binary rejects newly saved Evidence that carries one of these
   preserved values or new fields, so upgrade every machine that reads a source
   before capturing it again.
-- **Multi-conversation shared MCP session capacity recovery.** When multiple
-  conversations share one `aoci mcp` stdio session, an interleaved
-  `context_compaction` declaration from another conversation no longer pins a
-  permanent `capacity_stop` verdict: if the blamed delivery chain subsequently
-  advances in order past its interrupted chunk index (consuming only
-  transport-accepted in-order progress, so skipped Legacy v1 cursors never
-  retract a verdict), the false interruption is retracted back to any prior
-  verdict while keeping the compaction attempt armed until an accepted
-  post-compaction proof closes it. Pre-compaction chains remain readable by
-  their held cursor but still cannot confirm or attest post-compaction
-  cognition (`stale_pre_compaction_delivery`); a living conversation starts a
-  fresh ordinary full Overview in the current generation (taking over the armed
-  compaction attempt so later interruptions and proofs bind to the new chain)
-  to establish a reliable receipt and unblock subsequent compaction reloads.
-  Ordinary `overview` Ledger rows also record `refresh_event_id` when declared.
+- Several conversations sharing one `aoci mcp` process no longer lock each
+  other out of Overview. When one conversation declared `context_compaction`
+  while another was reading chunks, AOCI blamed the reader's chain as a Host
+  that had run out of room, answered every later reload with `capacity_stop`,
+  and never cleared the verdict. Now the verdict is withdrawn once the blamed
+  chain keeps reading in order past the chunk it was blamed at. A chain that
+  started before the compaction still cannot confirm or attest cognition; the
+  conversation gets a reliable receipt by reading a fresh ordinary Overview,
+  which takes over the open reload attempt. A Host that really runs out of
+  room is still stopped after a bounded number of tries. Ordinary `overview`
+  Ledger rows also record `refresh_event_id`.
 
 ## v0.2.0
 
