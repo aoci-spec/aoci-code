@@ -1,0 +1,42 @@
+{
+  "version": "database-evidence/v1",
+  "object_ref": "database://pg/demo/contacts",
+  "engine": "postgresql",
+  "source_id": "pg",
+  "database": "postgres",
+  "namespace": "demo",
+  "name": "contacts",
+  "kind": "base_table",
+  "columns": [
+    {
+      "ordinal": 1,
+      "name": "email",
+      "native_type": "text",
+      "canonical_type": "text",
+      "nullable": true
+    }
+  ],
+  "unique_constraints": [
+    {
+      "name": "uk",
+      "columns": [
+        "email"
+      ]
+    }
+  ],
+  "foreign_keys": [],
+  "checks": [],
+  "indexes": [
+    {
+      "name": "uk",
+      "unique": true,
+      "method": "btree",
+      "elements": [
+        {
+          "position": 1,
+          "column": "email"
+        }
+      ]
+    }
+  ]
+}

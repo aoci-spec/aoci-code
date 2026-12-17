@@ -284,6 +284,17 @@ or formatted those literals differently. Run `aoci database snapshot --source <i
 and review the result. If these differences explain the drift, accept it once
 with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
 
+For PostgreSQL 15 and later, an index declared with `NULLS NOT DISTINCT`
+records `nulls_not_distinct: true` in Evidence. This applies to standalone
+unique indexes and the indexes that back unique constraints. Ordinary unique
+indexes and servers without this feature omit the field.
+
+Older snapshots remain readable with their original digests. Recapturing can
+report index drift if an older snapshot omitted this setting. Review the new
+snapshot before accepting its digest. AOCI v0.2.0 rejects snapshots that
+contain `nulls_not_distinct`. Upgrade all readers before saving affected
+snapshots.
+
 PostgreSQL preserves the internal bytes of column defaults, generated columns,
 CHECK constraints, index predicates and expressions, partition keys, and
 partition bounds as rendered by the catalog. CRLF and LF in a quoted value

@@ -234,9 +234,9 @@ func postgresqlIndexes(ctx context.Context, tx *sql.Tx, _ SourceConfig, tables m
 	for rows.Next() {
 		var namespace, tableName, name, method, predicate string
 		var column, expression sql.NullString
-		var unique, primary, included, descending bool
+		var unique, primary, included, descending, nullsNotDistinct bool
 		var position int
-		if err := rows.Scan(&namespace, &tableName, &name, &unique, &primary, &method, &position, &column, &expression, &included, &predicate, &descending); err != nil {
+		if err := rows.Scan(&namespace, &tableName, &name, &unique, &primary, &method, &position, &column, &expression, &included, &predicate, &descending, &nullsNotDistinct); err != nil {
 			return err
 		}
 		table := tables[tableKey(namespace, tableName)]
@@ -246,7 +246,7 @@ func postgresqlIndexes(ctx context.Context, tx *sql.Tx, _ SourceConfig, tables m
 		stateKey := tableKey(namespace, tableName) + "\x00" + name
 		state := states[stateKey]
 		if state == nil {
-			state = &indexState{table: table, index: Index{Name: name, Unique: unique, Primary: primary, Method: method, Predicate: predicate, Elements: []IndexElement{}}}
+			state = &indexState{table: table, index: Index{Name: name, Unique: unique, NullsNotDistinct: nullsNotDistinct, Primary: primary, Method: method, Predicate: predicate, Elements: []IndexElement{}}}
 			states[stateKey] = state
 			order = append(order, stateKey)
 		}
