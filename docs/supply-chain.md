@@ -74,6 +74,13 @@ Database Evidence support uses four reviewed pure-Go direct dependencies:
 | `github.com/ncruces/go-sqlite3` | `v0.38.2` | MIT | SQLite read-only catalog collector |
 | `gitcode.com/opengauss/openGauss-connector-go-pq` | `v1.0.8` + reviewed AOCI patch | MIT | openGauss `database/sql` driver; the complete patched module is carried under `third_party/` |
 
+`go-sql-driver/mysql` v1.11.0 names MySQL 8.0 as the oldest server it supports
+upstream. AOCI still supports MySQL 5.7.6 and later; the MySQL 5.7 leg of the
+database integration job is what verifies that range, not the driver's own
+support statement. The same driver adds `github.com/klauspost/compress` to the
+build module graph for optional zstd compression. No release target links it,
+so it is not part of the release-binary union below.
+
 The pinned `go-licenses` v1.6.0 gate enumerates every reachable external Go
 package after `go mod verify` across the complete Linux, macOS, and Windows
 release matrix, rejects an unknown external license, and rejects AGPL, GPL, or
