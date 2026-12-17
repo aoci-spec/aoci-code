@@ -365,6 +365,18 @@ A selected table with named subpartitions stops collection with
 `unsupported_catalog_feature` (`catalog_query_partitions_mysql_subpartition`)
 and reports the table name before producing any Evidence.
 
+MySQL preserves `COLUMN_DEFAULT` verbatim and keeps the internal bytes of
+generated column expressions (`GENERATION_EXPRESSION`), CHECK clauses
+(`CHECK_CLAUSE`), index expressions (`STATISTICS.EXPRESSION`), partition
+expressions (`PARTITION_EXPRESSION`), and partition descriptions
+(`PARTITION_DESCRIPTION`) while trimming surrounding whitespace. CRLF and LF
+inside those expressions yield different fingerprints. Older snapshots remain
+readable. If a previous capture folded a literal CRLF to LF in one of those
+expressions, the first capture after upgrading can report one-time drift;
+review the new Snapshot before accepting its digest. An AOCI v0.2.0 binary
+rejects newly saved Evidence with newly preserved CRLF in those fields, so
+upgrade every host that reads the source before capturing it again.
+
 ## openGauss collector
 
 The initial openGauss profile supports exactly openGauss 6.0.5 LTS in A/PG

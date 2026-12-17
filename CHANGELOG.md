@@ -32,6 +32,12 @@ All notable public changes to AOCI-CODE will be documented in this file.
   openGauss does the same for index predicates and generated column
   expressions (#262, #264, thanks @dayebishouji). Saved Evidence still loads with the same digest; the first
   capture of an affected object reports drift once.
+- MySQL keeps internal CRLF bytes in generated column expressions, CHECK
+  clauses, index expressions, partition expressions, and partition
+  descriptions, as it already did for `COLUMN_DEFAULT`. Saved Evidence still
+  loads with the same digest; the first capture of an affected object reports
+  drift once, and a 0.2.0 binary rejects newly saved Evidence carrying newly
+  preserved CRLF in those fields.
 - PostgreSQL Evidence no longer depends on the reader's session settings for
   time zone, date style, and interval style. Every capture now runs with
   `TimeZone` `UTC`, `DateStyle` `ISO, MDY`, and `IntervalStyle` `postgres`,

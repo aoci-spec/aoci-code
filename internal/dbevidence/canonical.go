@@ -107,6 +107,10 @@ func canonicalizeTable(table *TableEvidence) error {
 		// Catalog deparsers can emit literal newline bytes inside SQL strings.
 		normalizeDefault = strings.TrimSpace
 		normalizeExpression = strings.TrimSpace
+	case EngineMySQL:
+		// MySQL information_schema expressions and partition descriptions can
+		// embed literal newline bytes inside identifiers or values.
+		normalizeExpression = strings.TrimSpace
 	case EngineSQLite:
 		normalizeDefault = normalizeSQLiteDefault
 	}
@@ -131,8 +135,9 @@ func canonicalizeTable(table *TableEvidence) error {
 		}
 		column.Identity = normalizeCatalogText(column.Identity)
 		column.Generated = normalizeCatalogText(column.Generated)
-		// A generated column can embed literal newlines in its value; both
-		// PostgreSQL and openGauss read it through pg_get_expr.
+		// A generated column can embed literal newlines in its expression;
+		// PostgreSQL and openGauss read it through pg_get_expr, and MySQL
+		// through information_schema.COLUMNS.GENERATION_EXPRESSION.
 		column.GenerationExpression = normalizeExpression(column.GenerationExpression)
 	}
 	sort.Slice(table.Columns, func(i, j int) bool { return table.Columns[i].Ordinal < table.Columns[j].Ordinal })
@@ -241,7 +246,7 @@ func canonicalizeTable(table *TableEvidence) error {
 		}
 		for index := range table.Partition.Definitions {
 			table.Partition.Definitions[index].Name = normalizeCatalogText(table.Partition.Definitions[index].Name)
-			table.Partition.Definitions[index].Description = normalizeCatalogText(table.Partition.Definitions[index].Description)
+			table.Partition.Definitions[index].Description = normalizeExpression(table.Partition.Definitions[index].Description)
 		}
 		sort.Slice(table.Partition.Definitions, func(i, j int) bool {
 			return table.Partition.Definitions[i].Ordinal < table.Partition.Definitions[j].Ordinal
