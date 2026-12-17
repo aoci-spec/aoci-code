@@ -131,7 +131,12 @@ func canonicalizeTable(table *TableEvidence) error {
 		}
 		column.Identity = normalizeCatalogText(column.Identity)
 		column.Generated = normalizeCatalogText(column.Generated)
-		column.GenerationExpression = normalizeCatalogText(column.GenerationExpression)
+		if table.Engine == EnginePostgreSQL {
+			// A generated column can embed literal newlines in its value.
+			column.GenerationExpression = strings.TrimSpace(column.GenerationExpression)
+		} else {
+			column.GenerationExpression = normalizeCatalogText(column.GenerationExpression)
+		}
 	}
 	sort.Slice(table.Columns, func(i, j int) bool { return table.Columns[i].Ordinal < table.Columns[j].Ordinal })
 	seenOrdinals := map[int]struct{}{}

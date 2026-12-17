@@ -280,9 +280,10 @@ reader's `search_path` previously left unqualified, such as a sequence in a
 saved Snapshot. If name qualification accounts for the change, accept it once
 with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
 
-PostgreSQL preserves the internal bytes of column defaults, CHECK constraints,
-index predicates and expressions, partition keys, and partition bounds as
-rendered by the catalog. CRLF and LF in a quoted value yield different fingerprints.
+PostgreSQL preserves the internal bytes of column defaults, generated columns,
+CHECK constraints, index predicates and expressions, partition keys, and
+partition bounds as rendered by the catalog. CRLF and LF in a quoted value
+yield different fingerprints.
 Older snapshots remain readable. If a previous capture folded a literal CRLF
 to LF, the first corrected capture can show drift. Review the new Snapshot
 before accepting its digest. Use the corrected binary on all hosts that read
