@@ -228,9 +228,20 @@ func snapshotHashes(snapshot Snapshot) map[string]string {
 }
 
 func TestCanonicalPostgreSQLGenerationExpressionLiteralLineEndings(t *testing.T) {
+	assertCanonicalGenerationExpressionKeepsLineEndings(t, EnginePostgreSQL)
+}
+
+// The openGauss collector reads generated columns through pg_get_expr too.
+func TestCanonicalOpenGaussGenerationExpressionLiteralLineEndings(t *testing.T) {
+	assertCanonicalGenerationExpressionKeepsLineEndings(t, EngineOpenGauss)
+}
+
+func assertCanonicalGenerationExpressionKeepsLineEndings(t *testing.T, engine Engine) {
+	t.Helper()
 	var lfDigest, lfColumns string
 	for _, newline := range []string{"\n", "\r\n", "\r\r\n"} {
 		input := fixtureTable("users")
+		input.Engine = engine
 		expr := "(email || 'first" + newline + "second'::text)"
 		input.Columns[2].Generated = "ALWAYS"
 		input.Columns[2].GenerationExpression = "  " + expr + "  "

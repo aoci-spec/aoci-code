@@ -131,12 +131,9 @@ func canonicalizeTable(table *TableEvidence) error {
 		}
 		column.Identity = normalizeCatalogText(column.Identity)
 		column.Generated = normalizeCatalogText(column.Generated)
-		if table.Engine == EnginePostgreSQL {
-			// A generated column can embed literal newlines in its value.
-			column.GenerationExpression = strings.TrimSpace(column.GenerationExpression)
-		} else {
-			column.GenerationExpression = normalizeCatalogText(column.GenerationExpression)
-		}
+		// A generated column can embed literal newlines in its value; both
+		// PostgreSQL and openGauss read it through pg_get_expr.
+		column.GenerationExpression = normalizeExpression(column.GenerationExpression)
 	}
 	sort.Slice(table.Columns, func(i, j int) bool { return table.Columns[i].Ordinal < table.Columns[j].Ordinal })
 	seenOrdinals := map[int]struct{}{}

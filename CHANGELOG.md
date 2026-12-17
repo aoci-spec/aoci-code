@@ -17,8 +17,8 @@ All notable public changes to AOCI-CODE will be documented in this file.
 - PostgreSQL keeps CRLF inside the literals of index predicates, index
   expressions, partition keys, partition bounds, and generated column
   expressions, as it already did for column defaults and CHECK constraints;
-  openGauss does the same for index predicates (#262, #264, thanks
-  @dayebishouji). Saved Evidence still loads with the same digest; the first
+  openGauss does the same for index predicates and generated column
+  expressions (#262, #264, thanks @dayebishouji). Saved Evidence still loads with the same digest; the first
   capture of an affected object reports drift once.
 - PostgreSQL Evidence no longer depends on the reader's session settings for
   time zone, date style, and interval style. Every capture now runs with
