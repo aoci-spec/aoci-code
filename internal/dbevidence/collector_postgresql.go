@@ -234,14 +234,17 @@ func postgresqlIndexes(ctx context.Context, tx *sql.Tx, _ SourceConfig, tables m
 	for rows.Next() {
 		var namespace, tableName, name, method, predicate string
 		var column, expression sql.NullString
-		var unique, primary, included, descending bool
+		var unique, primary, included, descending, valid, ready, live bool
 		var position int
-		if err := rows.Scan(&namespace, &tableName, &name, &unique, &primary, &method, &position, &column, &expression, &included, &predicate, &descending); err != nil {
+		if err := rows.Scan(&namespace, &tableName, &name, &unique, &primary, &method, &position, &column, &expression, &included, &predicate, &descending, &valid, &ready, &live); err != nil {
 			return err
 		}
 		table := tables[tableKey(namespace, tableName)]
 		if table == nil {
 			continue
+		}
+		if !valid || !ready || !live {
+			return &unsupportedCatalogFeature{feature: "index_state", objectName: catalogObjectName{namespace: namespace, table: tableName, member: name}}
 		}
 		stateKey := tableKey(namespace, tableName) + "\x00" + name
 		state := states[stateKey]

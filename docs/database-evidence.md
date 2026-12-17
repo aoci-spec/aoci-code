@@ -265,6 +265,15 @@ Queries use `information_schema` and the necessary `pg_catalog` functions and
 tables. `information_schema`, `pg_catalog`, `pg_toast*`, and `pg_temp_*` are
 always excluded as object namespaces.
 
+If an index on a selected table is invalid, unready, or no longer live,
+`database snapshot` and `database verify` stop with
+`database_unsupported_catalog_feature`, leaving the saved snapshot and
+accepted baseline in place. Run `database snapshot` for the table and index
+name. A concurrent index build can leave an invalid index when it fails.
+A partitioned index stays invalid until all required partition indexes are
+attached. Retry collection after the build or attachment finishes, or after
+the failed index is repaired.
+
 After upgrading, `aoci database verify` may report a table as `changed` even
 when its schema is unchanged. The collector now qualifies names that the
 reader's `search_path` previously left unqualified, such as a sequence in a

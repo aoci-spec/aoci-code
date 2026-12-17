@@ -13,11 +13,11 @@ func TestPostgreSQLCollectorPreservesIndexDirections(t *testing.T) {
 	activeMockCatalogState = &mockCatalogState{
 		engine: EnginePostgreSQL,
 		postgresIndexRows: [][]driver.Value{
-			{"public", "users", "mixed", false, false, "btree", int64(2), "email", nil, false, "", true},
-			{"public", "users", "mixed", false, false, "btree", int64(1), "id", nil, false, "", false},
-			{"public", "users", "mixed", false, false, "btree", int64(3), "name", nil, true, "", false},
-			{"public", "users", "expression", false, false, "btree", int64(1), nil, "lower(email)", false, "", true},
-			{"public", "users", "unordered", false, false, "hash", int64(1), "id", nil, false, "", false},
+			{"public", "users", "mixed", false, false, "btree", int64(2), "email", nil, false, "", true, true, true, true},
+			{"public", "users", "mixed", false, false, "btree", int64(1), "id", nil, false, "", false, true, true, true},
+			{"public", "users", "mixed", false, false, "btree", int64(3), "name", nil, true, "", false, true, true, true},
+			{"public", "users", "expression", false, false, "btree", int64(1), nil, "lower(email)", false, "", true, true, true, true},
+			{"public", "users", "unordered", false, false, "hash", int64(1), "id", nil, false, "", false, true, true, true},
 		},
 	}
 	database, err := sql.Open("aoci_mock_catalog", "test-only")
