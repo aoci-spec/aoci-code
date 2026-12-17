@@ -20,9 +20,22 @@ All notable public changes to AOCI-CODE will be documented in this file.
   openGauss does the same for index predicates (#262, #264, thanks
   @dayebishouji). Saved Evidence still loads with the same digest; the first
   capture of an affected object reports drift once.
+- PostgreSQL Evidence no longer depends on the reader's session settings for
+  time zone, date style, and interval style. Every capture now runs with
+  `TimeZone` `UTC`, `DateStyle` `ISO, MDY`, and `IntervalStyle` `postgres`,
+  so two readers with different role settings save the same bytes for
+  temporal defaults (#266, thanks @dayebishouji). If an earlier snapshot was
+  taken under other settings, the first capture reports drift once.
+- PostgreSQL index Evidence records two settings it used to miss, so changing
+  either one now shows up as index drift: `nulls_not_distinct: true` for a
+  unique index or constraint declared `NULLS NOT DISTINCT` (PostgreSQL 15 and
+  later, #268), and `nulls_first` on an index key whose NULL order differs
+  from the default for its direction (#269, thanks @dayebishouji for both).
+  Both fields are optional and omitted in the default case, so Evidence without
+  them keeps its digest; Evidence v1 keeps its version.
 - A 0.2.0 binary rejects newly saved Evidence that carries one of these
-  preserved values, so upgrade every machine that reads a source before
-  capturing it again.
+  preserved values or new fields, so upgrade every machine that reads a source
+  before capturing it again.
 
 ## v0.2.0
 
