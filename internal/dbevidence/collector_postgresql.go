@@ -247,7 +247,9 @@ func postgresqlIndexes(ctx context.Context, tx *sql.Tx, _ SourceConfig, tables m
 		stateKey := tableKey(namespace, tableName) + "\x00" + name
 		state := states[stateKey]
 		if state == nil {
-			state = &indexState{table: table, index: Index{Name: name, Unique: unique, NullsNotDistinct: nullsNotDistinct, Primary: primary, Method: method, Predicate: predicate, Elements: []IndexElement{}}}
+			// PostgreSQL also sets indnullsnotdistinct on a non-unique index
+			// created with NULLS NOT DISTINCT, where the mode has no effect.
+			state = &indexState{table: table, index: Index{Name: name, Unique: unique, NullsNotDistinct: unique && nullsNotDistinct, Primary: primary, Method: method, Predicate: predicate, Elements: []IndexElement{}}}
 			states[stateKey] = state
 			order = append(order, stateKey)
 		}

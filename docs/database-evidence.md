@@ -284,10 +284,11 @@ or formatted those literals differently. Run `aoci database snapshot --source <i
 and review the result. If these differences explain the drift, accept it once
 with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
 
-For PostgreSQL 15 and later, an index declared with `NULLS NOT DISTINCT`
+For PostgreSQL 15 and later, a unique index declared with `NULLS NOT DISTINCT`
 records `nulls_not_distinct: true` in Evidence. This applies to standalone
 unique indexes and the indexes that back unique constraints. Ordinary unique
-indexes and servers without this feature omit the field.
+indexes, non-unique indexes (where PostgreSQL accepts the clause but it has no
+effect), and servers without this feature omit the field.
 
 Older snapshots remain readable with their original digests. Recapturing can
 report index drift if an older snapshot omitted this setting. Review the new

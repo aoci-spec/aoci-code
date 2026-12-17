@@ -205,12 +205,13 @@ readable with its existing bytes and digests. A fresh capture corrects affected
 defaults, generated column expressions, CHECK expressions, indexes, or
 partitions, changing the component, table, and source fingerprints through the
 existing snapshot/accept workflow.
-No JSON field or version changes. A pre-fix binary rejects newly saved Evidence
-containing a preserved value that its canonicalizer would trim or fold, as
-non-canonical Evidence. Use the corrected binary on every host reading that
-source; an in-flight authoring batch bound to earlier Evidence must be replanned
-when its Evidence changes. No saved Evidence or accepted Baseline is rewritten
-automatically.
+These canonicalization corrections add no JSON field, and the Evidence v1
+version is unchanged; the optional fields below are separate additions. A
+pre-fix binary rejects newly saved Evidence containing a preserved value that
+its canonicalizer would trim or fold, as non-canonical Evidence. Use the
+corrected binary on every host reading that source; an in-flight authoring
+batch bound to earlier Evidence must be replanned when its Evidence changes.
+No saved Evidence or accepted Baseline is rewritten automatically.
 
 Each table records engine/source/database/namespace identity; base-table kind;
 ordinal columns with native and canonical type, nullability, default, serial,

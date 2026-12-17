@@ -34,6 +34,8 @@ func TestPostgreSQLRealCatalogCollectionAndDriftUniqueNulls(t *testing.T) {
 		`CREATE TABLE aoci_nulls_test.contacts (tenant integer, email text, CONSTRAINT uk UNIQUE (tenant, email))`,
 		`CREATE TABLE aoci_nulls_test.members (tenant integer, email text, note text, active boolean)`,
 		`CREATE UNIQUE INDEX ix ON aoci_nulls_test.members (tenant, email) INCLUDE (note) WHERE active`,
+		`CREATE TABLE aoci_nulls_test.tags (label text)`,
+		`CREATE INDEX px ON aoci_nulls_test.tags (label)`,
 		`GRANT USAGE ON SCHEMA aoci_nulls_test TO aoci_nulls_reader`,
 		`GRANT SELECT ON ALL TABLES IN SCHEMA aoci_nulls_test TO aoci_nulls_reader`,
 	})
@@ -91,7 +93,7 @@ func TestPostgreSQLRealCatalogCollectionAndDriftUniqueNulls(t *testing.T) {
 			manifest, updated, updatedFiles := capture(t)
 			object := "database://pgnulls/aoci_nulls_test/" + tc.table
 			report := CompareSnapshot(updated, baseline, true)
-			if report.Summary != (DriftSummary{Changed: 1, Unchanged: 1}) || report.SourceIdentityChanged {
+			if report.Summary != (DriftSummary{Changed: 1, Unchanged: 2}) || report.SourceIdentityChanged {
 				t.Fatalf("expected one index change: %+v", report)
 			}
 			for _, item := range report.Items {
@@ -114,4 +116,17 @@ func TestPostgreSQLRealCatalogCollectionAndDriftUniqueNulls(t *testing.T) {
 			assertBaselineUnchanged(t, root, baselineBytes)
 		})
 	}
+
+	// PostgreSQL accepts NULLS NOT DISTINCT on a non-unique index and sets
+	// indnullsnotdistinct, but the mode has no effect there. The capture must
+	// succeed and stay byte-identical to the baseline.
+	t.Run("non-unique", func(t *testing.T) {
+		execIntegrationSQL(t, admin, []string{
+			`DROP INDEX aoci_nulls_test.px`,
+			`CREATE INDEX px ON aoci_nulls_test.tags (label) NULLS NOT DISTINCT`,
+		})
+		_, plain, plainFiles := capture(t)
+		assertRepeatedSnapshotBytes(t, first, files, plain, plainFiles)
+		assertBaselineUnchanged(t, root, baselineBytes)
+	})
 }
