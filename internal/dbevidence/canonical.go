@@ -198,7 +198,10 @@ func canonicalizeTable(table *TableEvidence) error {
 	}
 	for index := range table.Indexes {
 		idx := &table.Indexes[index]
-		idx.Name = normalizeCatalogText(idx.Name)
+		// SQLite reports index identifiers with their original spelling.
+		if table.Engine != EngineSQLite {
+			idx.Name = normalizeCatalogText(idx.Name)
+		}
 		idx.Method = strings.ToLower(normalizeCatalogText(idx.Method))
 		idx.Predicate = normalizeCatalogText(idx.Predicate)
 		if idx.Name == "" || len(idx.Elements) == 0 {

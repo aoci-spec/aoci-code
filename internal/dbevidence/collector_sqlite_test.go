@@ -121,6 +121,63 @@ INSERT INTO child(note) VALUES ('business_row_sentinel');`)
 	}
 }
 
+func TestSQLiteIndexNamesKeepSurroundingSpaces(t *testing.T) {
+	root, source := sqliteFixture(t, `
+CREATE TABLE t(k INTEGER);
+CREATE INDEX "ix" ON t(k);
+CREATE INDEX " ix" ON t(k);
+CREATE INDEX "ix " ON t(k);`)
+	manifest, snapshot, files, err := NewCollectorAtRoot(root).Snapshot(context.Background(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSnapshot(root, manifest, snapshot, files); err != nil {
+		t.Fatal(err)
+	}
+	_, loaded, exists, err := LoadSnapshot(root, source.SourceID)
+	if err != nil || !exists || loaded.SourceSnapshotSHA256 != snapshot.SourceSnapshotSHA256 {
+		t.Fatalf("reloading SQLite index names: exists=%t, err=%v", exists, err)
+	}
+	if len(loaded.Tables) != 1 {
+		t.Fatalf("got %d tables, want 1", len(loaded.Tables))
+	}
+	table, err := LoadTableEvidence(root, loaded.Tables[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, index := range table.Indexes {
+		names = append(names, index.Name)
+	}
+	if want := []string{" ix", "ix", "ix "}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("index names = %q, want %q", names, want)
+	}
+}
+
+func TestSQLiteLoadsV020SnapshotWithTrimmedIndexName(t *testing.T) {
+	// v0.2.0 captured CREATE INDEX "ix " ON t(k) as index "ix".
+	root := t.TempDir()
+	fixture := os.DirFS("testdata/sqlite-v0.2.0-index-name")
+	if err := os.CopyFS(RuntimeEvidenceRoot(root), fixture); err != nil {
+		t.Fatal(err)
+	}
+	_, snapshot, exists, err := LoadSnapshot(root, "local")
+	if err != nil || !exists {
+		t.Fatalf("loading v0.2.0 snapshot: exists=%t, err=%v", exists, err)
+	}
+	const digest = "208a5ffbeb94aabcc691d94576fa54e527a20e0b971b1747c88cfc917b65d305"
+	if snapshot.SourceSnapshotSHA256 != digest || len(snapshot.Tables) != 1 {
+		t.Fatalf("unexpected v0.2.0 snapshot: %+v", snapshot)
+	}
+	table, err := LoadTableEvidence(root, snapshot.Tables[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Indexes) != 1 || table.Indexes[0].Name != "ix" {
+		t.Fatalf("unexpected v0.2.0 indexes: %+v", table.Indexes)
+	}
+}
+
 func TestSQLiteDefaultLiteralLineEndings(t *testing.T) {
 	snapshotFor := func(literal, layout string) Snapshot {
 		t.Helper()
