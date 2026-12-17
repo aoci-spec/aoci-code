@@ -360,3 +360,51 @@ func TestCanonicalIndexAndPartitionLiteralLineEndings(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeCatalogTextIdempotentOnCRRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"crlf", "a\r\nb", "a\nb"},
+		{"double_cr_lf", "a\r\r\nb", "a\nb"},
+		{"triple_cr_lf", "a\r\r\r\nb", "a\nb"},
+		{"lone_cr", "a\rb", "a\rb"},
+		{"double_lone_cr", "a\r\rb", "a\r\rb"},
+		{"mixed_lone_cr_and_crlf_run", "  a\rb\r\r\nc\rd  ", "a\rb\nc\rd"},
+		{"surrounding_cr_lf", "\r\r\n a \r\r\n", "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			once := normalizeCatalogText(tc.input)
+			if once != tc.want {
+				t.Fatalf("normalizeCatalogText(%q) = %q, want %q", tc.input, once, tc.want)
+			}
+			twice := normalizeCatalogText(once)
+			if twice != once {
+				t.Fatalf("normalizeCatalogText not idempotent: once=%q twice=%q", once, twice)
+			}
+
+			// Verify full CanonicalTable + WriteSnapshot + LoadSnapshot round-trip
+			// through a field canonicalized by normalizeCatalogText (NativeType).
+			manifest := fixtureManifest()
+			table := fixtureTable("users")
+			table.Columns[2].NativeType = "text " + tc.input
+			snapshot, files, err := BuildSnapshot(manifest, []TableEvidence{table})
+			if err != nil {
+				t.Fatalf("BuildSnapshot failed: %v", err)
+			}
+			root := t.TempDir()
+			if err := WriteSnapshot(root, manifest, snapshot, files); err != nil {
+				t.Fatalf("WriteSnapshot failed: %v", err)
+			}
+			_, loaded, exists, err := LoadSnapshot(root, manifest.SourceID)
+			if err != nil || !exists {
+				t.Fatalf("LoadSnapshot rejected written evidence for %q: exists=%t err=%v", tc.input, exists, err)
+			}
+			if loaded.SourceSnapshotSHA256 != snapshot.SourceSnapshotSHA256 {
+				t.Fatalf("reloaded snapshot SHA mismatch: got %s want %s", loaded.SourceSnapshotSHA256, snapshot.SourceSnapshotSHA256)
+			}
+		})
+	}
+}

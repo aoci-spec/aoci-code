@@ -458,8 +458,38 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
+// foldCRLFRuns collapses every run of CR bytes immediately before LF into a
+// single LF so repeated normalization is idempotent on inputs such as \r\r\n,
+// while leaving lone CR bytes untouched.
+func foldCRLFRuns(value string) string {
+	if !strings.Contains(value, "\r\n") {
+		return value
+	}
+	var out strings.Builder
+	out.Grow(len(value))
+	for i := 0; i < len(value); {
+		if value[i] == '\r' {
+			j := i + 1
+			for j < len(value) && value[j] == '\r' {
+				j++
+			}
+			if j < len(value) && value[j] == '\n' {
+				out.WriteByte('\n')
+				i = j + 1
+				continue
+			}
+			out.WriteString(value[i:j])
+			i = j
+			continue
+		}
+		out.WriteByte(value[i])
+		i++
+	}
+	return out.String()
+}
+
 func normalizeCatalogText(value string) string {
-	return strings.TrimSpace(strings.ReplaceAll(value, "\r\n", "\n"))
+	return strings.TrimSpace(foldCRLFRuns(value))
 }
 
 func sortedCopy(values []string) []string {
