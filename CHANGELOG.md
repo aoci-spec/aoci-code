@@ -2,6 +2,28 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- SQLite now collects a table whose name only looks like the reserved
+  `sqlite_` prefix, such as `SQLİTE_orders` with a dotted capital I. SQLite
+  reserves the prefix in ASCII letters only, but AOCI compared it with Unicode
+  lowercasing and dropped the table from the snapshot (#265, thanks
+  @dayebishouji). The first capture after the upgrade adds that table as drift.
+- SQLite index names keep their catalog spelling, including leading and
+  trailing spaces. AOCI used to trim them, so `"ix "` was saved as `ix`, and a
+  table with both `"ix"` and `"ix "` could not be captured at all (#267,
+  thanks @dayebishouji). Saved Evidence still loads with the same digest; a
+  fresh capture of an affected index reports drift once.
+- PostgreSQL keeps CRLF inside the literals of index predicates, index
+  expressions, partition keys, partition bounds, and generated column
+  expressions, as it already did for column defaults and CHECK constraints;
+  openGauss does the same for index predicates (#262, #264, thanks
+  @dayebishouji). Saved Evidence still loads with the same digest; the first
+  capture of an affected object reports drift once.
+- A 0.2.0 binary rejects newly saved Evidence that carries one of these
+  preserved values, so upgrade every machine that reads a source before
+  capturing it again.
+
 ## v0.2.0
 
 AOCI-CODE 0.2.0 promotes `v0.2.0-rc16` to the stable release and sums up the
