@@ -430,7 +430,7 @@ func renderOverviewDelivery(ctx overviewRenderContext, input overviewIn, chunkTo
 		EstimatedTokens: ctx.EstimatedTokens, SectionCount: ctx.SectionCount,
 		EntryCount: ctx.EntryCount, SemanticFiles: ctx.Assessment.Semantic.Count,
 		BodyUTF8Bytes: framed.Receipt.BodyUTF8Bytes, BodySHA256: framed.Receipt.BodySHA256,
-		RefreshEventID: ctx.Assessment.RefreshEventID,
+		RefreshEventID:     ctx.Assessment.RefreshEventID,
 		HostDeliveryStatus: hostStatus, Attestation: attestation,
 		// A response that carries the body to its end says so itself; only a
 		// proof response speaks for an earlier transmission.
