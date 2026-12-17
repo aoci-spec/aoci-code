@@ -1,13 +1,19 @@
 package dbevidence
 
 const (
-	// Pin name qualification and temporal output for later catalog queries
-	// in this transaction without adding a round trip.
+	// Pin name qualification, temporal, and literal/identifier rendering
+	// settings for later catalog queries in this transaction without adding a
+	// round trip.
 	postgresFactsSQL = `SELECT pg_catalog.current_setting('server_version'), pg_catalog.current_database()
 FROM pg_catalog.set_config('search_path', 'pg_catalog', true) AS path_setting
 CROSS JOIN pg_catalog.set_config('TimeZone', 'UTC', true) AS tz_setting
 CROSS JOIN pg_catalog.set_config('DateStyle', 'ISO, MDY', true) AS date_setting
-CROSS JOIN pg_catalog.set_config('IntervalStyle', 'postgres', true) AS interval_setting`
+CROSS JOIN pg_catalog.set_config('IntervalStyle', 'postgres', true) AS interval_setting
+CROSS JOIN pg_catalog.set_config('bytea_output', 'hex', true) AS bytea_setting
+CROSS JOIN pg_catalog.set_config('extra_float_digits', '1', true) AS float_setting
+CROSS JOIN pg_catalog.set_config('standard_conforming_strings', 'on', true) AS string_setting
+CROSS JOIN pg_catalog.set_config('quote_all_identifiers', 'off', true) AS quote_setting
+CROSS JOIN pg_catalog.set_config('lc_monetary', 'C', true) AS monetary_setting`
 	postgresTablesSQL = `
 SELECT table_schema, table_name
 FROM information_schema.tables
@@ -172,14 +178,25 @@ ORDER BY TABLE_SCHEMA, TABLE_NAME, PARTITION_ORDINAL_POSITION`
 	// resemble PostgreSQL. These queries intentionally do not alias the
 	// PostgreSQL inventory. The v1 adapter supports openGauss 6.0.5 LTS in A
 	// or PG compatibility mode and ordinary, permanent, row-store base tables.
+	// Pin transaction-local catalog rendering settings without adding a round
+	// trip; extra_float_digits uses openGauss's default (0).
 	openGaussFactsSQL = `
 SELECT pg_catalog.opengauss_version(),
-       current_setting('server_version'),
+       pg_catalog.current_setting('server_version'),
        pg_catalog.gs_deployment(),
        d.datcompatibility::text,
-       current_database()
+       pg_catalog.current_database()
 FROM pg_catalog.pg_database AS d
-WHERE d.datname = current_database()`
+CROSS JOIN pg_catalog.set_config('search_path', 'pg_catalog', true) AS path_setting
+CROSS JOIN pg_catalog.set_config('TimeZone', 'UTC', true) AS tz_setting
+CROSS JOIN pg_catalog.set_config('DateStyle', 'ISO, MDY', true) AS date_setting
+CROSS JOIN pg_catalog.set_config('IntervalStyle', 'postgres', true) AS interval_setting
+CROSS JOIN pg_catalog.set_config('bytea_output', 'hex', true) AS bytea_setting
+CROSS JOIN pg_catalog.set_config('extra_float_digits', '0', true) AS float_setting
+CROSS JOIN pg_catalog.set_config('standard_conforming_strings', 'on', true) AS string_setting
+CROSS JOIN pg_catalog.set_config('quote_all_identifiers', 'off', true) AS quote_setting
+CROSS JOIN pg_catalog.set_config('lc_monetary', 'C', true) AS monetary_setting
+WHERE d.datname = pg_catalog.current_database()`
 	openGaussTablesSQL = `
 SELECT n.nspname, c.relname
 FROM pg_catalog.pg_class AS c

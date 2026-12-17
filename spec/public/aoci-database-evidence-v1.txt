@@ -295,11 +295,17 @@ sample values, and last-update times never enter canonical evidence.
 6. Fingerprints and Snapshot
 
 PostgreSQL renders types and expressions with transaction-local search_path
-set to pg_catalog, TimeZone to UTC, DateStyle to 'ISO, MDY', and IntervalStyle
-to postgres. Differences in these reader settings do not change the table or
-source fingerprint. Earlier Evidence remains readable. Live verify may report
-drift from previously unqualified names or differently rendered temporal
-literals until the operator reviews and accepts the new Snapshot.
+set to pg_catalog, TimeZone to UTC, DateStyle to 'ISO, MDY', IntervalStyle to
+postgres, bytea_output to hex, extra_float_digits to 1,
+standard_conforming_strings to on, quote_all_identifiers to off, and
+lc_monetary to C. openGauss pins the same transaction-local settings for its
+read-only catalog transaction in both A and PG compatibility modes, with
+extra_float_digits set to openGauss's default of 0. Differences in these
+reader settings do not change the table or source fingerprint. Earlier
+Evidence remains readable. The first capture or live verify after upgrading
+may report a one-time drift from previously unqualified names or differently
+rendered literals or identifiers until the operator reviews and accepts the
+new Snapshot.
 
 table_evidence_sha256 is lower-case SHA-256 over the exact canonical Table
 Evidence bytes, including the trailing LF. Seven component SHA-256 values bind

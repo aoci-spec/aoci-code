@@ -32,6 +32,15 @@ All notable public changes to AOCI-CODE will be documented in this file.
   so two readers with different role settings save the same bytes for
   temporal defaults (#266, thanks @dayebishouji). If an earlier snapshot was
   taken under other settings, the first capture reports drift once.
+- PostgreSQL Evidence also pins `bytea_output` (`hex`), `extra_float_digits`
+  (`1`), `standard_conforming_strings` (`on`), `quote_all_identifiers`
+  (`off`), and `lc_monetary` (`C`) locally for the read-only catalog
+  transaction, and openGauss pins the same nine settings (with
+  `extra_float_digits` at openGauss's default `0`) in both A and PG
+  compatibility modes (Refs #271). Two readers with different role or database
+  defaults now save the same bytes for binary, floating-point, escaped-string,
+  monetary, and identifier-heavy catalog expressions; if an earlier snapshot
+  was captured under other settings, the first capture reports drift once.
 - PostgreSQL index Evidence records two settings it used to miss, so changing
   either one now shows up as index drift: `nulls_not_distinct: true` for a
   unique index or constraint declared `NULLS NOT DISTINCT` (PostgreSQL 15 and

@@ -110,9 +110,32 @@ func TestPostgreSQLFactsPinTransactionSettings(t *testing.T) {
 		"pg_catalog.set_config('TimeZone', 'UTC', true)",
 		"pg_catalog.set_config('DateStyle', 'ISO, MDY', true)",
 		"pg_catalog.set_config('IntervalStyle', 'postgres', true)",
+		"pg_catalog.set_config('bytea_output', 'hex', true)",
+		"pg_catalog.set_config('extra_float_digits', '1', true)",
+		"pg_catalog.set_config('standard_conforming_strings', 'on', true)",
+		"pg_catalog.set_config('quote_all_identifiers', 'off', true)",
+		"pg_catalog.set_config('lc_monetary', 'C', true)",
 	} {
 		if !strings.Contains(postgresFactsSQL, setting) {
 			t.Errorf("PostgreSQL catalog query missing transaction-local setting: %s", setting)
+		}
+	}
+}
+
+func TestOpenGaussFactsPinTransactionSettings(t *testing.T) {
+	for _, setting := range []string{
+		"pg_catalog.set_config('search_path', 'pg_catalog', true)",
+		"pg_catalog.set_config('TimeZone', 'UTC', true)",
+		"pg_catalog.set_config('DateStyle', 'ISO, MDY', true)",
+		"pg_catalog.set_config('IntervalStyle', 'postgres', true)",
+		"pg_catalog.set_config('bytea_output', 'hex', true)",
+		"pg_catalog.set_config('extra_float_digits', '0', true)",
+		"pg_catalog.set_config('standard_conforming_strings', 'on', true)",
+		"pg_catalog.set_config('quote_all_identifiers', 'off', true)",
+		"pg_catalog.set_config('lc_monetary', 'C', true)",
+	} {
+		if !strings.Contains(openGaussFactsSQL, setting) {
+			t.Errorf("openGauss catalog query missing transaction-local setting: %s", setting)
 		}
 	}
 }

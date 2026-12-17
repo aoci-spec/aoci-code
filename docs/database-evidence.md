@@ -273,16 +273,21 @@ Queries use `information_schema` and the necessary `pg_catalog` functions and
 tables. `information_schema`, `pg_catalog`, `pg_toast*`, and `pg_temp_*` are
 always excluded as object namespaces.
 
-The collector sets `search_path` to `pg_catalog`, `TimeZone` to `UTC`,
-`DateStyle` to `ISO, MDY`, and `IntervalStyle` to `postgres` for the read-only
-transaction. Readers with different settings then see the same qualified
-names and the same date, timestamp, and interval literals in catalog expressions.
+The collector sets transaction-local `search_path` (`pg_catalog`),
+`TimeZone` (`UTC`), `DateStyle` (`ISO, MDY`), `IntervalStyle` (`postgres`),
+`bytea_output` (`hex`), `extra_float_digits` (`1`),
+`standard_conforming_strings` (`on`), `quote_all_identifiers` (`off`), and
+`lc_monetary` (`C`) for the read-only transaction. Readers with different
+settings then see the same qualified names, identifier quoting, and temporal,
+binary, floating-point, string, and monetary literals in catalog expressions.
 
-After upgrading, `aoci database verify` may report changes if an earlier
-snapshot used unqualified names (such as a sequence in a `SERIAL` default)
-or formatted those literals differently. Run `aoci database snapshot --source <id>`
-and review the result. If these differences explain the drift, accept it once
-with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
+After upgrading, the first capture or `aoci database verify` may report a
+one-time drift if an earlier snapshot used unqualified names (such as a
+sequence in a `SERIAL` default) or rendered those literals or identifiers
+differently under other reader settings. Run
+`aoci database snapshot --source <id>` and review the result. If these
+differences explain the drift, accept it once with
+`aoci database baseline accept --source <id> --snapshot-sha <digest>`.
 
 For PostgreSQL 15 and later, a unique index declared with `NULLS NOT DISTINCT`
 records `nulls_not_distinct: true` in Evidence. This applies to standalone
@@ -373,6 +378,18 @@ foreign-key, check, and ordinary-index facts that the openGauss catalog can
 represent without translation loss. It verifies the server identity, 6.0.5
 profile, and A/PG compatibility mode before accepting PostgreSQL-style
 identifier case semantics.
+
+For the read-only catalog transaction in both A and PG compatibility modes, the
+collector pins transaction-local `search_path` (`pg_catalog`), `TimeZone`
+(`UTC`), `DateStyle` (`ISO, MDY`), `IntervalStyle` (`postgres`), `bytea_output`
+(`hex`), `extra_float_digits` (`0`), `standard_conforming_strings` (`on`),
+`quote_all_identifiers` (`off`), and `lc_monetary` (`C`). Readers with
+different session settings then see the same qualified names, identifier
+quoting, and catalog literals. After upgrading, the first capture or
+`aoci database verify` may report a one-time drift if an earlier snapshot used
+unqualified names or different session formatting. Run
+`aoci database snapshot --source <id>`, review the result, and accept it once
+with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
 
 Column defaults, generated columns, CHECK constraints, and index predicates
 retain the internal bytes of the catalog expression in both modes. CRLF and LF
