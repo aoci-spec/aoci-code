@@ -1,0 +1,36 @@
+{
+  "version": "database-snapshot/v1",
+  "evidence_version": "database-evidence/v1",
+  "source_id": "pg",
+  "engine": "postgresql",
+  "database": "postgres",
+  "namespaces": [
+    "demo"
+  ],
+  "include_namespaces": [],
+  "exclude_namespaces": [],
+  "include_tables": [],
+  "exclude_tables": [],
+  "case_semantics": {
+    "identifier_case": "preserve_quoted_fold_unquoted_lower"
+  },
+  "state": "present",
+  "tables": [
+    {
+      "object_ref": "database://pg/demo/items",
+      "table_evidence_sha256": "a04bca65b455f46b454ab640a4df3ac79ff4f83aa3ed96309f52d0145d895aa5",
+      "component_hashes": {
+        "columns": "55a00072e13385412ca2e676fe994cdce45541bb9fb25474e23bf7a9eafcfcfb",
+        "primary_key": "38e0b9de817f645c4bec37c0d4a3e58baecccb040f5718dc069a72c7385a0bed",
+        "unique_constraints": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "foreign_keys": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "checks": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "indexes": "469ab1ecdb2af088f6ea8c5b1eccf3a5686db78b92173610a0b4ab6119c043e4",
+        "partition": "38e0b9de817f645c4bec37c0d4a3e58baecccb040f5718dc069a72c7385a0bed"
+      },
+      "evidence_ref": "pg/tables/a04bca65b455f46b454ab640a4df3ac79ff4f83aa3ed96309f52d0145d895aa5.json"
+    }
+  ],
+  "source_snapshot_sha256": "ecfb03126ddf46304a85809e1ea3e65b144f3f028ba8c26a0a6631c3e44bfec2",
+  "business_data_read": false
+}

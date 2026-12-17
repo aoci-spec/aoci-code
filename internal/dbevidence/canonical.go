@@ -210,6 +210,9 @@ func canonicalizeTable(table *TableEvidence) error {
 			if element.Position < 1 || (elementIndex > 0 && idx.Elements[elementIndex-1].Position == element.Position) || (element.Column == nil) == (element.Expression == nil) || (element.PrefixLength != nil && *element.PrefixLength < 1) {
 				return fmt.Errorf("index %q has invalid element %d", idx.Name, element.Position)
 			}
+			if element.NullsFirst != nil && (table.Engine != EnginePostgreSQL || element.Included || *element.NullsFirst == element.Descending) {
+				return fmt.Errorf("index %q element %d has invalid NULL ordering", idx.Name, element.Position)
+			}
 			if element.Column != nil {
 				column := normalizeCatalogText(*element.Column)
 				element.Column = &column

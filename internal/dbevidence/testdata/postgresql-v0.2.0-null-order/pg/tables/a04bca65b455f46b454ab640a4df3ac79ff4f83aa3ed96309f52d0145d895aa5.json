@@ -1,0 +1,47 @@
+{
+  "version": "database-evidence/v1",
+  "object_ref": "database://pg/demo/items",
+  "engine": "postgresql",
+  "source_id": "pg",
+  "database": "postgres",
+  "namespace": "demo",
+  "name": "items",
+  "kind": "base_table",
+  "columns": [
+    {
+      "ordinal": 1,
+      "name": "rank",
+      "native_type": "integer",
+      "canonical_type": "integer",
+      "nullable": true
+    },
+    {
+      "ordinal": 2,
+      "name": "score",
+      "native_type": "integer",
+      "canonical_type": "integer",
+      "nullable": true
+    }
+  ],
+  "unique_constraints": [],
+  "foreign_keys": [],
+  "checks": [],
+  "indexes": [
+    {
+      "name": "mixed",
+      "unique": false,
+      "method": "btree",
+      "elements": [
+        {
+          "position": 1,
+          "column": "rank"
+        },
+        {
+          "position": 2,
+          "column": "score",
+          "descending": true
+        }
+      ]
+    }
+  ]
+}

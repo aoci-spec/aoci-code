@@ -119,6 +119,7 @@ type IndexElement struct {
 	Expression   *string `json:"expression,omitempty"`
 	PrefixLength *int    `json:"prefix_length,omitempty"`
 	Descending   bool    `json:"descending,omitempty"`
+	NullsFirst   *bool   `json:"nulls_first,omitempty"`
 	Included     bool    `json:"included,omitempty"`
 }
 

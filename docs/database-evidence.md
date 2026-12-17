@@ -272,6 +272,16 @@ reader's `search_path` previously left unqualified, such as a sequence in a
 saved Snapshot. If name qualification accounts for the change, accept it once
 with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
 
+PostgreSQL index keys record `nulls_first: true` for `ASC NULLS FIRST` and
+`nulls_first: false` for `DESC NULLS LAST`. The field is omitted for default
+ordering, included columns, and unordered index methods.
+
+Older snapshots remain readable with their original digests. Recapturing can
+report index drift if an older snapshot omitted a NULL ordering override.
+Review the new snapshot before accepting its digest. AOCI v0.2.0 rejects
+snapshots that contain `nulls_first`. Upgrade all readers before saving
+affected snapshots.
+
 PostgreSQL column defaults and CHECK constraints retain the bytes inside the
 catalog expression. CRLF and LF in a quoted value yield different fingerprints.
 Older snapshots remain readable. If a previous capture folded a literal CRLF

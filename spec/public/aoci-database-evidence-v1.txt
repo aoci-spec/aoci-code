@@ -225,6 +225,14 @@ without an applicable ordering property are not marked descending. The existing
 optional `descending` field participates in the index component identity, so a
 direction-only change is reported as index drift without changing the v1 shape.
 
+PostgreSQL records nulls_first on an ordered index key when its NULL order
+differs from the default for its direction. The field is true for ascending
+NULLS FIRST and false for descending NULLS LAST. Default orderings, included
+columns, and unordered index methods omit the field. The field contributes
+to the index component fingerprint. Earlier snapshots remain readable and
+a fresh capture can report index drift for previously omitted ordering.
+AOCI v0.2.0 rejects the new field when reading an affected snapshot.
+
 The version is database-evidence/v1. A complete example is:
 
   {
