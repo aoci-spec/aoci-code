@@ -280,8 +280,9 @@ reader's `search_path` previously left unqualified, such as a sequence in a
 saved Snapshot. If name qualification accounts for the change, accept it once
 with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
 
-PostgreSQL column defaults and CHECK constraints retain the bytes inside the
-catalog expression. CRLF and LF in a quoted value yield different fingerprints.
+PostgreSQL preserves the internal bytes of column defaults, CHECK constraints,
+index predicates and expressions, partition keys, and partition bounds as
+rendered by the catalog. CRLF and LF in a quoted value yield different fingerprints.
 Older snapshots remain readable. If a previous capture folded a literal CRLF
 to LF, the first corrected capture can show drift. Review the new Snapshot
 before accepting its digest. Use the corrected binary on all hosts that read
@@ -345,10 +346,10 @@ represent without translation loss. It verifies the server identity, 6.0.5
 profile, and A/PG compatibility mode before accepting PostgreSQL-style
 identifier case semantics.
 
-Column defaults and CHECK constraints retain the internal bytes of the catalog
-expression in both compatibility modes. CRLF and LF in a quoted value yield
+Column defaults, CHECK constraints, and index predicates retain the internal
+bytes of the catalog expression in both modes. CRLF and LF in a quoted value yield
 different fingerprints. Existing snapshots remain readable. A first corrected
-capture can report drift if the saved default or CHECK folded CRLF to LF.
+capture can report drift if a previous capture folded a literal CRLF to LF.
 Review the new Snapshot before accepting it. An older binary rejects Evidence
 with newly preserved CRLF, so use the corrected binary on all hosts that read
 that source.

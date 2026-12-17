@@ -271,3 +271,51 @@ func assertCanonicalDefaultPreservesInternalBytes(t *testing.T, engine Engine) {
 		t.Fatal("different defaults share an Evidence fingerprint")
 	}
 }
+
+func TestCanonicalIndexAndPartitionLiteralLineEndings(t *testing.T) {
+	predicate := func(table *TableEvidence, literal string) {
+		table.Indexes[0].Predicate = "email = " + literal
+	}
+	for _, tc := range []struct {
+		engine Engine
+		name   string
+		set    func(*TableEvidence, string)
+	}{
+		{EnginePostgreSQL, "predicate", predicate},
+		{EngineOpenGauss, "predicate", predicate},
+		{EnginePostgreSQL, "index expression", func(table *TableEvidence, literal string) {
+			table.Indexes[0].Elements[0] = IndexElement{Position: 1, Expression: stringPointer("email || " + literal)}
+		}},
+		{EnginePostgreSQL, "partition key", func(table *TableEvidence, literal string) {
+			table.Partition = &Partition{Partitioned: true, Method: "list", Expression: "LIST ((email || " + literal + "))"}
+		}},
+		{EnginePostgreSQL, "partition bound", func(table *TableEvidence, literal string) {
+			table.Partition = &Partition{ParentObject: "database://primary/public/parent", Bound: "FOR VALUES IN (" + literal + ")"}
+		}},
+	} {
+		t.Run(string(tc.engine)+"/"+tc.name, func(t *testing.T) {
+			seen := make(map[ComponentHashes]bool)
+			for _, literal := range []string{"'a\nb'", "'a\r\nb'", "'a\r\r\nb'"} {
+				table := fixtureTable("users")
+				table.Engine = tc.engine
+				tc.set(&table, literal)
+				_, data, digest, hashes, err := CanonicalTable(table)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if seen[hashes] {
+					t.Errorf("literal %q shares a component fingerprint with another line ending", literal)
+				}
+				seen[hashes] = true
+				var reloaded TableEvidence
+				if err := decodeStrict(data, &reloaded); err != nil {
+					t.Fatal(err)
+				}
+				_, again, againDigest, againHashes, err := CanonicalTable(reloaded)
+				if err != nil || string(again) != string(data) || againDigest != digest || againHashes != hashes {
+					t.Errorf("Evidence for %q changed on reload: %v", literal, err)
+				}
+			}
+		})
+	}
+}
