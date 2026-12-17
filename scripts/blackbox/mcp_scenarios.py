@@ -3670,6 +3670,84 @@ def group_g_container():
            f"init={rc_init} scan={rc_scan} ignored={ignored.get('role')}/{ignored.get('git_status')} tracked={tracked.get('role')}/{tracked.get('git_status')} tool={tool.get('role')} child={'child_repositories' in summary}"[:200])
 
     group_g_batch_exclusions()
+    group_g_submodule_lost_dotgit()
+
+
+def group_g_submodule_lost_dotgit():
+    """Under recurse_submodules, removing a submodule's .git while leaving its
+    source files on disk drops those files from the Index role; an already-issued
+    Code batch must fail closed with zero writes and direct the caller to re-run
+    aoci_maintain, which then aligns without the unavailable submodule."""
+    g, name = "G", "G3.submodule-losing-dotgit-rejects-issued-batch"
+    d = os.path.join(WORK, "fx-submodule-dotgit")
+    origin = os.path.join(WORK, "fx-submodule-origin")
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.rmtree(origin, ignore_errors=True)
+    os.makedirs(origin, exist_ok=True)
+    with open(os.path.join(origin, "source.go"), "w", encoding="utf-8") as fh:
+        fh.write("package sub\nfunc Value() int { return 1 }\n")
+    sh(origin, "git", "init", "-q")
+    sh(origin, "git", "config", "user.email", "fixture@test.invalid")
+    sh(origin, "git", "config", "user.name", "fixture")
+    sh(origin, "git", "add", "-A")
+    sh(origin, "git", "commit", "-q", "-m", "init submodule")
+
+    os.makedirs(os.path.join(d, "pkg"), exist_ok=True)
+    with open(os.path.join(d, "pkg", "app.go"), "w", encoding="utf-8") as fh:
+        fh.write("package pkg\nfunc App() int { return 1 }\n")
+    sh(d, "git", "init", "-q")
+    sh(d, "git", "config", "user.email", "fixture@test.invalid")
+    sh(d, "git", "config", "user.name", "fixture")
+    sh(d, "git", "add", "-A")
+    sh(d, "git", "commit", "-q", "-m", "init superproject")
+    sh(d, "git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", origin, "sub")
+    sh(d, "git", "commit", "-q", "-m", "add submodule")
+
+    rc_i, _, out_i, err_i = cli(d, "init", "--locale", "en-US", "--agent=", "--hooks=false")
+    rc_c, _, out_c, err_c = cli(d, "config", "set", "recurse_submodules", "true")
+    rc_s, _, out_s, err_s = cli(d, "scan")
+    if rc_i != 0 or rc_c != 0 or rc_s != 0:
+        record(g, name, "FAIL", f"setup rc=({rc_i},{rc_c},{rc_s}) {(out_i+err_i+out_c+err_c+out_s+err_s)[:180]}")
+        return
+
+    s = Session(d)
+    try:
+        m1, t1, err1 = maintain(s)
+        cands1 = {c["path"] for c in (m1.get("candidates") or [])}
+        code_path = os.path.join(d, "aoci.code.txt")
+        bl_path = os.path.join(d, ".aoci", "baseline.json")
+        code_before = open(code_path, "rb").read()
+        bl_before = open(bl_path, "rb").read()
+
+        # Remove sub/.git while retaining sub/source.go with identical bytes.
+        os.remove(os.path.join(d, "sub", ".git"))
+        source_kept = os.path.isfile(os.path.join(d, "sub", "source.go"))
+
+        rej, rej_t, rej_err = submit_batch(s, m1)
+        code_unchanged = open(code_path, "rb").read() == code_before
+        bl_unchanged = open(bl_path, "rb").read() == bl_before
+
+        # Follow guidance: re-run maintain and apply fresh batch without sub/source.go.
+        m2, t2, err2 = maintain(s)
+        cands2 = {c["path"] for c in (m2.get("candidates") or [])}
+        ok_apply, ok_t, ok_err = submit_batch(s, m2)
+        al, _ = fixture_aligned(d)
+    finally:
+        s.close()
+
+    checks = {
+        "issued_included_sub": not err1 and "sub/source.go" in cands1,
+        "source_kept_on_disk": source_kept,
+        "rejected_zero_write": rej.get("status") == "stopped" and rej.get("formal_writes_started") is False and rej.get("applied") == 0,
+        "code_and_baseline_unchanged": code_unchanged and bl_unchanged,
+        "guides_re_maintain": "aoci_maintain" in (rej.get("next_action") or ""),
+        "re_maintain_excludes_sub": not err2 and "sub/source.go" not in cands2 and "pkg/app.go" in cands2,
+        "fresh_batch_aligns": not ok_err and ok_apply.get("status") == "applied" and al,
+    }
+    failed = [k for k, v in checks.items() if not v]
+    record(g, name, "PASS" if not failed else "FAIL",
+           "lost sub/.git with source retained rejected zero-write; re-maintain excluded sub and aligned"
+           if not failed else f"failed={failed} rej={rej_t[:120]} ok={ok_t[:100]}")
 
 
 def group_g_batch_exclusions():

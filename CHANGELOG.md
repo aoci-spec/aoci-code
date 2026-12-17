@@ -4,6 +4,12 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- With `recurse_submodules` on, an issued Code batch no longer publishes files
+  from a submodule that lost its `.git` while its sources stayed on disk.
+  Before writing, the batch checks that every target still holds the Index
+  role, using the assessment it already runs, so no extra inventory scan is
+  added; otherwise it stops with zero writes and asks for a fresh
+  `aoci_maintain`.
 - A Code batch that only creates new Entries (including create-only parallel
   sibling batches) no longer walks every child repository before taking the
   write lock; the inventory is deferred to the locked check that runs before

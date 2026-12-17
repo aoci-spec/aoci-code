@@ -132,6 +132,28 @@ func deferredInventoryAdmissible(issued codebatch.Receipt, dryRun, underLock, re
 	return true
 }
 
+// codeTargetsInIndexRole reports whether every target of an issued Code batch
+// still belongs to the current writable Index role in the already-computed
+// managed state (no second inventory scan). Under recurse_submodules, a
+// submodule that loses its .git entry leaves its files on disk with unchanged
+// bytes and unchanged PolicyIdentity, yet the inventory drops it back to a
+// git_submodule boundary so its files no longer hold the Index role.
+func codeTargetsInIndexRole(managed *managedstate.State, targets []codebatch.Target) bool {
+	if managed == nil || managed.ScopeChangeRequired {
+		return false
+	}
+	for _, target := range targets {
+		fp, ok := managed.Snapshot[target.Path]
+		if !ok {
+			return false
+		}
+		if !managed.Legacy && fp.Role != machinecontract.ScopeRoleIndex {
+			return false
+		}
+	}
+	return true
+}
+
 // Capture only the container's top-level directories. This distinguishes a
 // new child arriving during lock acquisition from a broken layout already
 // present at planning time. It affects diagnostics only, never authorization.
@@ -241,11 +263,12 @@ func planCognitionVolumeUpdatesMode(
 				preflightDirs = preflightDirectories(root)
 			}
 			var ids codebatch.ParallelIdentities
+			var managed *managedstate.State
 			if preflightDirs != nil {
 				ids = parallelIdentities(loaded.set, policy)
 			} else {
 				var factsErr error
-				facts, factsErr = volumegovernance.Assess(root, loaded.cfg, loaded.set)
+				facts, managed, factsErr = volumegovernance.AssessWithSnapshot(root, loaded.cfg, loaded.set)
 				if factsErr != nil {
 					return nil, &Fail{Code: errInternal, Msg: "code_candidate_governance_unavailable"}
 				}
@@ -292,6 +315,14 @@ func planCognitionVolumeUpdatesMode(
 					Hint:                 writeMessage("entry.batch.hint.replan"),
 					ConflictKind:         conflictKind,
 					ParallelSiblingStale: isParallelSibling && conflictKind == writeConflictPlanStale,
+				}
+			}
+			if !allowPostimage && managed != nil && !codeTargetsInIndexRole(managed, receipt.Targets) {
+				return nil, &Fail{
+					Code:         errWriteConflict,
+					Msg:          codebatch.ErrPlanStale.Error(),
+					Hint:         writeMessage("entry.batch.hint.replan"),
+					ConflictKind: writeConflictPlanStale,
 				}
 			}
 			if isParallelSibling && underLock && !allowPostimage {
@@ -1687,7 +1718,7 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 			if loadErr != nil {
 				return &Fail{Code: errWriteConflict, Msg: "code_candidate_cognition_changed"}
 			}
-			facts, factsErr := volumegovernance.Assess(root, cfg, set)
+			facts, managed, factsErr := volumegovernance.AssessWithSnapshot(root, cfg, set)
 			if factsErr != nil {
 				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			}
@@ -1707,6 +1738,9 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 			} else if facts.CompositeIdentity != volumePlan.codeReceipt.CompositeIdentity ||
 				facts.ManagedScope.PolicyIdentity != volumePlan.codeReceipt.ScopePolicyIdentity ||
 				facts.Code.Path != volumePlan.codeReceipt.CodeVolumePath || facts.Code.SHA256 != volumePlan.codeReceipt.CodeVolumeSHA256 {
+				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+			}
+			if !codeTargetsInIndexRole(managed, volumePlan.codeReceipt.Targets) {
 				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			}
 		}

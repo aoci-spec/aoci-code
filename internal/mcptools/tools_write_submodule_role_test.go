@@ -1,0 +1,166 @@
+package mcptools
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/ledger"
+	"github.com/aoci-spec/aoci-code/internal/testkit"
+)
+
+func buildRecurseSubmoduleVolumeRepo(t *testing.T) string {
+	t.Helper()
+	source := filepath.Join(t.TempDir(), "sub-origin")
+	if err := os.MkdirAll(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Git(t, source, "init", "-q")
+	writeVolumeTestFile(t, source, "source.go", "package sub\nfunc Value() int { return 1 }\n")
+	testkit.Git(t, source, "add", "source.go")
+	testkit.Git(t, source, "commit", "-qm", "init submodule")
+
+	root := buildVolumeRepo(t, true, false)
+	testkit.Git(t, root, "init", "-q")
+	writeVolumeTestFile(t, root, "pkg/app.go", "package pkg\nfunc App() int { return 1 }\n")
+	testkit.Git(t, root, "add", ".")
+	testkit.Git(t, root, "commit", "-qm", "init superproject")
+	testkit.Git(t, root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "sub")
+	testkit.Git(t, root, "commit", "-qm", "add sub")
+
+	cfg, err := config.LoadBase(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.RecurseSubmodules = true
+	if err := config.Save(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	enableProductionManagedScope(t, root)
+	return root
+}
+
+func TestSubmoduleLosingDotGitRejectsIssuedCodeBatch(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		kind      string // create, update, rebind
+		action    string // remove-dotgit, remove-dotgit-under-lock, deinit
+		wantRetry bool
+	}{
+		{"create-remove-dotgit-keep-source", "create", "remove-dotgit", true},
+		{"create-remove-dotgit-under-lock", "create", "remove-dotgit-under-lock", true},
+		{"create-deinit-removes-source", "create", "deinit", true},
+		{"update-remove-dotgit-keep-source", "update", "remove-dotgit", true},
+		{"update-remove-dotgit-under-lock", "update", "remove-dotgit-under-lock", true},
+		{"rebind-remove-dotgit-under-lock", "rebind", "remove-dotgit-under-lock", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := buildRecurseSubmoduleVolumeRepo(t)
+			session := connectMCPClient(t, root)
+
+			first := maintainVolumeBatch(t, session)
+			foundSub := false
+			for _, c := range first.Candidates {
+				if c.Path == "sub/source.go" {
+					foundSub = true
+					break
+				}
+			}
+			if !foundSub {
+				t.Fatalf("fixture precondition: expected sub/source.go in Maintain candidates, got %+v", first.Candidates)
+			}
+
+			batch := codeBatchArguments(wireCodePlan(first))
+			if tc.kind == "update" || tc.kind == "rebind" {
+				if got := applyVolumeBatch(t, session, batch); got.Status != autoStatusApplied {
+					t.Fatalf("initial establish failed: %+v", got)
+				}
+				writeVolumeTestFile(t, root, "sub/source.go", "package sub\nfunc Value() int { return 2 }\n")
+				next := maintainVolumeBatch(t, session)
+				batch = codeBatchArguments(wireCodePlan(next))
+				if tc.kind == "update" {
+					// Modify the authored Entry text so it writes a new Code Volume postimage.
+					entries := batch["entries"].([]map[string]any)
+					for _, e := range entries {
+						if e["path"] == "sub/source.go" {
+							e["new_entry"] = "source.go[CD5T]: F:Returns updated submodule constant 2 | R:- | A:- | S:-"
+						}
+					}
+				}
+			}
+
+			codeBefore := volumeFileText(t, root, "aoci.code.txt")
+			blBefore := volumeFileText(t, root, ".aoci/baseline.json")
+
+			switch tc.action {
+			case "remove-dotgit":
+				if err := os.Remove(filepath.Join(root, "sub", ".git")); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(filepath.Join(root, "sub", "source.go")); err != nil {
+					t.Fatalf("expected sub/source.go to remain on disk: %v", err)
+				}
+			case "remove-dotgit-under-lock":
+				before := beforeVolumeBatchCommitLocked
+				t.Cleanup(func() { beforeVolumeBatchCommitLocked = before })
+				beforeVolumeBatchCommitLocked = func(path string) {
+					if err := os.Remove(filepath.Join(path, "sub", ".git")); err != nil {
+						t.Error(err)
+					}
+				}
+			case "deinit":
+				testkit.Git(t, root, "submodule", "deinit", "-q", "-f", "sub")
+			}
+
+			got := applyVolumeBatch(t, session, batch)
+			if got.Status != autoStatusStopped || got.FormalWritesStarted || got.Applied != 0 {
+				t.Fatalf("expected zero-write stopped result after %s, got status=%s applied=%d formal=%t next=%q findings=%+v",
+					tc.action, got.Status, got.Applied, got.FormalWritesStarted, got.NextAction, got.Findings)
+			}
+			if volumeFileText(t, root, "aoci.code.txt") != codeBefore || volumeFileText(t, root, ".aoci/baseline.json") != blBefore {
+				t.Fatal("a rejected batch after submodule lost .git changed Code Volume or Baseline bytes")
+			}
+			if tc.wantRetry && !strings.Contains(got.NextAction, "aoci_maintain") {
+				t.Fatalf("expected next_action to direct caller to re-run aoci_maintain, got %q (findings=%+v)", got.NextAction, got.Findings)
+			}
+			// Re-running Maintain must recover by issuing a fresh batch without sub/source.go.
+			replan := maintainVolumeBatch(t, session)
+			for _, c := range replan.Candidates {
+				if c.Path == "sub/source.go" {
+					t.Fatalf("re-plan after %s must not re-issue unavailable sub/source.go: %+v", tc.action, replan.Candidates)
+				}
+			}
+		})
+	}
+
+	t.Run("update-dry-run-rejects-after-remove-dotgit", func(t *testing.T) {
+		root := buildRecurseSubmoduleVolumeRepo(t)
+		session := connectMCPClient(t, root)
+		first := maintainVolumeBatch(t, session)
+		if got := applyVolumeBatch(t, session, codeBatchArguments(wireCodePlan(first))); got.Status != autoStatusApplied {
+			t.Fatalf("initial establish failed: %+v", got)
+		}
+		writeVolumeTestFile(t, root, "sub/source.go", "package sub\nfunc Value() int { return 2 }\n")
+		next := maintainVolumeBatch(t, session)
+		wire := wireCodePlan(next)
+		items := make([]AtomicUpdateItem, 0, len(wire.Candidates))
+		for _, cand := range wire.Candidates {
+			items = append(items, AtomicUpdateItem{
+				Path:         cand.Path,
+				NewEntry:     filepath.Base(cand.Path) + "[CD5T]: F:Returns updated submodule constant 2 | R:- | A:- | S:-",
+				SourceSHA256: cand.SourceSHA256,
+				CandidateID:  cand.CandidateID,
+				BatchID:      wire.BatchID,
+			})
+		}
+		if err := os.Remove(filepath.Join(root, "sub", ".git")); err != nil {
+			t.Fatal(err)
+		}
+		outcome, fail := applyUpdateEntriesAtomicWithBatches(root, items, ledger.SourceAgent, true, "", false, explicitVolumeBatchIDs{Code: wire.BatchID})
+		if outcome != nil || fail == nil || fail.Code != errWriteConflict || fail.ConflictKind != writeConflictPlanStale {
+			t.Fatalf("expected dry-run writeConflictPlanStale after removing sub/.git, got outcome=%#v fail=%#v", outcome, fail)
+		}
+	})
+}
