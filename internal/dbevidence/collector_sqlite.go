@@ -92,7 +92,7 @@ func collectSQLite(ctx context.Context, tx *sql.Tx, source SourceConfig) (string
 			rows.Close()
 			return "", nil, err
 		}
-		if schema != "main" || strings.HasPrefix(strings.ToLower(item.name), "sqlite_") || !Included(source, "main", item.name) || kind == "view" {
+		if schema != "main" || strings.HasPrefix(sqliteFold(item.name), "sqlite_") || !Included(source, "main", item.name) || kind == "view" {
 			continue
 		}
 		if kind != "table" {

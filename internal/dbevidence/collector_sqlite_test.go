@@ -277,6 +277,7 @@ func TestSQLiteUnicodeIdentifiersDoNotSelectDDLFeatures(t *testing.T) {
 	for _, name := range []string{
 		"\u540dCHECK", "\u540dDEFERRABLE", "\u540dCOLLATE", "\u540dCONFLICT", "\u540dAUTOINCREMENT",
 		"confl\u0131ct", "auto\u0131ncrement",
+		"SQL\u0130TE_orders", // SQLite's reserved sqlite_ prefix folds ASCII only.
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, source := sqliteFixture(t, "CREATE TABLE "+name+" (id INTEGER PRIMARY KEY, "+name+"_value TEXT);")
