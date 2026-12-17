@@ -235,8 +235,9 @@ func postgresqlIndexes(ctx context.Context, tx *sql.Tx, _ SourceConfig, tables m
 		var namespace, tableName, name, method, predicate string
 		var column, expression sql.NullString
 		var unique, primary, included, descending, nullsNotDistinct bool
+		var nullsFirst sql.NullBool
 		var position int
-		if err := rows.Scan(&namespace, &tableName, &name, &unique, &primary, &method, &position, &column, &expression, &included, &predicate, &descending, &nullsNotDistinct); err != nil {
+		if err := rows.Scan(&namespace, &tableName, &name, &unique, &primary, &method, &position, &column, &expression, &included, &predicate, &descending, &nullsNotDistinct, &nullsFirst); err != nil {
 			return err
 		}
 		table := tables[tableKey(namespace, tableName)]
@@ -251,6 +252,10 @@ func postgresqlIndexes(ctx context.Context, tx *sql.Tx, _ SourceConfig, tables m
 			order = append(order, stateKey)
 		}
 		element := IndexElement{Position: position, Included: included, Descending: descending}
+		// The default is NULLS LAST for ASC and NULLS FIRST for DESC.
+		if !included && nullsFirst.Valid && nullsFirst.Bool != descending {
+			element.NullsFirst = &nullsFirst.Bool
+		}
 		if column.Valid {
 			columnCopy := column.String
 			element.Column = &columnCopy

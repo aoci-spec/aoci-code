@@ -1,0 +1,18 @@
+{
+  "version": "database-source-manifest/v1",
+  "source_id": "pg",
+  "engine": "postgresql",
+  "database": "postgres",
+  "namespaces": [
+    "demo"
+  ],
+  "include_namespaces": [],
+  "exclude_namespaces": [],
+  "include_tables": [],
+  "exclude_tables": [],
+  "case_semantics": {
+    "identifier_case": "preserve_quoted_fold_unquoted_lower"
+  },
+  "server_version": "16.15",
+  "business_data_read": false
+}
