@@ -204,10 +204,14 @@ answer to it:
   `next_cursor` and confirms again;
 * a proof half for a body not sent to its end closes no compaction reload
   attempt, whichever half it is;
-* an Attestation report for a delivery marked as predating this Host's context
-  compaction is rejected before scoring, including after `capacity_stop`, with
-  `model_attestation=fail` and
-  `model_attestation_failure_reason=stale_pre_compaction_delivery`.
+* an Attestation report for a delivery whose final chunk predates this Host's
+  latest context compaction is rejected before scoring, including after
+  `capacity_stop`, with `model_attestation=fail` and
+  `model_attestation_failure_reason=stale_pre_compaction_delivery`. When a
+  delivery started before a compaction declaration continues in order and
+  delivers its final chunk after that declaration, the completed delivery is
+  no longer pre-compaction and its confirmation and Attestation are accepted;
+  replaying an already-served final chunk never clears the pre-compaction mark.
 
 On a Legacy layout the same rules hold.
 
@@ -613,7 +617,8 @@ and `overview_attestation_scored` (result pass, partial, or fail), plus
 `overview_capacity_stop` for continuation diagnostics and the Host capacity
 stop. Overview events carry `delivery_chain_id`, which a fresh complete
 delivery mints and its continuations and proof calls inherit, and delivered
-responses carry `chunk_index`, `chunk_count`, and `delivery_completed`. On
+responses carry `chunk_index`, `chunk_count`, `delivery_completed`, and any
+`refresh_event_id` declared on that request. On
 `overview_continuation_rejected`, when the server identifies the delivery,
 `delivery_chain_id`, `chunk_index` (the number of chunks already served for
 that delivery), and `chunk_count` are included alongside `fail_code`,

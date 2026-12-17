@@ -40,7 +40,13 @@ replay of a genuine cursor idempotently re-serves the identical Chunk. A Host
 confirmation counts only for a body the server has sent to its end, to that
 Host session, since its last fresh request: a fresh request supersedes the
 earlier deliveries of the same scope, so an earlier proof never vouches for a
-reload that was not read to its end.
+reload that was not read to its end. A delivery whose final chunk was served
+before the latest compaction declaration cannot confirm or attest post-compaction
+cognition (`stale_pre_compaction_delivery`); if a chain started before a
+compaction declaration continues in order and delivers its final chunk after
+that declaration (for example when another conversation sharing the same MCP
+stdio session declared compaction), the completed delivery is post-compaction
+and its confirmation and Attestation are accepted.
 No persistent delivery Session or transaction is created.
 
 A Volumes v1 delivery whose governance is aligned is prepared once and reused

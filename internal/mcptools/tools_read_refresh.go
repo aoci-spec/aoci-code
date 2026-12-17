@@ -952,7 +952,9 @@ func (session *cognitionRefreshSession) beginDelivery(owner volumeDeliveryOwner,
 // same retained delivery, and only as the next Chunk in order: a cursor of a
 // superseded delivery, one still in flight when its successor began, a Chunk
 // out of order, and a body this process has no fresh request for all leave
-// the record as it is. The caller holds session.mu.
+// the record as it is. Reaching the final Chunk in order after a compaction
+// declaration proves the delivery completed after that compaction, so it is no
+// longer a stale pre-compaction delivery. The caller holds session.mu.
 func (session *cognitionRefreshSession) advanceDelivery(owner volumeDeliveryOwner, scope, bodySHA256, delivery string, index, count int) {
 	if session == nil {
 		return
@@ -962,6 +964,9 @@ func (session *cognitionRefreshSession) advanceDelivery(owner volumeDeliveryOwne
 		return
 	}
 	current.sent, current.count = index, count
+	if count > 0 && index >= count {
+		current.beforeCompaction = false
+	}
 }
 
 // commitTransport records a response that carried body bytes, once nothing

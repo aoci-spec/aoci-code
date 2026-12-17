@@ -205,6 +205,7 @@ func handleVolumeOverview(
 			Op: "overview", DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceAgent,
 			AOCIToolCalls: 1, OverviewReads: 1, IndexSHA256: view.ScopeIdentity,
 			OutputBytes: len(output), EstimatedTokens: len(output) / 3,
+			RefreshEventID: eventID,
 		})
 		return textResult(output)
 	}
@@ -279,6 +280,7 @@ func handleVolumeOverview(
 					Op: "overview", DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceAgent,
 					DeliveryMode: overviewDeliveryDelta, IndexSHA256: view.ScopeIdentity, AOCIToolCalls: 1,
 					OutputBytes: len(output), EstimatedTokens: len(output) / 3,
+					RefreshEventID: eventID,
 				})
 				return overviewWorkResult(overviewRendered{Output: output}, work)
 			default:

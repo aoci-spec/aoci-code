@@ -42,6 +42,18 @@ All notable public changes to AOCI-CODE will be documented in this file.
 - A 0.2.0 binary rejects newly saved Evidence that carries one of these
   preserved values or new fields, so upgrade every machine that reads a source
   before capturing it again.
+- **Multi-conversation shared MCP session capacity recovery.** When multiple
+  conversations share one `aoci mcp` stdio session, an interleaved
+  `context_compaction` declaration from another conversation no longer pins a
+  permanent `capacity_stop` verdict: if the blamed delivery chain subsequently
+  serves a later chunk past its interrupted chunk index, the false interruption
+  is retracted back to any prior verdict (re-arming mid-chain until the final
+  chunk so a genuinely capacity-limited Host still stops). Completing a chain's
+  final chunk in order after a compaction declaration clears the pre-compaction
+  mark so `host_delivery_confirmation` and Attestation succeed, while deliveries
+  whose final chunk predated compaction remain rejected as
+  `stale_pre_compaction_delivery`. Ordinary `overview` Ledger rows also record
+  `refresh_event_id` when declared.
 
 ## v0.2.0
 

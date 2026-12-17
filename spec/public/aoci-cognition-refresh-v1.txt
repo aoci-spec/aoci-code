@@ -388,8 +388,19 @@ not keep a long-lived Host source-bound for the rest of the server session.
 An explicit ordinary request made while no compaction refresh is pending still
 delivers the complete scope, and a scope below the verdict (code, database,
 meta, project) still delivers. A held cursor can continue an earlier chain.
-Transport from before the newest compaction event cannot establish current
-delivery confirmation or reliability.
+When the exact chain blamed for the current verdict subsequently serves a
+later chunk past its interrupted chunk index (for example when two
+conversations share one MCP stdio session and one declared compaction while
+the other was mid-chain), its holder is still alive, so that false interruption
+is retracted back to any prior verdict. While that surviving chain still has
+remaining chunks, its compaction attempt is re-armed so another mid-chain
+compaction does not supersede it and an abandoned partial resume still stops;
+once that chain serves its final chunk in order, the re-armed attempt closes
+and the completed delivery is no longer marked as predating the compaction, so
+its confirmation and Attestation are accepted. Transport whose final chunk was
+served before the newest compaction event cannot establish current delivery
+confirmation or reliability (replaying an already-served final chunk does not
+clear the pre-compaction mark).
 
 check_only reports delivery_plan (scope, scope identity, Entry count, estimated
 tokens, framed-body bytes, chunk_tokens, and chunk count, measured by the
@@ -401,7 +412,8 @@ transfer.
 Every Overview Ledger event carries delivery_chain_id: a fresh complete
 delivery mints it, and its continuations and proof calls inherit it by body
 identity. Delivered responses record chunk_index, chunk_count,
-delivery_completed, and the refresh_reasons they answered; attestation calls
+delivery_completed, the refresh_reasons they answered, and any refresh_event_id
+declared on that request; attestation calls
 record host_delivery_status and the attestation result. An interruption
 records overview_delivery_interrupted with the interrupted chain and chunk, and
 the stop records overview_capacity_stop.

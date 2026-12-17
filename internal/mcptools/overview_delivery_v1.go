@@ -144,7 +144,7 @@ func (session *cognitionRefreshSession) recordCheckpointProof(owner volumeDelive
 		return
 	}
 	if facts.ChunkKnown {
-		if input.Cursor == "" {
+		if input.Cursor == "" || delivery.checkpoint == nil {
 			delivery.checkpoint = &overviewCheckpointProof{
 				receipt: receipt, baselineSHA256: baselineSHA256, hostStatus: hostDeliveryUnconfirmed,
 			}
@@ -152,7 +152,16 @@ func (session *cognitionRefreshSession) recordCheckpointProof(owner volumeDelive
 		return
 	}
 	proof := delivery.checkpoint
-	if proof == nil || delivery.sent < delivery.count || proof.baselineSHA256 != baselineSHA256 ||
+	if proof == nil {
+		if delivery.sent < delivery.count {
+			return
+		}
+		proof = &overviewCheckpointProof{
+			receipt: receipt, baselineSHA256: baselineSHA256, hostStatus: hostDeliveryUnconfirmed,
+		}
+		delivery.checkpoint = proof
+	}
+	if delivery.sent < delivery.count || proof.baselineSHA256 != baselineSHA256 ||
 		!receiptIdentityMatches(proof.receipt, receipt) {
 		return
 	}
@@ -314,6 +323,7 @@ type overviewDeliveryFacts struct {
 	Completed      bool
 	ChainID        string
 	RefreshReasons []string
+	RefreshEventID string
 }
 
 // overviewChunkPosition is where one chunk response sits in its chain.
@@ -429,6 +439,7 @@ func renderOverviewDelivery(ctx overviewRenderContext, input overviewIn, chunkTo
 		EstimatedTokens: ctx.EstimatedTokens, SectionCount: ctx.SectionCount,
 		EntryCount: ctx.EntryCount, SemanticFiles: ctx.Assessment.Semantic.Count,
 		BodyUTF8Bytes: framed.Receipt.BodyUTF8Bytes, BodySHA256: framed.Receipt.BodySHA256,
+		RefreshEventID: ctx.Assessment.RefreshEventID,
 		HostDeliveryStatus: hostStatus, Attestation: attestation,
 		// A response that carries the body to its end says so itself; only a
 		// proof response speaks for an earlier transmission.
@@ -933,6 +944,7 @@ func (facts overviewDeliveryFacts) ledgerEvent(durationMs int64) ledger.Event {
 		SectionCount: facts.SectionCount, EntryCount: facts.EntryCount,
 		SemanticFiles: facts.SemanticFiles, AOCIToolCalls: 1, OverviewReads: overviewReads,
 		DeliveryChainID: facts.ChainID, RefreshReasons: facts.RefreshReasons,
+		RefreshEventID: facts.RefreshEventID,
 	}
 	if facts.ChunkKnown {
 		completed := facts.Completed

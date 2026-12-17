@@ -18,7 +18,11 @@
 // complete delivery at least that large (#168): the interruption may have been
 // the Host's own stop rather than its capacity, and a verdict that outlived
 // the proof against it kept a long-lived Host source-bound for the rest of the
-// server session.
+// server session. When multiple conversations share one MCP stdio session, an
+// interleaved compaction declaration from conversation B can mark conversation
+// A's in-flight chain as interrupted; if that exact chain subsequently serves a
+// later chunk past the interrupted chunk index, its holder is still alive, so
+// that false interruption is retracted back to any prior verdict.
 package mcptools
 
 import (
@@ -36,13 +40,14 @@ import (
 // declared context_compaction refresh was pending. It closes when a confirmed,
 // attested delivery or a capacity stop consumes the pending events.
 type compactionDeliveryAttempt struct {
-	Owner            volumeDeliveryOwner
-	ChainID          string
-	ScopeIdentity    string
-	EstimatedTokens  int
-	ChunkCount       int
-	ChunksServed     int
-	NonCapacityFault string
+	Owner                    volumeDeliveryOwner
+	ChainID                  string
+	ScopeIdentity            string
+	EstimatedTokens          int
+	ChunkCount               int
+	ChunksServed             int
+	NonCapacityFault         string
+	revokedFalseInterruption bool
 }
 
 // hostCapacityVerdict is what this server session learned about the Host: the
@@ -54,6 +59,8 @@ type hostCapacityVerdict struct {
 	InterruptedChainID    string
 	InterruptedChunks     int
 	InterruptedChunkCount int
+	interruptedAttempt    compactionDeliveryAttempt
+	previous              *hostCapacityVerdict
 }
 
 type consumedCapacityStop struct {
@@ -174,18 +181,27 @@ func (session *cognitionRefreshSession) noteCompactionDeclaration(owner volumeDe
 			EventID: eventID, Result: attempt.NonCapacityFault,
 		}
 	}
-	verdict := session.capacity
-	if verdict == nil || verdict.Owner != owner {
-		verdict = &hostCapacityVerdict{Owner: owner}
-		session.capacity = verdict
+	var prev *hostCapacityVerdict
+	failedTokens := attempt.EstimatedTokens
+	interruptions := 1
+	if existing := session.capacity; existing != nil && existing.Owner == owner {
+		copied := *existing
+		prev = &copied
+		if existing.FailedEstimatedTokens > 0 && existing.FailedEstimatedTokens < failedTokens {
+			failedTokens = existing.FailedEstimatedTokens
+		}
+		interruptions = existing.Interruptions + 1
 	}
-	if verdict.FailedEstimatedTokens == 0 || attempt.EstimatedTokens < verdict.FailedEstimatedTokens {
-		verdict.FailedEstimatedTokens = attempt.EstimatedTokens
+	session.capacity = &hostCapacityVerdict{
+		Owner:                 owner,
+		FailedEstimatedTokens: failedTokens,
+		Interruptions:         interruptions,
+		InterruptedChainID:    attempt.ChainID,
+		InterruptedChunks:     attempt.ChunksServed,
+		InterruptedChunkCount: attempt.ChunkCount,
+		interruptedAttempt:    *attempt,
+		previous:              prev,
 	}
-	verdict.Interruptions++
-	verdict.InterruptedChainID = attempt.ChainID
-	verdict.InterruptedChunks = attempt.ChunksServed
-	verdict.InterruptedChunkCount = attempt.ChunkCount
 	// The interrupted attempt is over: the new declaration either stops or
 	// opens an attempt of its own.
 	session.compactionAttempt = nil
@@ -303,11 +319,34 @@ func (session *cognitionRefreshSession) noteFreshDelivery(owner volumeDeliveryOw
 // verdict. Serving a subsequent chunk of that open attempt proves the Host
 // reattached to the chain, so any earlier continuation fault on the attempt
 // is cleared; a later interruption without another rejection is then treated
-// as a capacity signal. The caller holds session.mu.
+// as a capacity signal. When the exact chain blamed for the current capacity
+// verdict serves a subsequent chunk past its interrupted chunk index, its
+// holder is still alive (for example, two conversations sharing one MCP stdio
+// session): the false interruption is retracted back to any prior verdict.
+// While that surviving chain still has remaining chunks, its attempt is
+// re-armed so another mid-chain compaction does not supersede it and a truly
+// looping Host still stops; once it serves its final chunk, the re-armed
+// attempt closes. The caller holds session.mu.
 func (session *cognitionRefreshSession) noteChunkServed(owner volumeDeliveryOwner, chainID string, chunkIndex int) {
 	if attempt := session.compactionAttempt; attempt != nil && attempt.Owner == owner && attempt.ChainID == chainID && chunkIndex > attempt.ChunksServed {
 		attempt.ChunksServed = chunkIndex
 		attempt.NonCapacityFault = ""
+		if attempt.revokedFalseInterruption && attempt.ChunkCount > 0 && chunkIndex >= attempt.ChunkCount {
+			session.compactionAttempt = nil
+		}
+		return
+	}
+	if verdict := session.capacity; verdict != nil && verdict.Owner == owner &&
+		verdict.InterruptedChainID != "" && verdict.InterruptedChainID == chainID &&
+		chunkIndex > verdict.InterruptedChunks {
+		restored := verdict.interruptedAttempt
+		session.capacity = verdict.previous
+		if restored.ChainID != "" && (restored.ChunkCount == 0 || chunkIndex < restored.ChunkCount) {
+			restored.ChunksServed = chunkIndex
+			restored.NonCapacityFault = ""
+			restored.revokedFalseInterruption = true
+			session.compactionAttempt = &restored
+		}
 	}
 }
 
