@@ -117,11 +117,19 @@ func createBatchPolicyIdentity(root string, loaded *cognitionRepoCtx, issued cod
 }
 
 // deferredInventoryAdmissible says whether a Code submission may skip the
-// pre-lock assessment. Only a lone create-only batch qualifies: a parallel
-// sibling's plan check needs the assessment's view of the tree, and previews,
-// locked replans, recoveries, and mixed Database batches keep their path.
+// pre-lock assessment. Both lone batches and parallel siblings qualify when
+// every target is a create; previews, locked replans, recoveries, Database
+// batches, and mixed or update/removal batches keep their pre-lock assessment.
 func deferredInventoryAdmissible(issued codebatch.Receipt, dryRun, underLock, recovering, database, codeOnly bool) bool {
-	return issued.LogicalPlan == "" && !dryRun && !underLock && !recovering && !database && codeOnly
+	if dryRun || underLock || recovering || database || !codeOnly || len(issued.Targets) == 0 {
+		return false
+	}
+	for _, target := range issued.Targets {
+		if target.Change != cognition.ImpactChangeCreate {
+			return false
+		}
+	}
+	return true
 }
 
 // Capture only the container's top-level directories. This distinguishes a
