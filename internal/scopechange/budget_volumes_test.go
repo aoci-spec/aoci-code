@@ -150,14 +150,16 @@ func TestCrossVersionBudgetRelaxationWithCustomMetaQuotaRequiresApproval(t *test
 		t.Fatal(err)
 	}
 	writeChangeFixture(t, root, "aoci.meta.txt", strings.TrimRight(string(meta), "\n")+"\n#S quota: C9-8≤600 C7-4≤200 C3-1≤150\n")
-	// Set active Baseline budget to v2 enforce with C3-1 S max_runes=100, max_bytes=400,
-	// under policy_bound_auto authorization.
+	// Set active Baseline budget to v2 enforce matching v1's F/R/S ceilings
+	// EXCEPT C3-1 S is 100 runes / 400 bytes — wider than v1's default 50/152
+	// (so ignoring Meta #S quota misclassifies v2->v1 as tightening) yet narrower
+	// than the repository's actual custom Meta #S quota C3-1<=150 (150/452).
 	v2Policy := cognitionbudget.Clone(cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce))
-	for i := range v2Policy.Fields.S {
-		if v2Policy.Fields.S[i].MinC == 1 && v2Policy.Fields.S[i].MaxC == 3 {
-			v2Policy.Fields.S[i].MaxRunes = 100
-			v2Policy.Fields.S[i].MaxBytes = 400
-		}
+	v2Policy.Fields.F = []cognitionbudget.FieldLimitBand{{MinC: 1, MaxC: 9, MaxRunes: 160, MaxBytes: 640}}
+	v2Policy.Fields.S = []cognitionbudget.FieldLimitBand{
+		{MinC: 8, MaxC: 9, MaxRunes: 600, MaxBytes: 1802, TargetBytes: 300},
+		{MinC: 4, MaxC: 7, MaxRunes: 200, MaxBytes: 602, TargetBytes: 120},
+		{MinC: 1, MaxC: 3, MaxRunes: 100, MaxBytes: 400, TargetBytes: 60},
 	}
 	if err := config.MutateCognitionBudget(root, func(p *cognitionbudget.Policy) error {
 		*p = v2Policy
