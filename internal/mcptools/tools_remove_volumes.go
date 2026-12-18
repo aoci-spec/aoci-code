@@ -142,9 +142,10 @@ func planVolumeRemoveEntry(root, objectRef string, _ bool) (*removePlan, *Fail) 
 	} else {
 		// An R elsewhere still pointing at this object is no reason to refuse: the removal leaves a dangling semantic annotation, which
 		// the model handles itself the next time it reads the complete index. Impact is only responsible for computing which volumes to lock.
-		impact, impactErr := cognition.ResolveImpact(loaded.set, []cognition.ImpactCandidate{{
+		budgetPolicy := loaded.cfg.EffectiveCognitionBudget()
+		impact, impactErr := cognition.ResolveImpactWithBudget(loaded.set, []cognition.ImpactCandidate{{
 			Change: cognition.ImpactChangeDelete, ObjectRef: objectRef, OriginalCandidateIndex: 1,
-		}})
+		}}, &budgetPolicy)
 		if impactErr != nil {
 			return nil, &Fail{Code: errBadArgs, Msg: "remove_orphan_impact_resolution_failed"}
 		}

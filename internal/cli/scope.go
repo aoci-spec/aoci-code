@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -121,49 +120,15 @@ func newScopeBudgetSetCmd() *cobra.Command {
 		}
 		err = config.MutateCognitionBudget(root, func(policy *cognitionbudget.Policy) error {
 			if policyFile != "" {
-				data, readErr := readPlannerInput(policyFile)
+				data, readErr := readBoundedPolicyInput(policyFile, cognitionbudget.MaxPolicyFileBytes)
 				if readErr != nil {
 					return readErr
 				}
-				parsed, decodeErr := cognitionbudget.DecodeStrictPolicy(data)
-				if decodeErr != nil {
-					return decodeErr
+				updated, applyErr := cognitionbudget.ApplyStrictPolicyJSON(data, *policy)
+				if applyErr != nil {
+					return applyErr
 				}
-				// Preserve v0.2.0 compatibility for partial v1 policy files
-				// (for example {"mode":"observe"}) when staying on the same
-				// version, while replacing cleanly on cross-version switches so
-				// legacy v1 r/s bands never leak into v2 or vice versa.
-				var raw map[string]json.RawMessage
-				_ = json.Unmarshal(data, &raw)
-				hasKey := func(name string) bool {
-					for k := range raw {
-						if strings.EqualFold(k, name) {
-							return true
-						}
-					}
-					return false
-				}
-				sameVersion := (!hasKey("version") && !(policy.IsV2() && (hasKey("r") || hasKey("s")))) ||
-					(hasKey("version") && parsed.Version == policy.Version)
-				if sameVersion {
-					if hasKey("mode") {
-						policy.Mode = parsed.Mode
-					}
-					if hasKey("whole_index") {
-						policy.WholeIndex = parsed.WholeIndex
-					}
-					if hasKey("r") {
-						policy.R = parsed.R
-					}
-					if hasKey("s") {
-						policy.S = parsed.S
-					}
-					if hasKey("fields") {
-						policy.Fields = parsed.Fields
-					}
-				} else {
-					*policy = parsed
-				}
+				*policy = updated
 				return nil
 			}
 			if mode != "" {
@@ -191,6 +156,33 @@ func newScopeBudgetSetCmd() *cobra.Command {
 	command.Flags().IntVar(&maximum, "max-tokens", 0, cliMessage("scope.flag.max_tokens"))
 	command.Flags().StringVar(&policyFile, "policy-file", "", cliMessage("scope.flag.policy_file"))
 	return command
+}
+
+func readBoundedPolicyInput(path string, maxBytes int64) ([]byte, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, fmt.Errorf("planner_input_path_missing")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("planner_input_unavailable")
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("planner_input_not_regular")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("planner_input_unavailable")
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("planner_input_unavailable")
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("cognition_budget_policy_invalid: policy file exceeds maximum size (%d bytes)", maxBytes)
+	}
+	return data, nil
 }
 
 func newScopeObservePolicyCmd() *cobra.Command {

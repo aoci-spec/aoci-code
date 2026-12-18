@@ -473,7 +473,8 @@ func planCognitionVolumeUpdatesMode(
 		// Code Volume the receipt names.
 		envelope, fail = landedRemovalEnvelope(loaded.set, landedRemovals)
 	} else {
-		envelope, fail = resolveCognitionChangeEnvelope(loaded.set, candidates)
+		budgetPolicy := loaded.cfg.EffectiveCognitionBudget()
+		envelope, fail = resolveCognitionChangeEnvelope(loaded.set, candidates, &budgetPolicy)
 	}
 	if fail == nil && len(landedRemovals) > 0 {
 		keepLandedCodeParticipant(envelope)

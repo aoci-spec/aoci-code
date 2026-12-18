@@ -25,6 +25,18 @@ const (
 	ObjectFRASV2AMaxRunes = 400
 	ObjectFRASV2AMaxItems = 6
 
+	// ObjectFRASV2LoadMax* are the fixed, config-independent structural load
+	// ceilings for Volumes v1 object parsing (cognition.Load, BuildProjectedSet,
+	// ValidateProjectedObjectVolume). Loading never reads .aoci/config.json or
+	// desired cognition_budget settings. Custom v2 policy bands are also bounded
+	// by these constants so any legally written v2 Entry remains loadable after
+	// any later budget change, while S retains Meta #S quota (LimitForC) as a
+	// lower bound so any legally written v0.2.0 Entry with an arbitrary positive
+	// Meta #S quota always loads too.
+	ObjectFRASV2LoadMaxFRunes = 4096
+	ObjectFRASV2LoadMaxRRunes = 4096
+	ObjectFRASV2LoadMaxSRunes = 4096
+
 	HeaderRequestMaxBytes   = 4 << 20
 	HeaderTextMaxBytes      = 512 << 10
 	EntriesRequestMaxBytes  = 16 << 20

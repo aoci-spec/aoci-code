@@ -235,6 +235,10 @@ func TestV2JSONDecodeStrictlyRejectsLegacyKeyPresence(t *testing.T) {
 		{"r_null", "r", "null"},
 		{"s_null", "s", "null"},
 		{"r_non_empty", "r", `[{"min_c":1,"max_c":9,"target_tokens":10,"max_tokens":20}]`},
+		{"s_unicode_long_s_empty", "\u017f", "[]"},
+		{"s_unicode_long_s_null", "\u017f", "null"},
+		{"s_upper", "S", "null"},
+		{"r_upper", "R", "[]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cloned := map[string]json.RawMessage{}
@@ -273,5 +277,55 @@ func TestV2JSONDecodeStrictlyRejectsLegacyKeyPresence(t *testing.T) {
 	var decodedV1 Policy
 	if err := json.Unmarshal(v1Payload, &decodedV1); err == nil || !strings.Contains(err.Error(), "cognition_budget_v1_fields_unsupported") {
 		t.Fatalf("json.Unmarshal must reject v1 with fields=null, got: %v", err)
+	}
+}
+
+func TestStrictPolicyRejectsDuplicateFoldKeysAndOversizeAndBoundsV2Runes(t *testing.T) {
+	baseV2, err := json.Marshal(DefaultPolicy(machinecontract.BudgetModeEnforce))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(baseV2)
+	trimmed := strings.TrimSuffix(raw, "}")
+
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{"duplicate_exact_mode", trimmed + `,"mode":"observe"}`},
+		{"duplicate_ascii_case_Mode", trimmed + `,"Mode":"observe"}`},
+		{"duplicate_unicode_long_s", `{"version":"cognition-budget-policy/v1","mode":"observe","s":[],"\u017f":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := DecodeStrictPolicy([]byte(tc.payload)); err == nil {
+				t.Fatalf("DecodeStrictPolicy must reject %s", tc.name)
+			}
+			if _, err := ApplyStrictPolicyJSON([]byte(tc.payload), DefaultPolicy(machinecontract.BudgetModeEnforce)); err == nil {
+				t.Fatalf("ApplyStrictPolicyJSON must reject %s", tc.name)
+			}
+		})
+	}
+
+	oversized := []byte(`{"mode":"observe","pad":"` + strings.Repeat("a", MaxPolicyFileBytes) + `"}`)
+	if _, err := DecodeStrictPolicy(oversized); err == nil || !strings.Contains(err.Error(), "exceeds maximum size") {
+		t.Fatalf("DecodeStrictPolicy must reject oversized payload, got: %v", err)
+	}
+	if _, err := ApplyStrictPolicyJSON(oversized, DefaultV1Policy(machinecontract.BudgetModeEnforce)); err == nil || !strings.Contains(err.Error(), "exceeds maximum size") {
+		t.Fatalf("ApplyStrictPolicyJSON must reject oversized payload, got: %v", err)
+	}
+
+	// Custom v2 bands past the fixed structural load ceiling must be rejected
+	// so every legally writable v2 Entry is guaranteed loadable.
+	tooWideF := DefaultPolicy(machinecontract.BudgetModeEnforce)
+	tooWideF.Fields.F[0].MaxRunes = machinecontract.ObjectFRASV2LoadMaxFRunes + 1
+	tooWideF.Fields.F[0].MaxBytes = tooWideF.Fields.F[0].MaxRunes * 2
+	if _, err := Normalize(tooWideF); err == nil || !strings.Contains(err.Error(), "cognition_budget_f_band_invalid") {
+		t.Fatalf("v2 F band past fixed load cap must fail Normalize, got: %v", err)
+	}
+	tooWideS := DefaultPolicy(machinecontract.BudgetModeEnforce)
+	tooWideS.Fields.S[0].MaxRunes = machinecontract.ObjectFRASV2LoadMaxSRunes + 1
+	tooWideS.Fields.S[0].MaxBytes = tooWideS.Fields.S[0].MaxRunes * 2
+	if _, err := Normalize(tooWideS); err == nil || !strings.Contains(err.Error(), "cognition_budget_s_band_invalid") {
+		t.Fatalf("v2 S band past fixed load cap must fail Normalize, got: %v", err)
 	}
 }

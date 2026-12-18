@@ -18,6 +18,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/codebatch"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/databasebootstrap"
 	"github.com/aoci-spec/aoci-code/internal/dbcognition"
@@ -537,7 +538,7 @@ func finishVolumeMaintainResult(root string, loaded *cognitionRepoCtx, result *v
 	}
 	result.Batch.LogicalPlan, result.Batch.BatchIdentity = volumeBatchIdentities(*result)
 	result.Sets.Write = candidateRefs(result.Candidates)
-	result.Sets.Review = reviewClosure(loaded.set, result.Candidates)
+	result.Sets.Review = reviewClosure(loaded.set, loaded.cfg, result.Candidates)
 	if facts.Code.Enabled {
 		result.Sets.Guard = append(result.Sets.Guard, cognition.ScopeCode)
 	}
@@ -957,7 +958,7 @@ func candidateRefs(candidates []volumeMaintainCandidate) []string {
 	return sortedUniqueStrings(values)
 }
 
-func reviewClosure(set *cognition.Set, candidates []volumeMaintainCandidate) []string {
+func reviewClosure(set *cognition.Set, cfg *config.Config, candidates []volumeMaintainCandidate) []string {
 	review := candidateRefs(candidates)
 	impactCandidates := []cognition.ImpactCandidate{}
 	for candidateIndex, candidate := range candidates {
@@ -970,7 +971,12 @@ func reviewClosure(set *cognition.Set, candidates []volumeMaintainCandidate) []s
 	if len(impactCandidates) == 0 {
 		return review
 	}
-	impact, err := cognition.ResolveImpact(set, impactCandidates)
+	var budget *cognitionbudget.Policy
+	if cfg != nil {
+		effective := cfg.EffectiveCognitionBudget()
+		budget = &effective
+	}
+	impact, err := cognition.ResolveImpactWithBudget(set, impactCandidates, budget)
 	if err != nil {
 		return review
 	}

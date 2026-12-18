@@ -517,7 +517,9 @@ func TestDatabaseFRASStrictDensityAndNoRewrite(t *testing.T) {
 }
 
 func TestFRASV2EveryDensityLimitReturnsFinding(t *testing.T) {
-	tests := []struct{ name, line, code string }{
+	// Write-time candidate validation (v1/default rules via ResolveImpact)
+	// enforces every FRAS v2 density limit and never rewrites rejected semantics.
+	writeTests := []struct{ name, line, code string }{
 		{"F runes", "t[DB9S]: F:" + strings.Repeat("f", 161) + " | R:- | A:- | S:-", "fras_f_too_long"},
 		{"R runes", "t[DB9S]: F:x | R:" + strings.Repeat("r", 361) + " | A:- | S:-", "fras_r_too_long"},
 		{"R items", "t[DB9S]: F:x | R:a,b,c,d,e,f,g,h,i | A:- | S:-", "fras_r_too_many_items"},
@@ -527,8 +529,49 @@ func TestFRASV2EveryDensityLimitReturnsFinding(t *testing.T) {
 		{"S mid", "t[DB7S]: F:x | R:- | A:- | S:" + strings.Repeat("s", machinecontract.SQuotaMidRunes+1), "fras_s_too_long"},
 		{"S low", "t[DB3S]: F:x | R:- | A:- | S:" + strings.Repeat("s", 51), "fras_s_too_long"},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
+	baseRoot := writeFixture(t, map[string]string{
+		"aoci.txt":          rootText("meta", "database"),
+		"aoci.meta.txt":     validMeta(),
+		"aoci.database.txt": databaseVolume("t[DB9S]: F:ok | R:- | A:- | S:-"),
+	})
+	baseSet, err := Load(baseRoot, "aoci.txt")
+	if err != nil {
+		t.Fatalf("load base fixture: %v", err)
+	}
+	baseRef := baseSet.Volumes["database"].Objects[0].CanonicalRef
+	for _, test := range writeTests {
+		t.Run("write/"+test.name, func(t *testing.T) {
+			impact, impactErr := ResolveImpact(baseSet, []ImpactCandidate{{
+				Change:                 ImpactChangeUpdate,
+				ObjectRef:              baseRef,
+				CanonicalLine:          test.line,
+				OriginalCandidateIndex: 1,
+			}})
+			found := false
+			for _, f := range impact.Findings {
+				if f.RuleCode == test.code {
+					found = true
+				}
+			}
+			if impactErr == nil || !found {
+				t.Fatalf("write gate missing %s: err=%v findings=%#v", test.code, impactErr, impact.Findings)
+			}
+		})
+	}
+
+	// Config-independent load gate (Load) accepts historical wide entries up to
+	// ObjectFRASV2LoadMax*Runes and refuses past those structural hard caps
+	// without rewriting model semantics.
+	loadTests := []struct{ name, line, code string }{
+		{"F load cap", "t[DB9S]: F:" + strings.Repeat("f", machinecontract.ObjectFRASV2LoadMaxFRunes+1) + " | R:- | A:- | S:-", "fras_f_too_long"},
+		{"R load cap", "t[DB9S]: F:x | R:" + strings.Repeat("r", machinecontract.ObjectFRASV2LoadMaxRRunes+1) + " | A:- | S:-", "fras_r_too_long"},
+		{"R items", "t[DB9S]: F:x | R:a,b,c,d,e,f,g,h,i | A:- | S:-", "fras_r_too_many_items"},
+		{"A runes", "t[DB9S]: F:x | R:- | A:" + strings.Repeat("a", 401) + " | S:-", "fras_a_too_long"},
+		{"A items", "t[DB9S]: F:x | R:- | A:a,b,c,d,e,f,g | S:-", "fras_a_too_many_items"},
+		{"S load cap", "t[DB9S]: F:x | R:- | A:- | S:" + strings.Repeat("s", machinecontract.ObjectFRASV2LoadMaxSRunes+1), "fras_s_too_long"},
+	}
+	for _, test := range loadTests {
+		t.Run("load/"+test.name, func(t *testing.T) {
 			root := writeFixture(t, map[string]string{"aoci.txt": rootText("meta", "database"), "aoci.meta.txt": validMeta(), "aoci.database.txt": databaseVolume(test.line)})
 			set, err := Load(root, "aoci.txt")
 			if err == nil || !hasFinding(set.Errors, test.code) {

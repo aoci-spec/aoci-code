@@ -92,6 +92,8 @@ func TestScopeBudgetPolicyFileRejectsV2LegacyKeysAndKeepsPartialV1(t *testing.T)
 		{"s_empty", "s", "[]"},
 		{"r_null", "r", "null"},
 		{"s_null", "s", "null"},
+		{"s_unicode_long_s_empty", "\u017f", "[]"},
+		{"s_unicode_long_s_null", "\u017f", "null"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -133,32 +135,91 @@ func TestScopeBudgetPolicyFileRejectsV2LegacyKeysAndKeepsPartialV1(t *testing.T)
 		})
 	}
 
-	t.Run("partial_v1_mode_only_preserved", func(t *testing.T) {
+	t.Run("partial_v1_recursive_overlay_matches_v020", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			payload     string
+			wantMode    string
+			wantTarget  int
+			wantWarning int
+			wantMax     int
+		}{
+			{"mode_only", `{"mode":"observe"}`, machinecontract.BudgetModeObserve, 175000, 300000, 400000},
+			{"nested_whole_index_max_only", `{"whole_index":{"max_tokens":500000}}`, machinecontract.BudgetModeEnforce, 175000, 300000, 500000},
+			{"version_null_and_mode", `{"version":null,"mode":"observe"}`, machinecontract.BudgetModeObserve, 175000, 300000, 400000},
+			{"version_empty_and_mode", `{"version":"","mode":"observe"}`, machinecontract.BudgetModeObserve, 175000, 300000, 400000},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				cfg := config.DefaultConfig()
+				v1 := cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeEnforce)
+				v1.WholeIndex.TargetTokens = 175000
+				cfg.CognitionBudget = &v1
+				if err := config.Save(root, cfg); err != nil {
+					t.Fatal(err)
+				}
+				policyPath := filepath.Join(root, "partial-v1.json")
+				if err := os.WriteFile(policyPath, []byte(tc.payload), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				stdout, stderr, code := runCLI(t, root, "scope", "budget", "set", "--policy-file", policyPath, "--json")
+				if code != ExitOK {
+					t.Fatalf("%s must succeed: code=%d stdout=%q stderr=%q", tc.name, code, stdout, stderr)
+				}
+				updated, err := config.LoadReadOnly(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := updated.EffectiveCognitionBudget()
+				if got.Version != machinecontract.CognitionBudgetPolicyV1 ||
+					got.Mode != tc.wantMode ||
+					got.WholeIndex.TargetTokens != tc.wantTarget ||
+					got.WholeIndex.WarningTokens != tc.wantWarning ||
+					got.WholeIndex.MaxTokens != tc.wantMax ||
+					len(got.R) != len(v1.R) || len(got.S) != len(v1.S) {
+					t.Fatalf("%s unexpected merged v1 policy: %+v", tc.name, got)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects_duplicate_case_colliding_keys_and_oversized_file", func(t *testing.T) {
 		root := t.TempDir()
 		cfg := config.DefaultConfig()
-		v1 := cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeEnforce)
-		v1.WholeIndex.TargetTokens = 175000
-		cfg.CognitionBudget = &v1
+		v2 := cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce)
+		cfg.CognitionBudget = &v2
 		if err := config.Save(root, cfg); err != nil {
 			t.Fatal(err)
 		}
-		policyPath := filepath.Join(root, "partial-v1.json")
-		if err := os.WriteFile(policyPath, []byte(`{"mode":"observe"}`), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		stdout, stderr, code := runCLI(t, root, "scope", "budget", "set", "--policy-file", policyPath, "--json")
-		if code != ExitOK {
-			t.Fatalf("partial v1 mode-only policy file must remain supported: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-		}
-		updated, err := config.LoadReadOnly(root)
+		before, err := os.ReadFile(config.FilePath(root))
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := updated.EffectiveCognitionBudget()
-		if got.Version != machinecontract.CognitionBudgetPolicyV1 ||
-			got.Mode != machinecontract.BudgetModeObserve ||
-			got.WholeIndex.TargetTokens != 175000 || len(got.R) != len(v1.R) {
-			t.Fatalf("partial v1 policy file did not preserve existing v1 fields: %+v", got)
+		dupPayload := strings.TrimSuffix(string(baseV2), "}") + `,"Mode":"observe"}`
+		dupPath := filepath.Join(root, "dup.json")
+		if err := os.WriteFile(dupPath, []byte(dupPayload), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr, code := runCLI(t, root, "scope", "budget", "set", "--policy-file", dupPath, "--json")
+		if code != ExitInvalid || !strings.Contains(stdout, "cognition_budget_policy_invalid") {
+			t.Fatalf("case-colliding duplicate key must fail: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+
+		bigPath := filepath.Join(root, "huge.json")
+		huge := []byte(`{"mode":"observe","pad":"` + strings.Repeat("a", cognitionbudget.MaxPolicyFileBytes) + `"}`)
+		if err := os.WriteFile(bigPath, huge, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr, code = runCLI(t, root, "scope", "budget", "set", "--policy-file", bigPath, "--json")
+		if code != ExitInvalid || !strings.Contains(stdout, "exceeds maximum size") {
+			t.Fatalf("oversized policy file must fail: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+		after, err := os.ReadFile(config.FilePath(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatal("rejected policy files modified config.json")
 		}
 	})
 }

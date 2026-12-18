@@ -1,10 +1,7 @@
 package cognition
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -15,43 +12,42 @@ import (
 )
 
 // frasValidationLimits carries the effective FRAS length rules for one load or
-// write check. Under v1 (v2Policy == nil), sQuota preserves the exact Meta
-// #S quota behavior. Under v2 (v2Policy != nil), Meta #S quota is completely
-// ignored: load checks (forLoad == true) and observe mode guard only the
-// absolute hard ceiling so old indexes never fail to load, while enforce-mode
-// write candidate checks use the v2 policy's exact C-band S rune limit.
+// write check.
+//
+// Loading (forLoad == true, used by cognition.Load, BuildProjectedSet, and
+// ValidateProjectedObjectVolume) never reads .aoci/config.json and never depends
+// on desired budget policies: it enforces only fixed structural ceilings
+// (ObjectFRASV2LoadMax*Runes) with Meta #S quota (LimitForC) as a lower bound
+// for S, so every historically legal v0.2.0 or v2 Entry remains loadable across
+// any policy transition.
+//
+// Write-candidate validation (forLoad == false, via ResolveImpactWithBudget)
+// receives the caller's already-loaded effective cognitionbudget.Policy from
+// internal/config: v1 preserves the exact v0.2.0 Meta #S quota and FRAS v2
+// limits; v2 completely ignores Meta #S quota and enforces the v2 policy's
+// C-band limits under enforce (or structural load ceilings under observe).
 type frasValidationLimits struct {
 	sQuota   *index.SQuotaThresholds
 	v2Policy *cognitionbudget.Policy
 	forLoad  bool
 }
 
-func loadV2BudgetPolicyReadOnly(repositoryRoot string) *cognitionbudget.Policy {
-	if repositoryRoot == "" {
-		return nil
+func loadFRASLimits(metaRaw []byte) frasValidationLimits {
+	return frasValidationLimits{
+		sQuota:  index.ExtractSQuotaThresholds(string(metaRaw)),
+		forLoad: true,
 	}
-	data, err := os.ReadFile(filepath.Join(repositoryRoot, ".aoci", "config.json"))
-	if err != nil {
-		return nil
-	}
-	var envelope struct {
-		CognitionBudget *cognitionbudget.Policy `json:"cognition_budget"`
-	}
-	if err := json.Unmarshal(data, &envelope); err != nil || envelope.CognitionBudget == nil {
-		return nil
-	}
-	normalized, err := cognitionbudget.Normalize(*envelope.CognitionBudget)
-	if err != nil || !normalized.IsV2() {
-		return nil
-	}
-	return &normalized
 }
 
-func resolveFRASLimits(repositoryRoot string, metaRaw []byte, forLoad bool) frasValidationLimits {
-	if policy := loadV2BudgetPolicyReadOnly(repositoryRoot); policy != nil {
-		return frasValidationLimits{v2Policy: policy, forLoad: forLoad}
+func writeFRASLimits(metaRaw []byte, budget *cognitionbudget.Policy) frasValidationLimits {
+	if budget != nil && budget.IsV2() {
+		cloned := cognitionbudget.Clone(*budget)
+		return frasValidationLimits{v2Policy: &cloned, forLoad: false}
 	}
-	return frasValidationLimits{sQuota: index.ExtractSQuotaThresholds(string(metaRaw)), forLoad: forLoad}
+	return frasValidationLimits{
+		sQuota:  index.ExtractSQuotaThresholds(string(metaRaw)),
+		forLoad: false,
+	}
 }
 
 var databaseSectionPattern = regexp.MustCompile(`^===(.*?)/(database://[^\s=]+/)===\s*$`)
@@ -195,10 +191,17 @@ func validateFRASV2(entry *index.Entry, fl frasValidationLimits) []RepairFinding
 	limits := machinecontract.ObjectFRASV2Limits()
 	fMax, rMax := limits.FMaxRunes, limits.RMaxRunes
 	var v2Eff *cognitionbudget.EffectiveLimits
-	if fl.v2Policy != nil {
+	if fl.forLoad {
+		fMax = machinecontract.ObjectFRASV2LoadMaxFRunes
+		rMax = machinecontract.ObjectFRASV2LoadMaxRRunes
+	} else if fl.v2Policy != nil {
+		if fl.v2Policy.Mode == machinecontract.BudgetModeObserve {
+			fMax = machinecontract.ObjectFRASV2LoadMaxFRunes
+			rMax = machinecontract.ObjectFRASV2LoadMaxRRunes
+		}
 		if eff, err := cognitionbudget.EffectiveFieldLimits(*fl.v2Policy, nil); err == nil {
 			v2Eff = &eff
-			if importance > 0 {
+			if importance > 0 && fl.v2Policy.Mode != machinecontract.BudgetModeObserve {
 				if band, ok := cognitionbudget.LimitForFieldBand(eff.F, importance); ok && band.MaxRunes > fMax {
 					fMax = band.MaxRunes
 				}
@@ -242,24 +245,32 @@ func validateFRASV2(entry *index.Entry, fl frasValidationLimits) []RepairFinding
 	if importance > 0 {
 		var maximum int
 		source := "the machine default"
-		if fl.v2Policy != nil && v2Eff != nil {
-			// Under cognition-budget-policy/v2, Meta #S quota is never consulted:
-			// load checks and observe mode guard only the absolute hard ceiling so
-			// historical entries always load, while enforce write checks use the
-			// v2 policy's C-band S rune limit as the sole authority.
-			band, ok := cognitionbudget.LimitForFieldBand(v2Eff.S, importance)
-			if fl.forLoad || fl.v2Policy.Mode == machinecontract.BudgetModeObserve {
-				maximum = machinecontract.SQuotaHighRunes
-				if ok && band.MaxRunes > maximum {
-					maximum = band.MaxRunes
+		switch {
+		case fl.forLoad:
+			// Config-independent load ceiling: guard the fixed structural load
+			// cap while preserving any wider Meta #S quota declaration as a
+			// lower bound so historical v0.2.0 and v2 Entries always load.
+			maximum = machinecontract.ObjectFRASV2LoadMaxSRunes
+			if metaLimit, declared := fl.sQuota.LimitForC(importance); metaLimit > maximum {
+				maximum = metaLimit
+				if declared {
+					source = "this repository's Meta S quota declaration"
 				}
-			} else if ok {
+			}
+		case fl.v2Policy != nil && v2Eff != nil:
+			// Under cognition-budget-policy/v2 write validation, Meta #S quota
+			// is never consulted: observe mode guards the structural load
+			// ceiling while enforce mode uses the v2 policy's C-band S rune
+			// limit as the sole authority.
+			if fl.v2Policy.Mode == machinecontract.BudgetModeObserve {
+				maximum = machinecontract.ObjectFRASV2LoadMaxSRunes
+			} else if band, ok := cognitionbudget.LimitForFieldBand(v2Eff.S, importance); ok {
 				maximum = band.MaxRunes
 				source = "this repository's cognition budget policy"
 			} else {
 				maximum = machinecontract.SQuotaHighRunes
 			}
-		} else {
+		default:
 			var declared bool
 			maximum, declared = fl.sQuota.LimitForC(importance)
 			if declared {

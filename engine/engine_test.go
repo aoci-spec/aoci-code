@@ -309,3 +309,44 @@ func TestVersionReportsDevWithoutInjection(t *testing.T) {
 		t.Fatalf("version=%q commit=%q", Version(), Commit())
 	}
 }
+
+func TestEngineCognitionDoesNotReloadConfigAfterOpen(t *testing.T) {
+	root := volumesFixture(t)
+	// Replace the code entry with a historical v2 wide C3 S=60 entry (no Meta #S quota).
+	codePath := filepath.Join(root, "aoci.code.txt")
+	rawCode, err := os.ReadFile(codePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(rawCode), "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "main.go[") {
+			lines[i] = "main.go[CD3S]: F:fixture entry point | R:- | A:main | S:" + strings.Repeat("s", 60)
+		}
+	}
+	if err := os.WriteFile(codePath, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	repo, err := Open(root)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	cog1, err := repo.Cognition()
+	if err != nil || len(cog1.Entries) == 0 {
+		t.Fatalf("initial Cognition() failed: %v", err)
+	}
+
+	// Corrupt .aoci/config.json on disk after Open: Cognition() must neither
+	// re-read config.json nor reject the already-valid formal index.
+	if err := os.WriteFile(filepath.Join(root, ".aoci", "config.json"), []byte("{not-json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cog2, err := repo.Cognition()
+	if err != nil {
+		t.Fatalf("Cognition() must not depend on config.json after Open: %v", err)
+	}
+	if cog2.CompositeIdentity != cog1.CompositeIdentity {
+		t.Fatalf("Cognition() identity drifted after config mutation: %s != %s", cog2.CompositeIdentity, cog1.CompositeIdentity)
+	}
+}

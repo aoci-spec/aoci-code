@@ -218,7 +218,7 @@ func BuildProjectedSet(repositoryRoot string, rootRaw []byte, volumeRaw map[stri
 			set.Meta = *build(position, descriptor, frasValidationLimits{forLoad: true})
 		}
 	}
-	limits := resolveFRASLimits(repositoryRoot, set.Meta.Raw, true)
+	limits := loadFRASLimits(set.Meta.Raw)
 	for position, descriptor := range descriptors {
 		if descriptor.ID != "meta" {
 			build(position, descriptor, limits)

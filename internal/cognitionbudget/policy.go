@@ -14,8 +14,13 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aoci-spec/aoci-code/internal/jsonstrict"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
+
+// MaxPolicyFileBytes matches maxTeamConfigBytes in internal/config so
+// --policy-file inputs enforce the same 4 MiB size ceiling as .aoci/config.json.
+const MaxPolicyFileBytes = 4 << 20
 
 type WholeIndexPolicy struct {
 	TargetTokens  int `json:"target_tokens"`
@@ -89,12 +94,12 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 	}
 	hasR, hasS, hasFields := false, false, false
 	for key := range raw {
-		switch strings.ToLower(key) {
-		case "r":
+		switch {
+		case strings.EqualFold(key, "r"):
 			hasR = true
-		case "s":
+		case strings.EqualFold(key, "s"):
 			hasS = true
-		case "fields":
+		case strings.EqualFold(key, "fields"):
 			hasFields = true
 		}
 	}
@@ -112,24 +117,132 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// DecodeStrictPolicy decodes a single JSON Policy document rejecting unknown
-// fields, trailing data, and cross-version keys (used by --policy-file).
+// DecodeStrictPolicy decodes a single JSON Policy document rejecting oversized
+// inputs, duplicate or case-colliding keys, unknown fields, trailing data, and
+// cross-version keys.
 func DecodeStrictPolicy(data []byte) (Policy, error) {
-	type policyAlias Policy
-	var strict policyAlias
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&strict); err != nil {
-		return Policy{}, fmt.Errorf("cognition_budget_policy_invalid: %w", err)
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return Policy{}, errors.New("cognition_budget_policy_invalid: trailing data after policy JSON")
+	if err := validateStrictPolicyJSON(data); err != nil {
+		return Policy{}, err
 	}
 	var parsed Policy
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return Policy{}, fmt.Errorf("cognition_budget_policy_invalid: %w", err)
 	}
 	return parsed, nil
+}
+
+// ApplyStrictPolicyJSON applies a strict --policy-file JSON payload on top of
+// current. Same-version updates (including partial v1 files with omitted, null,
+// or empty version and nested partial whole_index objects) preserve v0.2.0's
+// recursive overlay semantics; explicit cross-version switches replace cleanly
+// so legacy v1 r/s bands never leak into v2 and v2 fields never leak into v1.
+func ApplyStrictPolicyJSON(data []byte, current Policy) (Policy, error) {
+	if err := validateStrictPolicyJSON(data); err != nil {
+		return Policy{}, err
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return Policy{}, errors.New("cognition_budget_policy_invalid: policy JSON must be an object")
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return Policy{}, fmt.Errorf("cognition_budget_policy_invalid: %w", err)
+	}
+	var (
+		hasVersion bool
+		versionRaw []byte
+		hasR       bool
+		hasS       bool
+		hasFields  bool
+	)
+	for key, val := range raw {
+		switch {
+		case strings.EqualFold(key, "version"):
+			hasVersion = true
+			versionRaw = bytes.TrimSpace(val)
+		case strings.EqualFold(key, "r"):
+			hasR = true
+		case strings.EqualFold(key, "s"):
+			hasS = true
+		case strings.EqualFold(key, "fields"):
+			hasFields = true
+		}
+	}
+	var incomingVersion string
+	if hasVersion && !bytes.Equal(versionRaw, []byte("null")) {
+		if err := json.Unmarshal(versionRaw, &incomingVersion); err != nil {
+			return Policy{}, fmt.Errorf("cognition_budget_policy_invalid: %w", err)
+		}
+	}
+	explicitVersionSwitch := incomingVersion != "" && incomingVersion != current.Version
+	if explicitVersionSwitch {
+		var replaced Policy
+		if err := json.Unmarshal(trimmed, &replaced); err != nil {
+			return Policy{}, fmt.Errorf("cognition_budget_policy_invalid: %w", err)
+		}
+		return replaced, nil
+	}
+	// Same-version overlay: check cross-version key isolation against the
+	// effective version (on v1, omitted/null/"" stays v1; on v2, omitted/null
+	// stays v2 while explicit "" fails as v1+fields).
+	if current.IsV2() {
+		if hasVersion && !bytes.Equal(versionRaw, []byte("null")) && incomingVersion == "" {
+			var replaced Policy
+			if err := json.Unmarshal(trimmed, &replaced); err != nil {
+				return Policy{}, fmt.Errorf("cognition_budget_policy_invalid: %w", err)
+			}
+			return replaced, nil
+		}
+		if hasR || hasS {
+			return Policy{}, fmt.Errorf("cognition_budget_policy_invalid: cognition_budget_v2_legacy_bands_unsupported")
+		}
+	} else {
+		if hasFields {
+			return Policy{}, fmt.Errorf("cognition_budget_policy_invalid: cognition_budget_v1_fields_unsupported")
+		}
+	}
+	type policyAlias Policy
+	merged := Clone(current)
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode((*policyAlias)(&merged)); err != nil {
+		return Policy{}, fmt.Errorf("cognition_budget_policy_invalid: %w", err)
+	}
+	return merged, nil
+}
+
+func validateStrictPolicyJSON(data []byte) error {
+	if len(data) > MaxPolicyFileBytes {
+		return fmt.Errorf("cognition_budget_policy_invalid: policy file exceeds maximum size (%d bytes)", MaxPolicyFileBytes)
+	}
+	if !json.Valid(data) {
+		var probe any
+		if err := json.Unmarshal(data, &probe); err != nil {
+			return fmt.Errorf("cognition_budget_policy_invalid: %w", err)
+		}
+		return errors.New("cognition_budget_policy_invalid: invalid JSON")
+	}
+	if err := jsonstrict.RejectDuplicateKeysFold(data); err != nil {
+		var dup *jsonstrict.DuplicateKeyError
+		if errors.As(err, &dup) {
+			if dup.Conflicts != "" {
+				return fmt.Errorf("cognition_budget_policy_invalid: duplicate key %s (conflicts with %s differing only in case)", dup.Path, dup.Conflicts)
+			}
+			return fmt.Errorf("cognition_budget_policy_invalid: duplicate key %s", dup.Path)
+		}
+		return fmt.Errorf("cognition_budget_policy_invalid: %w", err)
+	}
+	type policyAlias Policy
+	var strict policyAlias
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&strict); err != nil {
+		return fmt.Errorf("cognition_budget_policy_invalid: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("cognition_budget_policy_invalid: trailing data after policy JSON")
+	}
+	return nil
 }
 
 // Clone deep-copies a Policy, including v1 R/S slices and v2 Fields bands.
@@ -312,10 +425,23 @@ func normalizeBands(bands []FieldBand, field string) ([]FieldBand, error) {
 	return result, nil
 }
 
+func loadMaxRunesForField(field string) int {
+	switch field {
+	case "f":
+		return machinecontract.ObjectFRASV2LoadMaxFRunes
+	case "r":
+		return machinecontract.ObjectFRASV2LoadMaxRRunes
+	default:
+		return machinecontract.ObjectFRASV2LoadMaxSRunes
+	}
+}
+
 func normalizeFieldLimitBands(bands []FieldLimitBand, field string) ([]FieldLimitBand, error) {
 	if len(bands) == 0 {
 		return nil, fmt.Errorf("cognition_budget_%s_bands_missing", field)
 	}
+	maxAllowedRunes := loadMaxRunesForField(field)
+	maxAllowedBytes := maxAllowedRunes * 4
 	result := append([]FieldLimitBand{}, bands...)
 	sort.Slice(result, func(i, j int) bool {
 		if result[i].MinC != result[j].MinC {
@@ -326,7 +452,8 @@ func normalizeFieldLimitBands(bands []FieldLimitBand, field string) ([]FieldLimi
 	covered := map[int]bool{}
 	for _, band := range result {
 		if band.MinC < 1 || band.MaxC > 9 || band.MinC > band.MaxC ||
-			band.MaxRunes <= 0 || band.MaxBytes <= 0 || band.MaxBytes < band.MaxRunes ||
+			band.MaxRunes <= 0 || band.MaxRunes > maxAllowedRunes ||
+			band.MaxBytes <= 0 || band.MaxBytes < band.MaxRunes || band.MaxBytes > maxAllowedBytes ||
 			band.TargetBytes < 0 || band.TargetBytes > band.MaxBytes {
 			return nil, fmt.Errorf("cognition_budget_%s_band_invalid", field)
 		}

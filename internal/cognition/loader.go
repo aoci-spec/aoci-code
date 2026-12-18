@@ -157,7 +157,7 @@ func loadVolumes(repositoryRoot, indexPath string, rootRaw []byte) (*Set, error)
 		assetErrors[position] = asset.Findings
 		set.Meta = *asset
 	}
-	limits := resolveFRASLimits(repositoryRoot, set.Meta.Raw, true)
+	limits := loadFRASLimits(set.Meta.Raw)
 	for position, descriptor := range descriptors {
 		if descriptor.ID == "meta" {
 			continue
@@ -354,7 +354,7 @@ func ValidateProjectedObjectVolume(set *Set, volumeID string, raw []byte) []Find
 		return []Finding{{Code: "projected_volume_absent", AssetID: volumeID, Message: "projected validation requires an existing valid object Volume"}}
 	}
 	projectedAsset := &Asset{Descriptor: current.Descriptor, State: AssetInvalid}
-	parseVolumeAssetBytes(set.RepositoryRoot, projectedAsset, raw, resolveFRASLimits(set.RepositoryRoot, set.Meta.Raw, true))
+	parseVolumeAssetBytes(set.RepositoryRoot, projectedAsset, raw, loadFRASLimits(set.Meta.Raw))
 
 	projectedSet := *set
 	projectedSet.Volumes = make(map[string]*Asset, len(set.Volumes))

@@ -597,7 +597,7 @@ func parallelDeliveryCutLimit(root string, loaded *cognitionRepoCtx, lead volume
 		receipt := receipts[sibling.BatchID]
 		appendReceiptCandidates(root, loaded, &wire, receipt)
 		wire.Sets.Write = candidateRefs(wire.Candidates)
-		wire.Sets.Review = reviewClosure(loaded.set, wire.Candidates)
+		wire.Sets.Review = reviewClosure(loaded.set, loaded.cfg, wire.Candidates)
 		wire.Batch.Included = len(wire.Candidates)
 		wire.Batch.SourceLines, wire.Batch.SourceLinesBudget = batchSourceLines(wire.Candidates)
 		plan := *lead.CodePlan
@@ -783,7 +783,7 @@ func handleParallelSiblingDelivery(root, serviceVersion, batchID string, include
 			result.Batch.CompleteCandidateSet = true
 			result.Batch.ContinuationRequired = result.CodePlan.ContinuationRequired || databaseOutstanding > 0
 			result.Sets.Write = candidateRefs(result.Candidates)
-			result.Sets.Review = reviewClosure(loaded.set, result.Candidates)
+			result.Sets.Review = reviewClosure(loaded.set, loaded.cfg, result.Candidates)
 			contract, contractErr := buildAuthoringContract(loaded.cfg, loaded.set.Meta.Raw, []string{cognition.ScopeCode})
 			if contractErr != nil {
 				return failResult(&Fail{Code: errInternal, Msg: "volume_authoring_contract_invalid"})

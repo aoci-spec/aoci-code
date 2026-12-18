@@ -382,3 +382,126 @@ func TestV2BudgetIsSoleAuthorityOverMetaSQuota(t *testing.T) {
 		t.Fatalf("cognition.Load under v2 must never reject historical C3 F=140/S=150 entry: %v", err)
 	}
 }
+
+// TestLoadNeverRefusesHistoricalWideEntriesAcrossDesiredBudgetChanges locks
+// Fix #1 (config-independent load ceiling) across all three historical shapes:
+//  1. v1 repo with custom Meta #S quota (C9-8<=800) holding C9 S=700 -> desired
+//     config changed to v2 observe (unactivated) -> Load, scopechange.Build,
+//     and MCP aoci_overview(check_only=true) all succeed.
+//  2. v2 custom wide budget (C9 S=800, C9 F=200) holding C9 S=650 & C9 F=180
+//     -> desired config changed to default v2 observe -> all load cleanly.
+//  3. v2 custom wide budget (C3 S=100, no Meta #S quota) holding C3 S=60
+//     -> desired config changed to v1 observe -> all load cleanly.
+func TestLoadNeverRefusesHistoricalWideEntriesAcrossDesiredBudgetChanges(t *testing.T) {
+	verifyReadable := func(t *testing.T, root string) {
+		t.Helper()
+		if set, err := cognition.Load(root, "aoci.txt"); err != nil || set == nil {
+			t.Fatalf("cognition.Load refused historical wide entry: %v", err)
+		}
+		if _, err := scopechange.Build(root, "2026-12-18T00:00:00Z", scopechange.CandidateSet{Version: machinecontract.ManagedScopeCandidateSetV1}); err != nil {
+			t.Fatalf("scopechange.Build refused historical wide entry: %v", err)
+		}
+		session := connectMCPClient(t, root)
+		raw := callVolumeTool(t, session, "aoci_overview", map[string]any{"check_only": true})
+		if !strings.Contains(raw, `"delivery_mode":"checkpoint"`) {
+			t.Fatalf("aoci_overview(check_only=true) failed on historical wide entry: %s", raw)
+		}
+	}
+
+	t.Run("v1_custom_meta_s_800_s700_to_v2_observe", func(t *testing.T) {
+		root := buildSingleCodeWriteRepo(t, false)
+		meta := volumeFileText(t, root, "aoci.meta.txt")
+		meta = strings.Replace(meta, "#FRAS-Discipline: 2\n", "#FRAS-Discipline: 2\n#S quota: C9-8≤800 C7-4≤200 C3-1≤50\n", 1)
+		writeVolumeTestFile(t, root, "aoci.meta.txt", meta)
+		activateEnforceBudgetPolicy(t, root, cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeEnforce))
+
+		res := decodeAutoResult(t, handleMCPUpdateBatch(root, "test-version", []updateEntryItemIn{{
+			Path: "main.go", SourceSHA256: sourceSHA256(t, root, "main.go"),
+			NewEntry: "main.go[CD9S]: F:run the fixture | R:- | A:main | S:" + strings.Repeat("s", 700),
+		}}))
+		if res.Status != autoStatusApplied || !res.Aligned {
+			t.Fatalf("v1 custom Meta #S quota C9<=800 must accept S=700: %+v", res)
+		}
+
+		// Mutate desired budget to v2 observe (not activated yet).
+		if err := config.MutateCognitionBudget(root, func(p *cognitionbudget.Policy) error {
+			*p = cognitionbudget.DefaultPolicy(machinecontract.BudgetModeObserve)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		verifyReadable(t, root)
+	})
+
+	t.Run("v2_custom_wide_s650_f180_to_default_v2_observe", func(t *testing.T) {
+		root := buildSingleCodeWriteRepo(t, false)
+		wideV2 := cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce)
+		wideV2.Fields.F[0].MaxRunes, wideV2.Fields.F[0].MaxBytes = 200, 400
+		wideV2.Fields.S[0].MaxRunes, wideV2.Fields.S[0].MaxBytes = 800, 1600
+		activateEnforceBudgetPolicy(t, root, wideV2)
+
+		res := decodeAutoResult(t, handleMCPUpdateBatch(root, "test-version", []updateEntryItemIn{{
+			Path: "main.go", SourceSHA256: sourceSHA256(t, root, "main.go"),
+			NewEntry: "main.go[CD9S]: F:" + strings.Repeat("f", 180) + " | R:- | A:main | S:" + strings.Repeat("s", 650),
+		}}))
+		if res.Status != autoStatusApplied || !res.Aligned {
+			t.Fatalf("v2 custom wide policy must accept C9 F=180 S=650: %+v", res)
+		}
+
+		if err := config.MutateCognitionBudget(root, func(p *cognitionbudget.Policy) error {
+			*p = cognitionbudget.DefaultPolicy(machinecontract.BudgetModeObserve)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		verifyReadable(t, root)
+	})
+
+	t.Run("v2_custom_c3_s60_to_v1_observe", func(t *testing.T) {
+		root := buildSingleCodeWriteRepo(t, false)
+		wideV2 := cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce)
+		wideV2.Fields.S[2].MaxRunes, wideV2.Fields.S[2].MaxBytes = 100, 200
+		activateEnforceBudgetPolicy(t, root, wideV2)
+
+		res := decodeAutoResult(t, handleMCPUpdateBatch(root, "test-version", []updateEntryItemIn{{
+			Path: "main.go", SourceSHA256: sourceSHA256(t, root, "main.go"),
+			NewEntry: "main.go[CD3S]: F:run the fixture | R:- | A:main | S:" + strings.Repeat("s", 60),
+		}}))
+		if res.Status != autoStatusApplied || !res.Aligned {
+			t.Fatalf("v2 custom C3 S<=100 must accept S=60: %+v", res)
+		}
+
+		if err := config.MutateCognitionBudget(root, func(p *cognitionbudget.Policy) error {
+			*p = cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeObserve)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		verifyReadable(t, root)
+	})
+}
+
+// TestV1ObserveOptimizationStillRefusesBudgetViolations locks Fix #4: v1
+// repositories (including v1 observe) preserve v0.2.0's refusal of
+// cognition_optimization when budget violations exist.
+func TestV1ObserveOptimizationStillRefusesBudgetViolations(t *testing.T) {
+	root := buildSingleCodeWriteRepo(t, false)
+	activateEnforceBudgetPolicy(t, root, cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeObserve))
+
+	// Write a C3 Entry with R exceeding v1 C1-4 R max_tokens=50 (152 bytes)
+	// while within FRAS v2 RMaxRunes=360.
+	longR := "code:pkg/alpha_component_one/service_a.go,code:pkg/beta_component_two/service_b.go,code:pkg/gamma_component_three/service_c.go,code:pkg/delta_component_four/service_d.go"
+	res := decodeAutoResult(t, handleMCPUpdateBatch(root, "test-version", []updateEntryItemIn{{
+		Path: "main.go", SourceSHA256: sourceSHA256(t, root, "main.go"),
+		NewEntry: "main.go[CD3S]: F:run the fixture | R:" + longR + " | A:main | S:-",
+	}}))
+	if res.Status != autoStatusApplied || !res.Aligned {
+		t.Fatalf("v1 observe must allow writing R-overrun entry: %+v", res)
+	}
+
+	session := connectMCPClient(t, root)
+	rawErr := callVolumeTool(t, session, "aoci_maintain", map[string]any{"intent": "cognition_optimization"})
+	if !strings.Contains(rawErr, "cognition_optimization_requires_budget_repair_first") {
+		t.Fatalf("v1 observe with budget violation must preserve v0.2.0 refusal, got: %s", rawErr)
+	}
+}

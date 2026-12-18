@@ -10,6 +10,7 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/index"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
@@ -41,12 +42,13 @@ func resolveSingleVolumeChangeEnvelope(
 	if candidate.OriginalCandidateIndex == 0 {
 		candidate.OriginalCandidateIndex = 1
 	}
-	return resolveCognitionChangeEnvelope(set, []cognition.ImpactCandidate{candidate})
+	return resolveCognitionChangeEnvelope(set, []cognition.ImpactCandidate{candidate}, nil)
 }
 
 func resolveCognitionChangeEnvelope(
 	set *cognition.Set,
 	candidates []cognition.ImpactCandidate,
+	budget *cognitionbudget.Policy,
 ) (*cognitionChangeEnvelope, *Fail) {
 	if len(candidates) == 0 || len(candidates) > machinecontract.EntriesBatchMaxItems {
 		return nil, &Fail{Code: errCrossVolumeWriteNotSupported, Msg: writeMessage("entry.volume.cross_write_not_supported")}
@@ -59,7 +61,7 @@ func resolveCognitionChangeEnvelope(
 			return nil, &Fail{Code: errVolumeReadOnly, Msg: writeMessage("entry.volume.target_not_supported", candidate.VolumeID)}
 		}
 	}
-	impact, err := cognition.ResolveImpact(set, candidates)
+	impact, err := cognition.ResolveImpactWithBudget(set, candidates, budget)
 	if err != nil || len(impact.Findings) > 0 {
 		detail := "impact_resolution_failed"
 		if len(impact.Findings) > 0 {

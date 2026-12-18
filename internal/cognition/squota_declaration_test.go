@@ -177,21 +177,20 @@ func TestTheVolumeCommitPathHonoursTheMetaDeclaration(t *testing.T) {
 		t.Fatalf("a candidate legal under the declared C7 limit of 500 was refused at commit: %+v", set.Errors)
 	}
 
-	// And the declaration still only loosens: past the declared band it refuses.
-	over, overFindings := BuildProjectedSet(root, rootRaw, map[string][]byte{
-		"meta": []byte(meta),
-		"code": []byte(codeVolumeWithS(root, "CD7S", 501)),
-	})
-	refusals := append([]Finding{}, overFindings...)
-	if over != nil {
-		refusals = append(refusals, over.Errors...)
-	}
-	if len(refusals) == 0 {
-		t.Fatal("a candidate above the declared band was accepted; the declaration became unbounded")
+	// Write-time validation (ResolveImpact under v1/Meta) enforces the declared
+	// band: past 500 runes it refuses with fras_s_too_long naming 500.
+	impact, impactErr := ResolveImpact(set, []ImpactCandidate{{
+		Change:                 ImpactChangeUpdate,
+		ObjectRef:              "code:main.go",
+		CanonicalLine:          "main.go[CD7S]: F:run the fixture | R:- | A:- | S:" + strings.Repeat("x", 501),
+		OriginalCandidateIndex: 1,
+	}})
+	if impactErr == nil || len(impact.Findings) == 0 {
+		t.Fatal("a write candidate above the declared band was accepted; the declaration became unbounded")
 	}
 	found := false
-	for _, finding := range refusals {
-		if strings.Contains(finding.Message, "fras_s_too_long") || finding.Code == "fras_s_too_long" {
+	for _, finding := range impact.Findings {
+		if finding.RuleCode == "fras_s_too_long" {
 			found = true
 			if !strings.Contains(finding.Message, "500") {
 				t.Fatalf("the refusal names a limit other than the declared 500: %s", finding.Message)
@@ -199,7 +198,40 @@ func TestTheVolumeCommitPathHonoursTheMetaDeclaration(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("expected fras_s_too_long, got %+v", refusals)
+		t.Fatalf("expected fras_s_too_long, got %+v", impact.Findings)
+	}
+
+	// BuildProjectedSet (config-independent load ceiling) also honours Meta
+	// declarations above the fixed load cap (e.g. C7-4<=5000) and refuses past it.
+	wideMeta := metaDeclaring("#S quota: C9-8≤600 C7-4≤5000 C3-1≤50")
+	if wideSet, wideFindings := BuildProjectedSet(root, rootRaw, map[string][]byte{
+		"meta": []byte(wideMeta),
+		"code": []byte(codeVolumeWithS(root, "CD7S", 4500)),
+	}); len(wideFindings) != 0 || len(wideSet.Errors) != 0 {
+		t.Fatalf("projected set must load 4500-rune S under declared C7<=5000: findings=%+v errors=%+v", wideFindings, wideSet.Errors)
+	}
+	over, overFindings := BuildProjectedSet(root, rootRaw, map[string][]byte{
+		"meta": []byte(wideMeta),
+		"code": []byte(codeVolumeWithS(root, "CD7S", 5001)),
+	})
+	refusals := append([]Finding{}, overFindings...)
+	if over != nil {
+		refusals = append(refusals, over.Errors...)
+	}
+	if len(refusals) == 0 {
+		t.Fatal("a candidate above the declared 5000 load cap was accepted")
+	}
+	foundWide := false
+	for _, finding := range refusals {
+		if strings.Contains(finding.Message, "fras_s_too_long") || finding.Code == "fras_s_too_long" {
+			foundWide = true
+			if !strings.Contains(finding.Message, "5000") {
+				t.Fatalf("the refusal names a limit other than the declared 5000: %s", finding.Message)
+			}
+		}
+	}
+	if !foundWide {
+		t.Fatalf("expected fras_s_too_long past declared 5000, got %+v", refusals)
 	}
 }
 
@@ -230,13 +262,26 @@ func TestTheSpecClaimAboutTheQuotaGateMatchesTheBinary(t *testing.T) {
 	}
 
 	// The claim, exercised. Looser declaration governs; narrower one does not.
-	if _, err := loadWithMetaAndS(t, "#S quota: C7-4≤500", "CD7S", 300); err != nil {
+	set500, err := loadWithMetaAndS(t, "#S quota: C7-4≤500", "CD7S", 300)
+	if err != nil {
 		t.Fatalf("the spec says a looser declaration governs the object gate, but: %v", err)
 	}
 	if _, err := loadWithMetaAndS(t, "#S quota: C7-4≤100", "CD7S", 150); err != nil {
 		t.Fatalf("the spec says a narrower declaration never tightens the object gate, but: %v", err)
 	}
-	if _, err := loadWithMetaAndS(t, "#S quota: C7-4≤500", "CD7S", 501); err == nil {
-		t.Fatal("the spec says the declared band is still a ceiling, but 501 runes under a declared 500 loaded")
+	// Write-time v1 gate still enforces the declared 500 ceiling.
+	if _, err := ResolveImpact(set500, []ImpactCandidate{{
+		Change:                 ImpactChangeUpdate,
+		ObjectRef:              "code:main.go",
+		CanonicalLine:          "main.go[CD7S]: F:run the fixture | R:- | A:- | S:" + strings.Repeat("x", 501),
+		OriginalCandidateIndex: 1,
+	}}); err == nil {
+		t.Fatal("the spec says the declared band is still a write ceiling, but 501 runes under a declared 500 was accepted")
+	}
+	// Load-time gate enforces max(ObjectFRASV2LoadMaxSRunes, declared) so wide
+	// historical v0.2.0 and v2 Entries always load without reading config.json,
+	// while still bounding past the declared ceiling above the fixed load cap.
+	if _, err := loadWithMetaAndS(t, "#S quota: C7-4≤5000", "CD7S", 5001); err == nil {
+		t.Fatal("load gate accepted 5001 runes above declared 5000 ceiling")
 	}
 }

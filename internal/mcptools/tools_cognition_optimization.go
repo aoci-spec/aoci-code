@@ -78,7 +78,13 @@ func handleCognitionOptimizationMaintain(
 	if !facts.Code.Enabled || loaded.set.Volumes[cognition.ScopeCode] == nil {
 		return failResult(&Fail{Code: errCandidateInvalid, Msg: "cognition_optimization_code_volume_absent"})
 	}
-	if facts.Budget.Mode == machinecontract.BudgetModeEnforce && len(facts.Budget.Violations) != 0 {
+	// Preserve v0.2.0 behavior on v1 repositories (including v1 observe): any
+	// budget violation refuses cognition_optimization. Only v2 observe opens
+	// cognition_optimization for compressing pre-existing over-limit entries
+	// before activating v2 enforce.
+	budgetPolicy := loaded.cfg.EffectiveCognitionBudget()
+	allowObserveBudgetViolations := budgetPolicy.IsV2() && facts.Budget.Mode == machinecontract.BudgetModeObserve
+	if len(facts.Budget.Violations) != 0 && !allowObserveBudgetViolations {
 		return failResult(&Fail{Code: errCandidateInvalid, Msg: "cognition_optimization_requires_budget_repair_first"})
 	}
 
@@ -246,7 +252,7 @@ func optimizationMaintainResult(root, serviceVersion string, input maintainIn, l
 		result.Candidates = append(result.Candidates, item)
 	}
 	result.Sets.Write = candidateRefs(result.Candidates)
-	result.Sets.Review = reviewClosure(loaded.set, result.Candidates)
+	result.Sets.Review = reviewClosure(loaded.set, loaded.cfg, result.Candidates)
 	result.Batch = volumeAuthoringBatch{
 		LogicalPlan: orderedPlan.PlanID, BatchIdentity: orderedPlan.BatchID,
 		TotalTargets: checkpoint.ReviewedCount + len(checkpoint.RemainingObjectRefs),
