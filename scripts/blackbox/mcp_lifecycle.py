@@ -388,7 +388,7 @@ class MySQLBox:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
-        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+        subprocess.run(["docker", "rm", "-fv", self.name], capture_output=True)
         r = subprocess.run(["docker", "run", "-d", "--rm", "--name", self.name,
                             "-e", f"MYSQL_ROOT_PASSWORD={self.pw}", "-e", f"MYSQL_DATABASE={self.db}",
                             "-p", f"127.0.0.1:{self.port}:3306", self.image],
@@ -424,7 +424,7 @@ class MySQLBox:
         return r.stdout.strip()
 
     def stop(self):
-        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+        subprocess.run(["docker", "rm", "-fv", self.name], capture_output=True)
 
 
 # ---------------------------------------------------------------- ledger metrics

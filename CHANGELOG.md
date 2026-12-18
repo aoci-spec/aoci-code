@@ -4,6 +4,17 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- Untracked files written into policy-excluded directories (even when not
+  ignored by Git) between a Scope Change preview and `Apply` no longer
+  invalidate the approved replay envelope with `managed_scope_replay_mismatch`.
+- `aoci doctor` now reports stray or reversed `<!-- aoci:end -->` markers in
+  `AGENTS.md` using the same pairing rule as `aoci init`, and the expanded
+  child-repository `.git` identity check primes `os.SameFile` before running
+  Git queries so directory-form `.git` replacements on Windows are caught.
+- Clarified the spilled-output guidance in `aoci_rules`, `aoci_overview`,
+  `AGENTS.md`, and `docs/overview-delivery.md` so it states that only the final
+  Chunk carries the body-end marker and that `next_cursor` is submitted as
+  `cursor`.
 - With `recurse_submodules` on, an issued Code batch no longer publishes files
   from a submodule that lost its `.git` while its sources stayed on disk.
   Before writing, the batch checks that every target still holds the Index

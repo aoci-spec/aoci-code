@@ -350,7 +350,7 @@ jobs:
         run: go test -v -tags=integration -count=1 -run TestPostgreSQLRealCatalogCollectionAndDrift ./internal/dbevidence
       - name: stop isolated PostgreSQL
         if: always()
-        run: docker rm -f "aoci-pg-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
+        run: docker rm -fv "aoci-pg-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
 
   mysql-integration:
     timeout-minutes: 30
@@ -576,4 +576,4 @@ jobs:
           exit "${status}"
       - name: stop isolated openGauss
         if: always()
-        run: docker rm -f "aoci-opengauss-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
+        run: docker rm -fv "aoci-opengauss-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true

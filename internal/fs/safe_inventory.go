@@ -890,6 +890,9 @@ func submoduleWorkTree(root, rel string) (os.FileInfo, bool) {
 	if err != nil {
 		return nil, false
 	}
+	// On Windows, os.SameFile loads FileIndex lazily on first comparison;
+	// priming it here captures the pre-query identity before any directory swap.
+	_ = os.SameFile(info, info)
 	return info, true
 }
 

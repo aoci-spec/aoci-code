@@ -120,7 +120,7 @@ tool call: several Chunks fetched in one script and printed together are the
 usual cause of a truncated Chunk, and a smaller `chunk_tokens` does not cure
 that. When a Host collapses inline tool output for display while saving that call's
 complete output to a per-call file, reading that file through its end
-(including the chunk-end marker) counts as received rather than truncated: do
+(with the body-end marker on the final Chunk) counts as received rather than truncated: do
 not stop, lower `chunk_tokens`, or ask the model to hash the spilled file
 itself (a pseudoterminal may normalize line endings). Integrity is still proved
 by `host_delivery_confirmation` and Attestation. Only when bytes are genuinely

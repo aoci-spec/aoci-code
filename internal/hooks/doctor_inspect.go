@@ -297,14 +297,16 @@ func InspectAgentsBlock(root string) (AgentsBlockStatus, error) {
 	}
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 	bi := strings.Index(text, agentsBegin)
-	if bi < 0 {
+	ei := strings.Index(text, agentsEnd)
+	if bi < 0 && ei < 0 {
 		return AgentsBlockAbsent, nil
 	}
-	ei := strings.Index(text[bi:], agentsEnd)
-	if ei < 0 {
+	// Keep the pairing check aligned with EnsureAgentsBlock: both markers must
+	// be present with the end marker after the begin marker.
+	if bi < 0 || ei < 0 || ei < bi {
 		return AgentsBlockMissingEndMarker, nil
 	}
-	actualBlock := text[bi : bi+ei+len(agentsEnd)]
+	actualBlock := text[bi : ei+len(agentsEnd)]
 
 	tpl, loadErr := loadAgentsTemplate()
 	if loadErr != nil {

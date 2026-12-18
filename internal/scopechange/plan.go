@@ -670,13 +670,13 @@ func transactionRelevantEvaluation(value *managedscope.Evaluation, active *basel
 		if active != nil {
 			_, previouslyGoverned = active.Files[item.Path]
 		}
-		// A path that was never governed and that no rule could ever read is
-		// not part of the change: a built-in safety exclusion of an untracked
-		// file, or any Git-ignored file (#101). Git-ignored files are policy
-		// candidates only so that a rule may pull one in; left in the envelope,
-		// a lock or cache file that another tool writes between preview and
-		// Apply made the replay fail with managed_scope_replay_mismatch.
-		if !previouslyGoverned && ((item.RuleSource == machinecontract.ScopeRuleSafety && item.GitStatus != "tracked") || item.GitStatus == "ignored") {
+		// A path that was never governed and is not Git-tracked is not part of
+		// the formal Scope Change when the desired policy already excludes it
+		// (#101 / P0-4): built-in safety exclusions, Git-ignored files, and
+		// untracked files inside policy-excluded trees (locks, caches, local
+		// exports) appearing between preview and Apply must not invalidate the
+		// approved replay envelope with managed_scope_replay_mismatch.
+		if !previouslyGoverned && item.GitStatus != "tracked" {
 			continue
 		}
 		result.Exclude = append(result.Exclude, item)
