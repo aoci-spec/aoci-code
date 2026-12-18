@@ -120,6 +120,15 @@ All notable public changes to AOCI-CODE will be documented in this file.
   cognition; reading a fresh ordinary Overview gives a reliable receipt. A Host
   that really runs out of room is still stopped after a bounded number of
   tries. Ordinary `overview` Ledger rows also record `refresh_event_id`.
+- An incremental Overview (`delta_since`) now looks only at the calling
+  conversation's own cognition receipt. Before, when several conversations
+  shared one `aoci mcp` process, one conversation whose cognition was no longer
+  reliable could borrow another's reliable receipt and be sent only the changes,
+  and a failed attestation in one conversation could push another back to a
+  full delivery. A failed full attestation also now marks that conversation's
+  delta base unreliable until a full attestation passes again; a passing
+  attestation of only part of the index (for example `scope=database`) no
+  longer restores it.
 - One server tracks reload state for up to 64 conversations at once and never
   drops a live one to make room. A further conversation that declares
   `context_compaction` while all 64 are live gets a conservative stop with the
