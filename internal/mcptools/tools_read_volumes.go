@@ -223,9 +223,9 @@ func handleVolumeOverview(
 			return errResult(errBadArgs, planErr.Error(), "")
 		}
 		capacity := refreshSession.capacityFacts(owner, estimatedTokens)
-		if capacity.FailedEstimatedTokens == 0 {
-			capacity.FailedEstimatedTokens = estimatedTokens
+		if assessment.CapacityTrackingLimit && !capacity.Verdict {
 			capacity.CompactionReload = machinecontract.OverviewCompactionReloadCapacityStop
+			capacity.CompactionReloadReason = machinecontract.OverviewFallbackCapacityTrackingSaturated
 		}
 		receipt := refreshSession.consumeCapacityStop(owner, current, eventID)
 		output := renderOverviewCapacityStop(capacityStopView{

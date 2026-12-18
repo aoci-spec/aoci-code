@@ -91,6 +91,11 @@ type deliveryChainKey struct {
 // capacity_stop instead of stripping loop protection from tracked hosts.
 const capacityOwnerMax = 64
 
+// overflowCapacityStopMax bounds consumed capacity-stop records kept for
+// overflow hosts that could not allocate a capacityStates slot. Closed owners
+// are reaped before any FIFO eviction occurs.
+const overflowCapacityStopMax = 256
+
 // hostCapacityState holds the complete compaction-reload and capacity-verdict
 // lifecycle for one Host session (volumeDeliveryOwner). Keeping these fields
 // per owner ensures two independent Host sessions sharing one MCP server never
@@ -167,6 +172,9 @@ func (session *cognitionRefreshSession) reapClosedOwnersLocked() {
 	for owner := range session.ownerReceipts {
 		check(owner)
 	}
+	for owner := range session.overflowCapacityStops {
+		check(owner)
+	}
 	for owner := range session.watchedOwners {
 		check(owner)
 	}
@@ -186,6 +194,7 @@ func (session *cognitionRefreshSession) deleteOwnerStateLocked(owner volumeDeliv
 		}
 	}
 	delete(session.ownerReceipts, owner)
+	session.clearOverflowCapacityStopLocked(owner)
 	delete(session.deltaBases, owner)
 	delete(session.probePasses, owner)
 	for key, delivery := range session.currentDeliveries {
@@ -258,6 +267,55 @@ func (session *cognitionRefreshSession) capacityTrackingAtLimit(owner volumeDeli
 	}
 	session.reapClosedOwnersLocked()
 	return session.capacityStates[owner] == nil && len(session.capacityStates) >= capacityOwnerMax
+}
+
+func (session *cognitionRefreshSession) recordOverflowCapacityStopLocked(owner volumeDeliveryOwner, receipt cognitionReceipt) {
+	if session == nil {
+		return
+	}
+	if session.overflowCapacityStops == nil {
+		session.overflowCapacityStops = map[volumeDeliveryOwner]cognitionReceipt{}
+	}
+	if _, exists := session.overflowCapacityStops[owner]; !exists {
+		if len(session.overflowCapacityStops) >= overflowCapacityStopMax {
+			session.reapClosedOwnersLocked()
+		}
+		for len(session.overflowCapacityOrder) >= overflowCapacityStopMax {
+			oldest := session.overflowCapacityOrder[0]
+			session.overflowCapacityOrder = session.overflowCapacityOrder[1:]
+			delete(session.overflowCapacityStops, oldest)
+		}
+		session.overflowCapacityOrder = append(session.overflowCapacityOrder, owner)
+	}
+	session.overflowCapacityStops[owner] = receipt
+	session.watchOwnerSessionLocked(owner)
+}
+
+func (session *cognitionRefreshSession) clearOverflowCapacityStopLocked(owner volumeDeliveryOwner) {
+	if session == nil {
+		return
+	}
+	delete(session.overflowCapacityStops, owner)
+	for i := 0; i < len(session.overflowCapacityOrder); {
+		if session.overflowCapacityOrder[i] == owner {
+			session.overflowCapacityOrder = append(session.overflowCapacityOrder[:i], session.overflowCapacityOrder[i+1:]...)
+		} else {
+			i++
+		}
+	}
+}
+
+func (session *cognitionRefreshSession) capacityStopReceiptLocked(owner volumeDeliveryOwner) (cognitionReceipt, bool) {
+	if session == nil {
+		return cognitionReceipt{}, false
+	}
+	if st := session.ownerCapacityState(owner, false); st != nil && st.lastCapacityStop != nil {
+		return st.lastCapacityStop.receipt, true
+	}
+	if receipt, ok := session.overflowCapacityStops[owner]; ok {
+		return receipt, true
+	}
+	return cognitionReceipt{}, false
 }
 
 func (session *cognitionRefreshSession) touchCapacityOwner(owner volumeDeliveryOwner) {
@@ -377,6 +435,12 @@ type hostCapacityFacts struct {
 	// CompactionReload is what a fresh context-compaction reload of the
 	// requested scope gets now: deliver or capacity_stop.
 	CompactionReload string `json:"compaction_reload"`
+	// CompactionReloadReason distinguishes why CompactionReload is
+	// capacity_stop: host_context_capacity_exceeded (this Host session proved
+	// unable to hold the scope) vs server_capacity_tracking_saturated (the
+	// server's concurrent online Host tracking table is full; not evidence
+	// about this Host's context size). Omitted when deliver.
+	CompactionReloadReason string `json:"compaction_reload_reason,omitempty"`
 }
 
 // planOverviewDelivery measures one framed body with the delivery path's own
@@ -643,6 +707,7 @@ func (session *cognitionRefreshSession) capacityFacts(owner volumeDeliveryOwner,
 	if st == nil || st.verdict == nil {
 		if session.capacityTrackingAtLimit(owner) {
 			facts.CompactionReload = machinecontract.OverviewCompactionReloadCapacityStop
+			facts.CompactionReloadReason = machinecontract.OverviewFallbackCapacityTrackingSaturated
 		}
 		return facts
 	}
@@ -655,6 +720,7 @@ func (session *cognitionRefreshSession) capacityFacts(owner volumeDeliveryOwner,
 	facts.InterruptedChunkCount = verdict.InterruptedChunkCount
 	if estimatedTokens >= verdict.FailedEstimatedTokens {
 		facts.CompactionReload = machinecontract.OverviewCompactionReloadCapacityStop
+		facts.CompactionReloadReason = machinecontract.OverviewFallbackHostContextCapacityExceeded
 	}
 	return facts
 }
@@ -694,17 +760,21 @@ func (session *cognitionRefreshSession) clearCapacityVerdict(owner volumeDeliver
 func (session *cognitionRefreshSession) consumeCapacityStop(owner volumeDeliveryOwner, current cognitionReceipt, eventID string) cognitionReceipt {
 	receipt := receiptWithState(session.deliveredReceiptFor(owner, current, eventID), cognitionStateUncertain, false)
 	session.clearOwnerPendingCompaction(owner)
+	session.consumeEvent(eventID)
 	if st := session.ownerCapacityState(owner, true); st != nil {
 		st.attempt = nil
 		st.lastCapacityStop = &consumedCapacityStop{owner: owner, receipt: receipt}
-		session.recordDeliveryAttemptFor(owner, receipt)
+		session.clearOverflowCapacityStopLocked(owner)
+	} else {
+		session.recordOverflowCapacityStopLocked(owner, receipt)
 	}
+	session.recordDeliveryAttemptFor(owner, receipt)
 	return receipt
 }
 
 func (session *cognitionRefreshSession) capacityStopMatches(owner volumeDeliveryOwner, current cognitionReceipt) bool {
-	st := session.ownerCapacityState(owner, false)
-	return st != nil && st.lastCapacityStop != nil && receiptIdentityMatches(st.lastCapacityStop.receipt, current)
+	stopReceipt, ok := session.capacityStopReceiptLocked(owner)
+	return ok && receiptIdentityMatches(stopReceipt, current)
 }
 
 // noteDeliveryChain stamps a rendered response with its chain ID and the
@@ -829,6 +899,12 @@ func renderOverviewCapacityStop(view capacityStopView) string {
 	if view.Receipt.Version == 2 {
 		receiptLabel = "cognition_receipt_v2"
 	}
+	fallbackReason := machinecontract.OverviewFallbackHostContextCapacityExceeded
+	nextAction := mcpMessage("overview.capacity_stop.next", view.Plan.EstimatedTokens, view.Capacity.FailedEstimatedTokens)
+	if view.Capacity != nil && view.Capacity.CompactionReloadReason == machinecontract.OverviewFallbackCapacityTrackingSaturated {
+		fallbackReason = machinecontract.OverviewFallbackCapacityTrackingSaturated
+		nextAction = mcpMessage("overview.capacity_stop.tracking_saturated.next", capacityOwnerMax, view.Plan.EstimatedTokens)
+	}
 	var builder strings.Builder
 	fmt.Fprintf(&builder,
 		"AOCI Overview Metadata:\nrequest_mode: full\ndelivery_mode: %s\ncompleted: false\ncontinuation_required: false\nfull_text_included: false\nfallback_reason: %s\n"+
@@ -838,7 +914,7 @@ func renderOverviewCapacityStop(view capacityStopView) string {
 			"interrupted_chunks_served: %d\ninterrupted_chunk_count: %d\n"+
 			"governance_aligned: %t\nrefresh_generation: %d\nrefresh_status: %s\ncognition_state: %s\nmodel_full_cognition_reliable: false\n"+
 			"delivery_guidance: %s\n%s: %s\nnext_action: %s\n",
-		machinecontract.OverviewDeliveryModeCapacityStop, machinecontract.OverviewFallbackHostContextCapacityExceeded,
+		machinecontract.OverviewDeliveryModeCapacityStop, fallbackReason,
 		view.Root, view.MCPServiceVersion, view.LayoutMode, view.RequestedScope, view.EffectiveScope,
 		view.Plan.ScopeIdentity, view.Plan.EntryCount, view.Plan.EstimatedTokens, view.Plan.BodyUTF8Bytes,
 		view.Plan.ChunkTokens, view.Plan.ChunkCount,
@@ -847,7 +923,7 @@ func renderOverviewCapacityStop(view capacityStopView) string {
 		view.GovernanceAligned, view.Receipt.RefreshGeneration, machinecontract.RefreshStatusNotRequired,
 		view.Receipt.State, machinecontract.OverviewDeliveryGuidanceSourceBound,
 		receiptLabel, receiptJSON,
-		overviewMetadataLineValue(mcpMessage("overview.capacity_stop.next", view.Plan.EstimatedTokens, view.Capacity.FailedEstimatedTokens)),
+		overviewMetadataLineValue(nextAction),
 	)
 	if view.CognitionStateV2 {
 		state := assessOverviewCognitionStateV2(

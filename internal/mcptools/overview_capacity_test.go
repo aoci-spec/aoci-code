@@ -2805,3 +2805,343 @@ func TestMultiOwnerCapacitySessionLifecycleAndDefaultCheckpoint(t *testing.T) {
 		}
 	})
 }
+
+func TestOverflowCapacityStopA7ClosedOwnerReceiptAndSaturationReason(t *testing.T) {
+	newSharedServer := func(t *testing.T, root string) *mcp.Server {
+		t.Helper()
+		server, err := NewServer(root, "test")
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		return server
+	}
+	connectClient := func(t *testing.T, server *mcp.Server) *mcp.ClientSession {
+		t.Helper()
+		ctx := context.Background()
+		clientTransport, serverTransport := mcp.NewInMemoryTransports()
+		if _, err := server.Connect(ctx, serverTransport, nil); err != nil {
+			t.Fatalf("server.Connect: %v", err)
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0"}, nil)
+		cs, err := client.Connect(ctx, clientTransport, nil)
+		if err != nil {
+			t.Fatalf("client.Connect: %v", err)
+		}
+		return cs
+	}
+	parseMeta := func(t *testing.T, raw string) map[string]any {
+		t.Helper()
+		first, _, _ := strings.Cut(raw, "\n")
+		var meta map[string]any
+		if err := json.Unmarshal([]byte(first), &meta); err != nil {
+			t.Fatalf("parse chunk metadata JSON %q: %v", first, err)
+		}
+		return meta
+	}
+	checkOnlyRaw := func(t *testing.T, cs *mcp.ClientSession, v2 bool) (string, overviewCheckpointEnvelope) {
+		t.Helper()
+		args := map[string]any{"check_only": true}
+		if v2 {
+			args["cognition_state_version"] = machinecontract.CognitionStateV2
+		}
+		raw := callVolumeTool(t, cs, "aoci_overview", args)
+		var env overviewCheckpointEnvelope
+		if err := json.Unmarshal([]byte(raw), &env); err != nil {
+			t.Fatalf("decode check_only JSON: %v\nraw=%s", err, raw)
+		}
+		return raw, env
+	}
+	drainClientOverview := func(t *testing.T, cs *mcp.ClientSession, firstMeta map[string]any) {
+		t.Helper()
+		cur, _ := firstMeta["next_cursor"].(string)
+		for cur != "" {
+			nextMeta := parseMeta(t, callVolumeTool(t, cs, "aoci_overview", map[string]any{"scope": "all", "cursor": cur}))
+			cur, _ = nextMeta["next_cursor"].(string)
+		}
+	}
+	fullProofArgs := func(t *testing.T, root string) map[string]any {
+		t.Helper()
+		fx := transportProofFixtureForScope(t, root, cognition.ScopeAll)
+		report := *fx.model.ModelAttestation
+		return map[string]any{
+			"scope": "all",
+			"host_delivery_confirmation": map[string]any{
+				"version":             fx.host.HostConfirmation.Version,
+				"body_sha256":         fx.host.HostConfirmation.BodySHA256,
+				"body_bytes":          fx.host.HostConfirmation.BodyBytes,
+				"end_marker_observed": true,
+			},
+			"model_cognition_attestation": attestationMap(t, &report),
+		}
+	}
+	saturate64Hosts := func(t *testing.T, server *mcp.Server) []*mcp.ClientSession {
+		t.Helper()
+		hosts := make([]*mcp.ClientSession, capacityOwnerMax)
+		for i := range hosts {
+			hosts[i] = connectClient(t, server)
+			raw := callVolumeTool(t, hosts[i], "aoci_overview", map[string]any{
+				"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": fmt.Sprintf("sat-fill-%d", i),
+			})
+			meta := parseMeta(t, raw)
+			if meta["delivery_mode"] != overviewDeliveryChunked || int(meta["chunk_index"].(float64)) != 1 {
+				t.Fatalf("fill host %d expected chunk 1, got %+v", i, meta)
+			}
+		}
+		t.Cleanup(func() {
+			for _, cs := range hosts {
+				if cs != nil {
+					_ = cs.Close()
+				}
+			}
+		})
+		return hosts
+	}
+
+	t.Run("overflow_host_capacity_stop_enforces_a7_consumes_refresh_and_downgrades_checkpoint", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+		tracked := saturate64Hosts(t, server)
+
+		// 1a. Fresh unproved overflow host H64a gets capacity_stop; subsequent default & v2
+		//     checkpoints MUST stay uncertain/reliable=false/refresh_not_required/recall=none/source_bound.
+		h64a := connectClient(t, server)
+		t.Cleanup(func() { _ = h64a.Close() })
+		stopA := capacityStopFacts(t, callVolumeTool(t, h64a, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "ovf-a-1",
+		}))
+		if stopA["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("H64a expected capacity_stop, got %v", stopA)
+		}
+		for _, v2 := range []bool{false, true} {
+			_, chk := checkOnlyRaw(t, h64a, v2)
+			if chk.Assessment.State != cognitionStateUncertain ||
+				chk.Assessment.Receipt.State != cognitionStateUncertain ||
+				chk.Assessment.Receipt.ModelFullReliable ||
+				chk.Assessment.Receipt.ModelScopeReliable ||
+				chk.Assessment.RefreshStatus != machinecontract.RefreshStatusNotRequired ||
+				chk.Assessment.Recall != cognitionRecallNone ||
+				chk.Assessment.DeliveryGuidance != machinecontract.OverviewDeliveryGuidanceSourceBound ||
+				chk.Assessment.Receipt.LastRefreshEventID != "ovf-a-1" {
+				t.Fatalf("H64a checkpoint (v2=%t) after overflow capacity_stop lost stop state: %+v", v2, chk.Assessment)
+			}
+			if v2 && (chk.CognitionStateV2 == nil || chk.CognitionStateV2.CurrentSystemCognitionReliable || chk.CognitionStateV2.StrictAttestationVerified) {
+				t.Fatalf("H64a v2 checkpoint must not report reliable cognition: %+v", chk.CognitionStateV2)
+			}
+		}
+
+		// 1b. Overflow host H64b reads complete Overview BEFORE compaction (not yet proved),
+		//     then declares compaction -> capacity_stop. Submitting pre-compaction proof MUST fail (A7).
+		h64b := connectClient(t, server)
+		t.Cleanup(func() { _ = h64b.Close() })
+		bCh1 := parseMeta(t, callVolumeTool(t, h64b, "aoci_overview", map[string]any{"scope": "all"}))
+		drainClientOverview(t, h64b, bCh1)
+		stopB := capacityStopFacts(t, callVolumeTool(t, h64b, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "ovf-b-1",
+		}))
+		if stopB["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("H64b expected capacity_stop, got %v", stopB)
+		}
+		bProofAfter := callVolumeTool(t, h64b, "aoci_overview", fullProofArgs(t, root))
+		if overviewMetadataValue(t, bProofAfter, "host_delivery_status") == hostDeliveryConfirmed ||
+			overviewMetadataValue(t, bProofAfter, "model_attestation") == modelAttestationPass ||
+			overviewMetadataValue(t, bProofAfter, "model_full_cognition_reliable") == "true" ||
+			overviewMetadataValue(t, bProofAfter, "model_attestation_failure_reason") != machinecontract.StrictAttestationReasonStalePreCompaction {
+			t.Fatalf("H64b pre-compaction proof after overflow capacity_stop breached A7:\n%.800s", bProofAfter)
+		}
+
+		// 1c. Overflow host H64c completes Overview AND passes proof BEFORE compaction,
+		//     then declares compaction -> capacity_stop. Both default & v2 checkpoints MUST
+		//     downgrade to uncertain/reliable=false/source_bound, generation MUST advance,
+		//     and resubmitting pre-compaction proof MUST be rejected.
+		h64c := connectClient(t, server)
+		t.Cleanup(func() { _ = h64c.Close() })
+		cCh1 := parseMeta(t, callVolumeTool(t, h64c, "aoci_overview", map[string]any{"scope": "all"}))
+		drainClientOverview(t, h64c, cCh1)
+		cProofBefore := callVolumeTool(t, h64c, "aoci_overview", fullProofArgs(t, root))
+		if overviewMetadataValue(t, cProofBefore, "model_attestation") != modelAttestationPass {
+			t.Fatalf("H64c initial proof should pass:\n%.600s", cProofBefore)
+		}
+		_, chkCBefore := checkOnlyRaw(t, h64c, false)
+		genBefore := chkCBefore.Assessment.Receipt.RefreshGeneration
+		stopC := capacityStopFacts(t, callVolumeTool(t, h64c, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "ovf-c-1",
+		}))
+		if stopC["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("H64c expected capacity_stop, got %v", stopC)
+		}
+		for _, v2 := range []bool{false, true} {
+			_, chkC := checkOnlyRaw(t, h64c, v2)
+			if chkC.Assessment.State != cognitionStateUncertain ||
+				chkC.Assessment.Receipt.State != cognitionStateUncertain ||
+				chkC.Assessment.Receipt.ModelFullReliable ||
+				chkC.Assessment.Receipt.ModelScopeReliable ||
+				chkC.Assessment.Receipt.RefreshGeneration <= genBefore ||
+				chkC.Assessment.RefreshStatus != machinecontract.RefreshStatusNotRequired ||
+				chkC.Assessment.Recall != cognitionRecallNone ||
+				chkC.Assessment.DeliveryGuidance != machinecontract.OverviewDeliveryGuidanceSourceBound ||
+				chkC.Assessment.Receipt.LastRefreshEventID != "ovf-c-1" {
+				t.Fatalf("H64c checkpoint (v2=%t) after overflow capacity_stop remained reliable or did not advance generation (before=%d): %+v", v2, genBefore, chkC.Assessment)
+			}
+			if v2 && (chkC.CognitionStateV2 == nil || chkC.CognitionStateV2.CurrentSystemCognitionReliable || chkC.CognitionStateV2.StrictAttestationVerified) {
+				t.Fatalf("H64c v2 checkpoint after overflow capacity_stop must not claim reliable cognition: %+v", chkC.CognitionStateV2)
+			}
+		}
+		cProofAfter := callVolumeTool(t, h64c, "aoci_overview", fullProofArgs(t, root))
+		if overviewMetadataValue(t, cProofAfter, "model_attestation") == modelAttestationPass ||
+			overviewMetadataValue(t, cProofAfter, "host_delivery_status") == hostDeliveryConfirmed ||
+			overviewMetadataValue(t, cProofAfter, "model_attestation_failure_reason") != machinecontract.StrictAttestationReasonStalePreCompaction {
+			t.Fatalf("H64c re-submitted pre-compaction proof after overflow capacity_stop breached A7:\n%.800s", cProofAfter)
+		}
+
+		// Tracked Host 0 must still hold its attempt and reach real capacity_stop (zero eviction).
+		stop0 := capacityStopFacts(t, callVolumeTool(t, tracked[0], "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "tracked-0-2",
+		}))
+		if stop0["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			stop0["fallback_reason"] != machinecontract.OverviewFallbackHostContextCapacityExceeded {
+			t.Fatalf("tracked host 0 must still hit host capacity_stop: %v", stop0)
+		}
+	})
+
+	t.Run("closing_last_proved_session_never_leaks_reliable_receipt_to_other_or_new_sessions", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+		clientB := connectClient(t, server)
+		clientC := connectClient(t, server)
+		t.Cleanup(func() {
+			_ = clientC.Close()
+		})
+
+		// 1. Host B completes full Overview + passing double proof.
+		bCh1 := parseMeta(t, callVolumeTool(t, clientB, "aoci_overview", map[string]any{"scope": "all"}))
+		drainClientOverview(t, clientB, bCh1)
+		bProof := callVolumeTool(t, clientB, "aoci_overview", fullProofArgs(t, root))
+		if overviewMetadataValue(t, bProof, "model_attestation") != modelAttestationPass {
+			t.Fatalf("expected B proof pass:\n%.600s", bProof)
+		}
+
+		// 2. Unproved Host C sees invalid / recall=full while B is open.
+		_, chkCBefore := checkOnlyRaw(t, clientC, false)
+		if chkCBefore.Assessment.State != cognitionStateInvalid || chkCBefore.Assessment.Receipt.ModelFullReliable ||
+			chkCBefore.Assessment.Recall != cognitionRecallFull {
+			t.Fatalf("Host C before B close should be unestablished: %+v", chkCBefore.Assessment)
+		}
+
+		// 3. Close B (the ONLY proved session so ownerReceipts becomes empty) and wait for disconnect.
+		if err := clientB.Close(); err != nil {
+			t.Fatalf("close B: %v", err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			count := 0
+			for range server.Sessions() {
+				count++
+			}
+			if count == 1 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond)
+
+		// 4. Existing unproved Host C MUST still be invalid/reliable=false on default checkpoint AND aoci_header.
+		_, chkCAfter := checkOnlyRaw(t, clientC, false)
+		if chkCAfter.Assessment.State != cognitionStateInvalid ||
+			chkCAfter.Assessment.Receipt.ModelFullReliable ||
+			chkCAfter.Assessment.Receipt.ModelScopeReliable ||
+			chkCAfter.Assessment.RefreshStatus != machinecontract.RefreshStatusReadyForOverview ||
+			chkCAfter.Assessment.Recall != cognitionRecallFull {
+			t.Fatalf("Host C inherited closed Host B reliable receipt on default checkpoint: %+v", chkCAfter.Assessment)
+		}
+		headerC := callVolumeTool(t, clientC, "aoci_header", map[string]any{})
+		if !strings.Contains(headerC, "refresh_status=refresh_ready_for_overview") {
+			t.Fatalf("Host C aoci_header inherited closed Host B reliable receipt:\n%s", headerC)
+		}
+
+		// 5. Brand-new Host D connecting after B closed MUST also see unestablished cognition.
+		clientD := connectClient(t, server)
+		t.Cleanup(func() { _ = clientD.Close() })
+		_, chkD := checkOnlyRaw(t, clientD, false)
+		if chkD.Assessment.State != cognitionStateInvalid ||
+			chkD.Assessment.Receipt.ModelFullReliable ||
+			chkD.Assessment.RefreshStatus != machinecontract.RefreshStatusReadyForOverview ||
+			chkD.Assessment.Recall != cognitionRecallFull {
+			t.Fatalf("new Host D inherited closed Host B reliable receipt: %+v", chkD.Assessment)
+		}
+		headerD := callVolumeTool(t, clientD, "aoci_header", map[string]any{})
+		if !strings.Contains(headerD, "refresh_status=refresh_ready_for_overview") {
+			t.Fatalf("new Host D aoci_header inherited closed Host B reliable receipt:\n%s", headerD)
+		}
+	})
+
+	t.Run("overflow_capacity_stop_distinguishes_server_tracking_saturation_from_host_capacity", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+		tracked := saturate64Hosts(t, server)
+
+		h64 := connectClient(t, server)
+		t.Cleanup(func() { _ = h64.Close() })
+
+		// Check_only on overflow host reports saturation reason, NOT a host capacity verdict.
+		rawChk, chk := checkOnlyRaw(t, h64, false)
+		if chk.HostCapacity == nil || chk.HostCapacity.Verdict ||
+			chk.HostCapacity.FailedEstimatedTokens != 0 ||
+			chk.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadCapacityStop ||
+			chk.HostCapacity.CompactionReloadReason != machinecontract.OverviewFallbackCapacityTrackingSaturated ||
+			!strings.Contains(rawChk, `"compaction_reload_reason":"server_capacity_tracking_saturated"`) {
+			t.Fatalf("overflow check_only must distinguish server tracking saturation from host verdict: raw=%s", rawChk)
+		}
+
+		// Compaction reload on overflow host returns capacity_stop with server_capacity_tracking_saturated,
+		// source-bound guidance, zero failed_estimated_tokens/interruptions, and wording that explains
+		// server concurrent host tracking saturation (never claiming this Host's context cannot hold it).
+		rawStop := callVolumeTool(t, h64, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "sat-reason-1",
+		})
+		stop := capacityStopFacts(t, rawStop)
+		if stop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			stop["fallback_reason"] != machinecontract.OverviewFallbackCapacityTrackingSaturated ||
+			stop["delivery_guidance"] != machinecontract.OverviewDeliveryGuidanceSourceBound ||
+			stop["capacity_failed_estimated_tokens"] != "0" ||
+			stop["capacity_interruptions"] != "0" {
+			t.Fatalf("overflow capacity_stop must carry server_capacity_tracking_saturated without host failure metrics: %v", stop)
+		}
+		nextAction := overviewMetadataValue(t, rawStop, "next_action")
+		if strings.Contains(nextAction, "This Host's context cannot hold") || strings.Contains(nextAction, "本宿主的上下文装不下") {
+			t.Fatalf("overflow capacity_stop next_action must not claim Host context cannot hold Overview: %q", nextAction)
+		}
+		if !strings.Contains(strings.ToLower(nextAction), "online") && !strings.Contains(nextAction, "同时在线") {
+			t.Fatalf("overflow capacity_stop next_action should explain server concurrent online host limit: %q", nextAction)
+		}
+
+		// Contrast: tracked host 0 hitting real second compaction carries host_context_capacity_exceeded.
+		rawHostStop := callVolumeTool(t, tracked[0], "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "host-reason-2",
+		})
+		hostStop := capacityStopFacts(t, rawHostStop)
+		if hostStop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			hostStop["fallback_reason"] != machinecontract.OverviewFallbackHostContextCapacityExceeded ||
+			hostStop["capacity_interruptions"] != "1" {
+			t.Fatalf("real host capacity_stop must keep host_context_capacity_exceeded: %v", hostStop)
+		}
+		rawChk0, chk0 := checkOnlyRaw(t, tracked[0], false)
+		if chk0.HostCapacity == nil || !chk0.HostCapacity.Verdict ||
+			chk0.HostCapacity.CompactionReloadReason != machinecontract.OverviewFallbackHostContextCapacityExceeded ||
+			!strings.Contains(rawChk0, `"compaction_reload_reason":"host_context_capacity_exceeded"`) {
+			t.Fatalf("real host check_only must report host_context_capacity_exceeded: raw=%s", rawChk0)
+		}
+
+		// Ledger must record the distinct fallback_reason for the saturation stop.
+		events := readLedgerOps(t, root)
+		sawSatLedger := false
+		for _, ev := range events {
+			if ev["op"] == "overview_capacity_stop" && ev["fallback_reason"] == machinecontract.OverviewFallbackCapacityTrackingSaturated {
+				sawSatLedger = true
+				break
+			}
+		}
+		if !sawSatLedger {
+			t.Fatalf("expected overview_capacity_stop ledger event with fallback_reason=server_capacity_tracking_saturated")
+		}
+	})
+}

@@ -99,7 +99,11 @@ All notable public changes to AOCI-CODE will be documented in this file.
   body cannot overwrite them, and each Host session keeps its own capacity
   reload state, verdict, and checkpoint receipt without affecting other
   sessions on the same server; closed sessions release their state on exit
-  while active online sessions are never evicted by LRU. A Host that really runs out of
+  without leaking their reliable receipt to other sessions, and active online
+  sessions are never evicted by LRU (an overflow online session beyond the
+  concurrent tracking cap stops conservatively with
+  `fallback_reason=server_capacity_tracking_saturated` while still invalidating
+  pre-compaction proofs and keeping checkpoints source-bound). A Host that really runs out of
   room is still stopped after a bounded number of tries. Ordinary `overview`
   Ledger rows also record `refresh_event_id`.
 

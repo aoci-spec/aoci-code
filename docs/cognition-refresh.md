@@ -254,8 +254,14 @@ From then on, until the Host confirms a complete delivery of a scope that
 large, a fresh request for a scope at least that large, made while a
 compaction refresh is pending, answers
 `delivery_mode=capacity_stop` with
-`fallback_reason=host_context_capacity_exceeded`. The stop carries no body. It
-consumes the refresh generation with an uncertain receipt and
+`fallback_reason=host_context_capacity_exceeded`. When the server's concurrent
+online Host tracking table is saturated, an overflow Host declaring
+`context_compaction` receives `delivery_mode=capacity_stop` with
+`fallback_reason=server_capacity_tracking_saturated` (not a Host context
+verdict) so tracked online hosts are never evicted; pre-compaction proofs are
+still invalidated and the refresh generation is still consumed. In both cases
+the stop carries no body, advances the refresh generation with an uncertain
+receipt and
 `delivery_guidance=full_system_claim_disabled_source_bound_task_continuation_allowed`,
 so the AI Agent continues the business task source-bound without an
 unqualified complete-system claim and does not ask again. Lowering

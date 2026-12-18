@@ -987,6 +987,7 @@
   "overview.cognition_state.attestation_interpretation_v2": "使用cognition-state/v2时，ordinal、对象身份、Tag或核心F不匹配只决定严格Attestation，本身不决定model_cognition_usable。",
   "overview.cognition_state.version_invalid": "不支持cognition_state_version %q；请使用cognition-state/v2，或省略该字段以保持Legacy响应",
   "overview.capacity_stop.next": "本宿主的上下文装不下所请求的 Overview（约 %d estimated tokens）：本次 MCP 服务器会话里，一次范围不小于 %d estimated tokens 的上下文压缩后重载本身又被压缩打断，再次重载只会循环。本刷新代已消耗。不要重试，也不要调小 chunk_tokens：它只限制单次响应，不减少累计上下文。请以源码为准继续业务任务，且不作无保留的完整系统认知声明：读取任务涉及的源码、测试与配置，并用 aoci_get_entries 或 aoci_search 读取与任务相关的条目。要恢复完整认知，可请求装得下的更小 scope（scope=code、scope=database 或 scope=project），用 Managed Scope 缩小索引（对低价值目录执行 aoci scope rule add --action observe，再 aoci scope activate），或开启新的宿主会话；没有待处理的压缩刷新时显式请求 Overview，仍会交付完整 scope。",
+  "overview.capacity_stop.tracking_saturated.next": "当前 MCP 服务器同时在线跟踪压缩重载的宿主会话数已达上限（%d 个），为避免淘汰其他在线宿主的循环保护，本次压缩重载（约 %d estimated tokens）已保守停止。这是服务端跟踪资源饱和，不代表本宿主上下文容量不足。本刷新代已消耗。请不要立即重试压缩重载，也不要调小 chunk_tokens。请以源码为准继续业务任务，且不作无保留的完整系统认知声明：读取任务涉及的源码、测试与配置，并用 aoci_get_entries 或 aoci_search 读取与任务相关的条目。待其他在线宿主会话关闭或完成证明释放跟踪槽位后，或在没有待处理压缩刷新时显式请求普通 Overview，即可恢复完整认知交付。",
   "overview.delivery.pending_atomic_write": "完整认知交付已停止，因为%s存在AtomicWrite恢复资产",
   "overview.delivery.pending_recovery": "完整认知交付已停止，因为存在尚未解决的恢复证据：%s",
   "overview.delivery.pending_recovery_hint": "先完成或安全解决现有恢复，再请求完整Overview；check_only仍可使用",

@@ -211,10 +211,15 @@ compaction reload be interrupted by another compaction, a fresh request for a
 scope at least that large, made while a compaction refresh is pending, answers
 `delivery_mode=capacity_stop` with `fallback_reason=host_context_capacity_exceeded`
 and no body, consumes the refresh generation, and leaves the task to continue
-source-bound. `check_only` shows the whole chain's cost first: `delivery_plan`
+source-bound. When the server's concurrent online Host tracking table is full,
+an overflow Host declaring `context_compaction` likewise stops conservatively
+with `delivery_mode=capacity_stop` and
+`fallback_reason=server_capacity_tracking_saturated` (distinguished from a Host
+capacity verdict in both `fallback_reason` and `host_capacity.compaction_reload_reason`).
+`check_only` shows the whole chain's cost first: `delivery_plan`
 carries the estimated tokens, framed-body bytes, `chunk_tokens`, and
 `chunk_count`, and `host_capacity` says whether a compaction reload of that
-scope would deliver or stop. Ledger events of one chain share a
+scope would deliver or stop (and why). Ledger events of one chain share a
 `delivery_chain_id`. See [`cognition-refresh.md`](cognition-refresh.md).
 
 Incremental delivery (the contract's section "Incremental delivery (L5)",

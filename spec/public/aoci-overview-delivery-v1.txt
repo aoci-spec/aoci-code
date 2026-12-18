@@ -44,8 +44,14 @@ the requested scope would transport (estimated tokens, framed-body bytes,
 request while a declared `context_compaction` refresh is pending and this
 server session has watched a compaction reload of a scope at least as large be
 interrupted by another compaction (aoci-cognition-refresh-v1.txt section 12).
-It carries no body, `completed=false`, `continuation_required=false`, the plan,
-the verdict, and the consumed uncertain receipt.
+When the server's concurrent online Host capacity-tracking table is saturated,
+an overflow Host declaring `context_compaction` receives
+`delivery_mode=capacity_stop` with
+`fallback_reason=server_capacity_tracking_saturated` (and `verdict=false`,
+`compaction_reload_reason=server_capacity_tracking_saturated`) instead of
+evicting tracked online hosts. In both cases the stop carries no body,
+`completed=false`, `continuation_required=false`, the plan, the capacity facts,
+and the consumed uncertain receipt.
 
 Chunk configuration
 -------------------

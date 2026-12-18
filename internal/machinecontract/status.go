@@ -207,6 +207,10 @@ const (
 const (
 	OverviewDeliveryModeCapacityStop            = "capacity_stop"
 	OverviewFallbackHostContextCapacityExceeded = "host_context_capacity_exceeded"
+	// OverviewFallbackCapacityTrackingSaturated distinguishes a conservative
+	// capacity_stop emitted because the MCP server's concurrent online Host
+	// tracking table is full from a Host-specific capacity verdict.
+	OverviewFallbackCapacityTrackingSaturated = "server_capacity_tracking_saturated"
 	// The compaction_reload fact check_only reports: what a fresh reload of the
 	// requested scope would get now.
 	OverviewCompactionReloadDeliver      = "deliver"

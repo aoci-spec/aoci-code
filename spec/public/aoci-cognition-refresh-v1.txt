@@ -369,14 +369,23 @@ outlives Host compactions, so the server records what the Host cannot:
 - while a declared context_compaction is pending and the verdict covers a scope
   at least as large as the requested one, a fresh complete request answers
   delivery_mode=capacity_stop with
-  fallback_reason=host_context_capacity_exceeded instead of a chain. The stop
-  carries no body and no cognition level. It consumes the pending events,
-  advances the generation with an uncertain receipt, and reports
+  fallback_reason=host_context_capacity_exceeded instead of a chain. When the
+  server's concurrent online Host capacity-tracking table is saturated (64
+  online Host sessions actively holding compaction/capacity state), an
+  additional online Host declaring context_compaction fails closed with
+  delivery_mode=capacity_stop and
+  fallback_reason=server_capacity_tracking_saturated (not a Host capacity
+  verdict, with verdict=false and zero failed_estimated_tokens) rather than
+  evicting tracked online hosts; pre-compaction proofs are still invalidated,
+  the refresh generation still advances with an uncertain receipt, and
+  subsequent checkpoints stay source-bound. In both cases the stop carries no
+  body and no cognition level. It consumes the pending events, advances the
+  generation with an uncertain receipt, and reports
   refresh_status=refresh_not_required,
   delivery_guidance=full_system_claim_disabled_source_bound_task_continuation_allowed,
-  the measured plan, and the verdict. The Host continues the business task
-  source-bound without an unqualified complete-system claim and does not retry;
-  lowering chunk_tokens bounds one response, not the cumulative context.
+  the measured plan, and the capacity facts. The Host continues the business
+  task source-bound without an unqualified complete-system claim and does not
+  retry; lowering chunk_tokens bounds one response, not the cumulative context.
 
 The verdict lives in the server session only. It is never persisted, a server
 restart clears it, and it changes no identity, receipt format, or tool schema.
@@ -406,9 +415,11 @@ attempt so later interruptions and proofs bind to the new chain) and proves it.
 check_only reports delivery_plan (scope, scope identity, Entry count, estimated
 tokens, framed-body bytes, chunk_tokens, and chunk count, measured by the
 delivery path's own chunk planner) and host_capacity (verdict, failed size,
-interruptions, the interrupted chain and how far it got, and
-compaction_reload=deliver or capacity_stop for the requested scope) before any
-transfer.
+interruptions, the interrupted chain and how far it got,
+compaction_reload=deliver or capacity_stop for the requested scope, and
+compaction_reload_reason=host_context_capacity_exceeded or
+server_capacity_tracking_saturated when compaction_reload is capacity_stop)
+before any transfer.
 
 Every Overview Ledger event carries delivery_chain_id: a fresh complete
 delivery mints it, and its continuations and proof calls inherit it by body
