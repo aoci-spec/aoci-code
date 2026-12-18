@@ -105,47 +105,73 @@ func TestDatabaseVerifyIncompleteIndexOutput(t *testing.T) {
 		_ = textassets.SetActiveLocale(previousLocale)
 		flagJSON = previousJSON
 	})
-	source := dbevidence.SourceConfig{SourceID: "primary", Engine: dbevidence.EnginePostgreSQL}
 
-	for _, fixture := range []struct {
+	for _, localized := range []struct {
 		locale   string
 		guidance []string
 	}{
-		{"en-US", []string{"wait for it to finish", "drop and rebuild the invalid index", "saved snapshot and baseline were not changed"}},
-		{"zh-CN", []string{"等构建完成后重新运行 verify", "删除无效索引并重建", "已保存的快照和基线未改动"}},
+		{"en-US", []string{
+			"CREATE INDEX CONCURRENTLY, REINDEX CONCURRENTLY, or DROP INDEX CONCURRENTLY",
+			"wait for it to finish and run verify again",
+			"After a failed create, drop and rebuild the invalid index",
+			"drop a _ccnew leftover and run REINDEX CONCURRENTLY again",
+			"A _ccold leftover only needs to be dropped because the rebuild succeeded",
+			"The saved snapshot and baseline were not changed",
+		}},
+		{"zh-CN", []string{
+			"CREATE INDEX CONCURRENTLY、REINDEX CONCURRENTLY 或 DROP INDEX CONCURRENTLY",
+			"请等操作完成后重新运行 verify",
+			"如果并发创建失败，请删除无效索引并重建",
+			"留下 _ccnew，请删除该残留索引后再次运行 REINDEX CONCURRENTLY",
+			"如果留下的是 _ccold，说明重建已成功，只需删除残留索引",
+			"已保存的快照和基线未改动",
+		}},
 	} {
-		t.Run(fixture.locale, func(t *testing.T) {
-			if err := textassets.SetActiveLocale(fixture.locale); err != nil {
+		t.Run(localized.locale, func(t *testing.T) {
+			if err := textassets.SetActiveLocale(localized.locale); err != nil {
 				t.Fatal(err)
 			}
-			for _, op := range []string{"catalog_query_indexes_index_state", "catalog_query_facts_database_identity"} {
-				sourceErr := &dbevidence.SourceError{Code: "unsupported_catalog_feature", Op: op, Object: "public.users (users_idx)"}
-				for _, jsonMode := range []bool{false, true} {
-					flagJSON = jsonMode
-					var actual, generic bytes.Buffer
-					cmd := &cobra.Command{}
-					cmd.SetOut(&generic)
-					renderDatabaseSourceFailure(cmd, source, string(dbevidence.DriftSourceUnavailable), "database_unsupported_catalog_feature", ExitDrift)
-					cmd.SetOut(&actual)
-					err := renderDatabaseVerifySourceUnavailable(cmd, source, sourceErr)
-					if exit, ok := err.(*ExitError); !ok || exit.Code != ExitDrift {
-						t.Fatalf("verify error = %v, want exit %d", err, ExitDrift)
+			for _, fixture := range []struct {
+				name, operation string
+				engine          dbevidence.Engine
+				hint            bool
+			}{
+				{"postgresql_incomplete_index", "catalog_query_indexes_index_state", dbevidence.EnginePostgreSQL, true},
+				{"opengauss_index_state", "catalog_query_indexes_index_state", dbevidence.EngineOpenGauss, false},
+				{"postgresql_database_identity", "catalog_query_facts_database_identity", dbevidence.EnginePostgreSQL, false},
+			} {
+				t.Run(fixture.name, func(t *testing.T) {
+					source := dbevidence.SourceConfig{SourceID: "primary", Engine: fixture.engine}
+					sourceErr := &dbevidence.SourceError{
+						Code: "unsupported_catalog_feature", Op: fixture.operation, Object: "public.users (users_idx)",
 					}
-					if jsonMode || op != "catalog_query_indexes_index_state" {
-						if actual.String() != generic.String() {
-							t.Fatalf("generic output changed: got %q, want %q", &actual, &generic)
+					for _, jsonMode := range []bool{false, true} {
+						flagJSON = jsonMode
+						var actual, generic bytes.Buffer
+						cmd := &cobra.Command{}
+						cmd.SetOut(&generic)
+						renderDatabaseSourceFailure(cmd, source, string(dbevidence.DriftSourceUnavailable), "database_unsupported_catalog_feature", ExitDrift)
+						cmd.SetOut(&actual)
+						err := renderDatabaseVerifySourceUnavailable(cmd, source, sourceErr)
+						if exit, ok := err.(*ExitError); !ok || exit.Code != ExitDrift {
+							t.Fatalf("verify error = %v, want exit %d", err, ExitDrift)
 						}
-						continue
-					}
-					if !strings.HasPrefix(actual.String(), generic.String()) {
-						t.Fatalf("missing status and error code in %q", &actual)
-					}
-					for _, want := range append([]string{"public.users (users_idx)", "CREATE INDEX CONCURRENTLY"}, fixture.guidance...) {
-						if !strings.Contains(actual.String(), want) {
-							t.Errorf("missing %q in %q", want, &actual)
+						if jsonMode || !fixture.hint {
+							if actual.String() != generic.String() {
+								t.Fatalf("generic output changed: got %q, want %q", &actual, &generic)
+							}
+							continue
+						}
+						if !strings.HasPrefix(actual.String(), generic.String()) {
+							t.Fatalf("missing status and error code in %q", &actual)
+						}
+						for _, want := range append([]string{"public.users (users_idx)"}, localized.guidance...) {
+							if !strings.Contains(actual.String(), want) {
+								t.Errorf("missing %q in %q", want, &actual)
+							}
 						}
 					}
-				}
+				})
 			}
 		})
 	}

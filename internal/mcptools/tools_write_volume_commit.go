@@ -74,6 +74,7 @@ type cognitionVolumeBatchPlan struct {
 	databaseReceipt     *dbcognition.Receipt
 	codeReceipt         *codebatch.Receipt
 	lockedReplayProven  bool
+	alreadyApplied      bool
 	preflightDirs       []string
 }
 
@@ -299,6 +300,11 @@ func planCognitionVolumeUpdatesMode(
 					ids.ScopePolicyIdentity, ids.CodeVolumePath, ids.CodeVolumeSHA256, submissions, allowPostimage)
 			}
 			if err != nil {
+				if underLock && isParallelSibling && !allowPostimage && err.Error() == "code_candidate_batch_already_applied" {
+					if plan, alreadyFail := planAlreadyAppliedParallelSiblingLocked(root, loaded, ordered, codeBatchID, ids, submissions, batchKey, start); plan != nil || alreadyFail != nil {
+						return plan, alreadyFail
+					}
+				}
 				var submissionErr *codebatch.SubmissionError
 				if errors.As(err, &submissionErr) {
 					findings := codeSubmissionRepairFindings(root, submissionErr)
@@ -306,7 +312,11 @@ func planCognitionVolumeUpdatesMode(
 						Findings: findings, Repairable: len(findings) > 0}
 				}
 				conflictKind := writeConflictNone
+				parallelStale := false
 				if errors.Is(err, codebatch.ErrPlanStale) || errors.Is(err, codebatch.ErrVolumePreimageStale) {
+					conflictKind = writeConflictPlanStale
+					parallelStale = isParallelSibling
+				} else if strings.Contains(err.Error(), "code_candidate_batch_already_applied") {
 					conflictKind = writeConflictPlanStale
 				}
 				return nil, &Fail{
@@ -314,7 +324,7 @@ func planCognitionVolumeUpdatesMode(
 					Msg:                  localeSafeWriteDetail(err.Error()),
 					Hint:                 writeMessage("entry.batch.hint.replan"),
 					ConflictKind:         conflictKind,
-					ParallelSiblingStale: isParallelSibling && conflictKind == writeConflictPlanStale,
+					ParallelSiblingStale: parallelStale,
 				}
 			}
 			if !allowPostimage && managed != nil && !codeTargetsInIndexRole(managed, receipt.Targets) {
@@ -1542,6 +1552,9 @@ func commitCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan
 	if guardID, _ := externalGuardMismatch(root, plan.changeEnvelope); guardID != "" {
 		return "", false, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.volume.guard_stale", guardID), Hint: writeMessage("entry.batch.hint.replan")}
 	}
+	if volumePlan.alreadyApplied {
+		return "", true, nil
+	}
 	baselineState, exists, err := baseline.Load(root)
 	if err != nil {
 		return "", false, &Fail{Code: errInternal, Msg: writeMessage("entry.batch.baseline_read_failed", localeSafeWriteDetail(err.Error())), Hint: writeMessage("entry.batch.hint.baseline_read")}
@@ -1551,6 +1564,9 @@ func commitCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan
 	}
 	if fail := reprojectParallelSiblingUnderLock(root, plan); fail != nil {
 		return "", false, fail
+	}
+	if volumePlan.alreadyApplied {
+		return "", true, nil
 	}
 	if fail := validateVolumePlanPrewrite(root, volumePlan); fail != nil {
 		return "", false, fail
@@ -2047,6 +2063,11 @@ func reconcileCognitionVolumeBatchLocked(root, source string, plan *atomicBatchP
 				return "", false, &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			}
 		}
+		if already, alreadyFail := checkParallelSiblingAlreadyAppliedLocked(root, parallel, current, plan); alreadyFail != nil {
+			return "", false, alreadyFail
+		} else if already {
+			return "", true, nil
+		}
 		for index := range plan.volumePlan.unchangedGuards {
 			if plan.volumePlan.unchangedGuards[index].VolumeID == cognition.ScopeCode &&
 				plan.volumePlan.unchangedGuards[index].Path == parallel.CodeVolumePath {
@@ -2082,6 +2103,11 @@ func reconcileCognitionVolumeBatchLocked(root, source string, plan *atomicBatchP
 	if code := targetByVolume(plan.volumePlan.targets, cognition.ScopeCode); (code == nil || code.PreSHA == code.PostSHA) &&
 		plan.volumePlan.recovery == nil && !parallelSiblingRecorded(root, plan) {
 		if note := recordZeroWriteSiblingApplied(root, plan); note != "" {
+			plan.volumePlan.formalWritesStarted = priorPostimage || baselinePublished
+			return note, false, nil
+		}
+	} else if plan.volumePlan.recovery != nil {
+		if note := recordRecoveredParallelSiblingApplied(root, plan); note != "" {
 			plan.volumePlan.formalWritesStarted = priorPostimage || baselinePublished
 			return note, false, nil
 		}
@@ -2146,7 +2172,19 @@ func reprojectParallelSiblingUnderLock(root string, plan *atomicBatchPlan) *Fail
 	}
 	code := targetByVolume(volumePlan.targets, cognition.ScopeCode)
 	if code == nil {
-		return nil
+		parallel, planErr := codebatch.LoadParallelPlan(root)
+		if planErr != nil || parallel == nil || parallel.LogicalPlan != volumePlan.codeReceipt.LogicalPlan {
+			return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+		}
+		current, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(parallel.CodeVolumePath)))
+		if readErr != nil {
+			return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+		}
+		if proven, replayErr := codebatch.ReplayProves(root, root, parallel, codebatch.BytesSHA256(current)); replayErr != nil || !proven {
+			return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+		}
+		_, alreadyFail := checkParallelSiblingAlreadyAppliedLocked(root, parallel, current, plan)
+		return alreadyFail
 	}
 	current, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(code.Path)))
 	if readErr != nil {
@@ -2167,6 +2205,9 @@ func reprojectParallelSiblingUnderLock(root string, plan *atomicBatchPlan) *Fail
 	}
 	if proven, replayErr := codebatch.ReplayProves(root, root, parallel, currentSHA); replayErr != nil || !proven {
 		return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+	}
+	if already, alreadyFail := checkParallelSiblingAlreadyAppliedLocked(root, parallel, current, plan); alreadyFail != nil || already {
+		return alreadyFail
 	}
 	if currentSHA == code.PreSHA {
 		return nil
@@ -2344,4 +2385,393 @@ func recordParallelSiblingApplied(root string, plan *atomicBatchPlan) string {
 		return "code_parallel_applied_persist_failed"
 	}
 	return ""
+}
+
+// recordRecoveredParallelSiblingApplied verifies any existing applied sibling
+// receipt—or restores a missing one—during reconcile recovery of a crash that
+// happened after publishing the Code Volume postimage. When an active logical
+// plan still owns this sibling and its Code Volume path, it checks:
+//  1. the recovery receipt's Code asset matches the Code target and on-disk
+//     postimage digest,
+//  2. LoadApplied succeeds (blocking archival if any applied receipt path is
+//     occupied by a directory, unreadable, corrupt, or has an invalid Order);
+//     if this batch already has a receipt, its PreSHA256, PostSHA256, and full
+//     replay from planPreimage must match recoveryAsset.PostSHA256, and
+//  3. if this batch's receipt is missing, planPreimage + existing applied
+//     receipts replay to recoveryAsset.PreSHA256 and appending the sibling's
+//     reconstructed operations replays byte-for-byte to recoveryAsset.PostSHA256.
+//
+// If the active logical plan no longer owns this sibling or the plan preimage
+// is absent, it writes no applied record and returns "" so proven recovery
+// still closes without fabricating an unreplayable receipt. Any unreadable,
+// invalid, or unpersistable applied receipt returns its machine note so
+// recovery keeps the Intent active for retry.
+func recordRecoveredParallelSiblingApplied(root string, plan *atomicBatchPlan) string {
+	volumePlan := plan.volumePlan
+	if volumePlan == nil || volumePlan.recovery == nil || volumePlan.codeReceipt == nil ||
+		volumePlan.codeReceipt.LogicalPlan == "" ||
+		volumePlan.databaseReceipt != nil || len(volumePlan.databaseBindings) > 0 {
+		return ""
+	}
+	parallel, err := codebatch.LoadParallelPlan(root)
+	if err != nil || parallel == nil ||
+		parallel.LogicalPlan != volumePlan.codeReceipt.LogicalPlan ||
+		!parallel.HasSibling(volumePlan.codeReceipt.BatchID) {
+		return ""
+	}
+	code := targetByVolume(volumePlan.targets, cognition.ScopeCode)
+	if code == nil || code.Path != parallel.CodeVolumePath || code.PreSHA == "" || code.PostSHA == "" {
+		return ""
+	}
+	var recoveryAsset *atomicBatchRecoveryAsset
+	for i := range volumePlan.recovery.Assets {
+		asset := &volumePlan.recovery.Assets[i]
+		if asset.VolumeID == cognition.ScopeCode && asset.Path == parallel.CodeVolumePath {
+			recoveryAsset = asset
+			break
+		}
+	}
+	if recoveryAsset == nil || len(recoveryAsset.Preimage) == 0 ||
+		recoveryAsset.PreSHA256 != code.PreSHA || recoveryAsset.PostSHA256 != code.PostSHA ||
+		codebatch.BytesSHA256(recoveryAsset.Preimage) != recoveryAsset.PreSHA256 {
+		return ""
+	}
+	current, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(parallel.CodeVolumePath)))
+	if readErr != nil || codebatch.BytesSHA256(current) != recoveryAsset.PostSHA256 {
+		return ""
+	}
+	applied, loadErr := codebatch.LoadApplied(root, parallel)
+	if loadErr != nil {
+		return "code_parallel_applied_unreadable"
+	}
+	existingIndex := -1
+	for idx, earlier := range applied {
+		if earlier.BatchID == volumePlan.codeReceipt.BatchID {
+			if earlier.PreSHA256 != recoveryAsset.PreSHA256 || earlier.PostSHA256 != recoveryAsset.PostSHA256 {
+				return "code_parallel_applied_invalid"
+			}
+			existingIndex = idx
+			break
+		}
+	}
+	planPreimage, preErr := codebatch.LoadPreimage(root, parallel)
+	if preErr != nil {
+		return ""
+	}
+	if existingIndex >= 0 {
+		replayedPrefix, replayErr := codebatch.Replay(root, planPreimage, applied[:existingIndex+1])
+		if replayErr != nil || codebatch.BytesSHA256(replayedPrefix) != recoveryAsset.PostSHA256 {
+			return "code_parallel_applied_invalid"
+		}
+		if existingIndex < len(applied)-1 {
+			replayedAll, allErr := codebatch.Replay(root, planPreimage, applied)
+			if allErr != nil || codebatch.BytesSHA256(replayedAll) != recoveryAsset.PostSHA256 {
+				return "code_parallel_applied_invalid"
+			}
+		}
+		return ""
+	}
+	if len(applied) == 0 {
+		if parallel.PreimageSHA256 != recoveryAsset.PreSHA256 || codebatch.BytesSHA256(planPreimage) != recoveryAsset.PreSHA256 {
+			return ""
+		}
+	} else {
+		if applied[len(applied)-1].PostSHA256 != recoveryAsset.PreSHA256 {
+			return ""
+		}
+		replayedPre, replayErr := codebatch.Replay(root, planPreimage, applied)
+		if replayErr != nil || codebatch.BytesSHA256(replayedPre) != recoveryAsset.PreSHA256 {
+			return ""
+		}
+	}
+	preDoc, parseErr := index.Parse(string(recoveryAsset.Preimage))
+	if parseErr != nil {
+		return ""
+	}
+	index.ResolveRelPaths(preDoc, root)
+	sortedOutcomes := make([]*UpdateOutcome, 0, len(plan.outcomes))
+	for _, outcome := range plan.outcomes {
+		if outcome != nil && outcome.Rel != "" {
+			sortedOutcomes = append(sortedOutcomes, outcome)
+		}
+	}
+	sort.Slice(sortedOutcomes, func(i, j int) bool {
+		return sortedOutcomes[i].Rel < sortedOutcomes[j].Rel
+	})
+	operations := make([]codebatch.AppliedOperation, 0, len(sortedOutcomes))
+	for _, outcome := range sortedOutcomes {
+		oldEntry := index.FindEntry(preDoc, outcome.Rel)
+		if outcome.Removed {
+			if oldEntry == nil {
+				return ""
+			}
+			operations = append(operations, codebatch.AppliedOperation{
+				Path: outcome.Rel, Change: cognition.ImpactChangeDelete, OldEntry: oldEntry.FullLine,
+			})
+			continue
+		}
+		if outcome.NewLine == "" {
+			return ""
+		}
+		if oldEntry == nil {
+			operations = append(operations, codebatch.AppliedOperation{
+				Path: outcome.Rel, Change: cognition.ImpactChangeCreate, NewEntry: outcome.NewLine,
+			})
+		} else {
+			operations = append(operations, codebatch.AppliedOperation{
+				Path: outcome.Rel, Change: cognition.ImpactChangeUpdate, OldEntry: oldEntry.FullLine, NewEntry: outcome.NewLine,
+			})
+		}
+	}
+	receipt := codebatch.AppliedReceipt{
+		Version:     codebatch.AppliedReceiptVersion,
+		LogicalPlan: parallel.LogicalPlan,
+		BatchID:     volumePlan.codeReceipt.BatchID,
+		Order:       len(applied) + 1,
+		PreSHA256:   recoveryAsset.PreSHA256,
+		PostSHA256:  recoveryAsset.PostSHA256,
+		Operations:  operations,
+	}
+	chain := append(append([]codebatch.AppliedReceipt(nil), applied...), receipt)
+	replayedPost, replayErr := codebatch.Replay(root, planPreimage, chain)
+	if replayErr != nil || codebatch.BytesSHA256(replayedPost) != recoveryAsset.PostSHA256 {
+		return ""
+	}
+	if saveErr := codebatch.SaveApplied(root, receipt); saveErr != nil {
+		return "code_parallel_applied_persist_failed"
+	}
+	return ""
+}
+
+func findAppliedSiblingReceipt(root string, parallel *codebatch.ParallelPlan, batchID string) (*codebatch.AppliedReceipt, *Fail) {
+	applied, err := codebatch.LoadApplied(root, parallel)
+	if err != nil {
+		return nil, &Fail{
+			Code:         errWriteConflict,
+			Msg:          "code_parallel_applied_unreadable",
+			Hint:         writeMessage("entry.batch.hint.replan"),
+			ConflictKind: writeConflictPlanStale,
+		}
+	}
+	for i := range applied {
+		if applied[i].BatchID == batchID {
+			receipt := applied[i]
+			return &receipt, nil
+		}
+	}
+	return nil, nil
+}
+
+// parallelAppliedMatchesOutcomes reports whether a concurrent submission for an
+// already-applied sibling batch ID carries the exact same normalized Entry
+// mutations (or identical zero-write rebind) as the recorded applied receipt.
+func parallelAppliedMatchesOutcomes(
+	root string,
+	currentCode []byte,
+	earlier codebatch.AppliedReceipt,
+	normalized []normalizedAtomicItem,
+	outcomes []*UpdateOutcome,
+	hasDatabase bool,
+) bool {
+	if hasDatabase || len(normalized) == 0 {
+		return false
+	}
+	codeItems := make(map[string]normalizedAtomicItem, len(normalized))
+	for _, item := range normalized {
+		if item.rel == "" {
+			return false
+		}
+		codeItems[item.rel] = item
+	}
+	codeOutcomes := make(map[string]*UpdateOutcome, len(codeItems))
+	for _, outcome := range outcomes {
+		if outcome == nil {
+			continue
+		}
+		if _, ok := codeItems[outcome.Rel]; !ok {
+			return false
+		}
+		if _, dup := codeOutcomes[outcome.Rel]; dup {
+			return false
+		}
+		codeOutcomes[outcome.Rel] = outcome
+	}
+	if len(codeOutcomes) != len(codeItems) {
+		return false
+	}
+	if len(earlier.Operations) == 0 {
+		// The earlier commit was a zero-write rebind: every item kept the
+		// existing Code Volume entry untouched with no removals.
+		doc, err := index.Parse(string(currentCode))
+		if err != nil {
+			return false
+		}
+		index.ResolveRelPaths(doc, root)
+		for rel, outcome := range codeOutcomes {
+			if outcome.Removed || outcome.NewLine == "" {
+				return false
+			}
+			existing := index.FindEntry(doc, rel)
+			if existing == nil || existing.FullLine != outcome.NewLine {
+				return false
+			}
+		}
+		return true
+	}
+	opsByPath := make(map[string]codebatch.AppliedOperation, len(earlier.Operations))
+	for _, op := range earlier.Operations {
+		if _, dup := opsByPath[op.Path]; dup {
+			return false
+		}
+		opsByPath[op.Path] = op
+	}
+	if len(opsByPath) != len(codeOutcomes) {
+		return false
+	}
+	for rel, outcome := range codeOutcomes {
+		op, ok := opsByPath[rel]
+		if !ok {
+			return false
+		}
+		if outcome.Removed {
+			if op.Change != cognition.ImpactChangeDelete {
+				return false
+			}
+			continue
+		}
+		if op.Change != cognition.ImpactChangeCreate && op.Change != cognition.ImpactChangeUpdate {
+			return false
+		}
+		if outcome.NewLine == "" || op.NewEntry != outcome.NewLine {
+			return false
+		}
+	}
+	return true
+}
+
+// checkParallelSiblingAlreadyAppliedLocked rechecks under .aoci/lock whether
+// this parallel sibling batch ID was already applied by another session while
+// this call waited for the lock. An exact duplicate reports (true, nil) so the
+// caller returns idempotently with zero formal writes; any different content
+// fails closed with zero writes and a stale-plan replan hint.
+func checkParallelSiblingAlreadyAppliedLocked(
+	root string,
+	parallel *codebatch.ParallelPlan,
+	currentCode []byte,
+	plan *atomicBatchPlan,
+) (bool, *Fail) {
+	volumePlan := plan.volumePlan
+	if volumePlan == nil || volumePlan.codeReceipt == nil || volumePlan.codeReceipt.LogicalPlan == "" || volumePlan.recovery != nil {
+		return false, nil
+	}
+	earlier, fail := findAppliedSiblingReceipt(root, parallel, volumePlan.codeReceipt.BatchID)
+	if fail != nil {
+		return false, fail
+	}
+	if earlier == nil {
+		return false, nil
+	}
+	hasDatabase := volumePlan.databaseReceipt != nil || len(volumePlan.databaseBindings) > 0
+	if parallelAppliedMatchesOutcomes(root, currentCode, *earlier, plan.normalizedItems, plan.outcomes, hasDatabase) {
+		volumePlan.alreadyApplied = true
+		return true, nil
+	}
+	return false, &Fail{
+		Code:         errWriteConflict,
+		Msg:          "code_candidate_batch_already_applied",
+		Hint:         writeMessage("entry.batch.hint.replan"),
+		ConflictKind: writeConflictPlanStale,
+	}
+}
+
+// planAlreadyAppliedParallelSiblingLocked handles a sibling batch that raced
+// another session's mid-commit window, entered applyParallelSiblingUnderLock,
+// and met its own applied record under .aoci/lock. When the submission still
+// matches the issued targets and carries the exact same normalized Entries as
+// the applied record, it returns an idempotent zero-write plan; any different
+// content fails closed with code_candidate_batch_already_applied.
+func planAlreadyAppliedParallelSiblingLocked(
+	root string,
+	loaded *cognitionRepoCtx,
+	ordered []normalizedAtomicItem,
+	codeBatchID string,
+	ids codebatch.ParallelIdentities,
+	submissions []codebatch.Submission,
+	batchKey string,
+	start time.Time,
+) (*atomicBatchPlan, *Fail) {
+	if loaded == nil || loaded.set == nil {
+		return nil, nil
+	}
+	codeAsset := loaded.set.Volumes[cognition.ScopeCode]
+	if codeAsset == nil {
+		return nil, nil
+	}
+	receipt, parallel, matchErr := codebatch.ValidateParallelSubmissionLatest(root, root, codeBatchID, ids, submissions, true)
+	if matchErr != nil || parallel == nil {
+		return nil, nil
+	}
+	earlier, fail := findAppliedSiblingReceipt(root, parallel, codeBatchID)
+	if fail != nil || earlier == nil {
+		return nil, fail
+	}
+	codeContext := volumeCodeRepoContext(root, loaded)
+	outcomes := make([]*UpdateOutcome, 0, len(ordered))
+	rels := make([]string, 0, len(ordered))
+	for _, item := range ordered {
+		if item.rel == "" {
+			return nil, &Fail{Code: errWriteConflict, Msg: "code_candidate_batch_already_applied", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+		}
+		if item.remove {
+			outcomes = append(outcomes, &UpdateOutcome{Action: writeMessage("entry.write.action.remove"), Rel: item.rel, Removed: true})
+			rels = append(rels, item.rel)
+			continue
+		}
+		outcome, nextText, itemFail := prepareUpdateEntry(root, item.rel, item.newEntry, codeContext)
+		if itemFail != nil {
+			return nil, &Fail{Code: errWriteConflict, Msg: "code_candidate_batch_already_applied", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+		}
+		codeContext.text = nextText
+		codeContext.doc, _ = index.Parse(nextText)
+		index.ResolveRelPaths(codeContext.doc, root)
+		outcomes = append(outcomes, outcome)
+		rels = append(rels, item.rel)
+	}
+	if !parallelAppliedMatchesOutcomes(root, codeAsset.Raw, *earlier, ordered, outcomes, false) {
+		return nil, &Fail{Code: errWriteConflict, Msg: "code_candidate_batch_already_applied", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+	}
+	guards := map[string]cognitionGuard{}
+	if loaded.set.Root.Descriptor.Path != "" && loaded.set.Root.SHA256 != "" {
+		guards["root"] = cognitionGuard{Path: loaded.set.Root.Descriptor.Path, SHA256: loaded.set.Root.SHA256}
+	}
+	if loaded.set.Meta.Descriptor.Path != "" && loaded.set.Meta.SHA256 != "" {
+		guards[cognition.ScopeMeta] = cognitionGuard{Path: loaded.set.Meta.Descriptor.Path, SHA256: loaded.set.Meta.SHA256}
+	}
+	if dbAsset := loaded.set.Volumes[cognition.ScopeDatabase]; dbAsset != nil && dbAsset.Descriptor.Path != "" && dbAsset.SHA256 != "" {
+		guards[cognition.ScopeDatabase] = cognitionGuard{Path: dbAsset.Descriptor.Path, SHA256: dbAsset.SHA256}
+	}
+	envelope := &cognitionChangeEnvelope{
+		Volume:   cognition.ScopeCode,
+		Volumes:  []string{cognition.ScopeCode},
+		WriteSet: []string{cognition.ScopeCode},
+		guards:   guards,
+	}
+	participants := []cognitionVolumeWriteTarget{{
+		VolumeID: cognition.ScopeCode, Path: codeAsset.Descriptor.Path,
+		CurrentSHA: codeAsset.SHA256, PreSHA: codeAsset.SHA256, PostSHA: codeAsset.SHA256,
+	}}
+	paths := loaded.paths
+	paths.IndexPath = filepath.Join(root, filepath.FromSlash(codeAsset.Descriptor.Path))
+	rc := &repoCtx{cfg: loaded.cfg, paths: paths, text: string(codeAsset.Raw), bl: loaded.bl}
+	identity := cognitionVolumeTransitionIdentity(participants, false)
+	return &atomicBatchPlan{
+		outcomes: outcomes, rels: rels, normalizedItems: ordered, rc: rc,
+		indexHash: identity, finalText: identity, changeEnvelope: envelope,
+		volumePlan: &cognitionVolumeBatchPlan{
+			volumePaths:    []string{codeAsset.Descriptor.Path},
+			codeReceipt:    &receipt,
+			alreadyApplied: true,
+		},
+		batchKey: batchKey, start: start,
+	}, nil
 }

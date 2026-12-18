@@ -432,7 +432,7 @@
   "database.inventory.cached": "saved snapshot",
   "database.inventory.live": "fresh read-only snapshot",
   "database.inventory.row": "%s | %s",
-  "database.verify.incomplete_index": "PostgreSQL found an incomplete index on %s. If CREATE INDEX CONCURRENTLY is still running, wait for it to finish, then run verify again. If the build failed, drop and rebuild the invalid index. If a partitioned index is missing attachments, attach the missing partition indexes before retrying. The saved snapshot and baseline were not changed.",
+  "database.verify.incomplete_index": "PostgreSQL found an incomplete index on %s. If CREATE INDEX CONCURRENTLY, REINDEX CONCURRENTLY, or DROP INDEX CONCURRENTLY is still running, wait for it to finish and run verify again. After a failed create, drop and rebuild the invalid index. After a failed concurrent reindex, drop a _ccnew leftover and run REINDEX CONCURRENTLY again. A _ccold leftover only needs to be dropped because the rebuild succeeded. If a partitioned index is missing attachments, attach the missing partition indexes before retrying. The saved snapshot and baseline were not changed.",
   "database.inventory.source_failure": "Database evidence %s: source_status=%s error_code=%s; business_data_read=false.",
   "database.inventory.source_identity_changed": "Source namespace or identifier-case semantics differ from the accepted Baseline.",
   "database.inventory.summary": "Database evidence %s (%s): unchanged=%d new=%d changed=%d removed=%d; business_data_read=false.",

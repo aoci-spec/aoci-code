@@ -134,7 +134,8 @@ func newDatabaseVerifyCmd() *cobra.Command {
 
 func renderDatabaseVerifySourceUnavailable(cmd *cobra.Command, source dbevidence.SourceConfig, sourceErr *dbevidence.SourceError) error {
 	failure := renderDatabaseSourceFailure(cmd, source, string(dbevidence.DriftSourceUnavailable), "database_"+sourceErr.Code, ExitDrift)
-	if !flagJSON && sourceErr.Code == "unsupported_catalog_feature" && sourceErr.Op == "catalog_query_indexes_index_state" {
+	if !flagJSON && source.Engine == dbevidence.EnginePostgreSQL &&
+		sourceErr.Code == "unsupported_catalog_feature" && sourceErr.Op == "catalog_query_indexes_index_state" {
 		fmt.Fprintln(cmd.OutOrStdout(), cliMessage("database.verify.incomplete_index", sourceErr.DisplayObject()))
 	}
 	return failure

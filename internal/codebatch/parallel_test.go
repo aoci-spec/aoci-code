@@ -485,6 +485,17 @@ func TestValidateParallelSubmissionJudgesTheReplayedVolume(t *testing.T) {
 	if _, _, err := ValidateParallelSubmission(root, root, siblingB.BatchID, advanced, submissionsOf(siblingB), false); errorCode(err) != "code_candidate_plan_stale" {
 		t.Fatalf("a completed plan's siblings are stale: %v", err)
 	}
+	// A proven recovery submission (allowPostimage=true) must still validate its
+	// issued candidate receipt and live sources even when the runtime parallel
+	// plan record was removed or replaced, returning plan=nil so recovery closes
+	// without writing a bogus applied record for an absent/other plan.
+	recReceipt, recPlan, recErr := ValidateParallelSubmission(root, root, siblingB.BatchID, advanced, submissionsOf(siblingB), true)
+	if recErr != nil || recReceipt.BatchID != siblingB.BatchID || recPlan != nil {
+		t.Fatalf("recovery submission with removed parallel plan must still validate candidate receipt and return nil plan: receipt=%+v plan=%+v err=%v", recReceipt, recPlan, recErr)
+	}
+	if _, _, err := ValidateParallelSubmission(root, root, siblingB.BatchID, advanced, submissionsOf(siblingB)[:0], true); errorCode(err) != "code_candidate_batch_incomplete" {
+		t.Fatalf("recovery submission must still enforce matchSubmission even when parallel plan is absent: %v", err)
+	}
 }
 
 // Locks: a receipt's sources are current only while every target still has
@@ -517,5 +528,67 @@ func TestReceiptSourcesCurrentReadsTheTargetBytes(t *testing.T) {
 	receipt.Targets = receipt.Targets[:1]
 	if !ReceiptSourcesCurrent(root, receipt) {
 		t.Fatal("exact bytes are current")
+	}
+}
+
+func TestLoadAppliedRejectsTrailingContent(t *testing.T) {
+	root := t.TempDir()
+	preimage := []byte("#AOCI-CODE-VOLUME: 1\n")
+	ids := ParallelIdentities{
+		CompositeIdentity:   strings.Repeat("a", 64),
+		ScopePolicyIdentity: strings.Repeat("b", 64),
+		CodeVolumePath:      "aoci.code.txt",
+		CodeVolumeSHA256:    BytesSHA256(preimage),
+		RootSHA256:          strings.Repeat("c", 64),
+		MetaSHA256:          strings.Repeat("d", 64),
+	}
+	plan := NewParallelPlan(ids)
+	batchID := strings.Repeat("1", 64)
+	plan.Siblings = []string{batchID}
+	if err := SaveParallelPlan(root, plan, preimage); err != nil {
+		t.Fatalf("SaveParallelPlan: %v", err)
+	}
+	applied := AppliedReceipt{
+		Version:     AppliedReceiptVersion,
+		LogicalPlan: plan.LogicalPlan,
+		BatchID:     batchID,
+		Order:       1,
+		PreSHA256:   ids.CodeVolumeSHA256,
+		PostSHA256:  ids.CodeVolumeSHA256,
+		Operations:  []AppliedOperation{},
+	}
+	if err := SaveApplied(root, applied); err != nil {
+		t.Fatalf("SaveApplied: %v", err)
+	}
+	path := appliedPath(root, batchID)
+	baseRaw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read applied: %v", err)
+	}
+
+	// Trailing whitespace alone remains legal JSON.
+	if err := os.WriteFile(path, append(append([]byte{}, baseRaw...), []byte("  \n\t\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if loaded, err := LoadApplied(root, &plan); err != nil || len(loaded) != 1 {
+		t.Fatalf("trailing whitespace must stay valid: loaded=%+v err=%v", loaded, err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		suffix string
+	}{
+		{name: "trailing_invalid_json", suffix: "{not valid json"},
+		{name: "trailing_second_json_document", suffix: "\n{\"extra\":true}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			corrupted := append(append([]byte{}, baseRaw...), []byte(tc.suffix)...)
+			if err := os.WriteFile(path, corrupted, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadApplied(root, &plan); err == nil || errorCode(err) != "code_parallel_applied_trailing_json" {
+				t.Fatalf("expected code_parallel_applied_trailing_json for %s, got: %v", tc.name, err)
+			}
+		})
 	}
 }

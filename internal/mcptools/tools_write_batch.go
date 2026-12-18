@@ -542,6 +542,19 @@ func finishPlannedAtomicBatch(
 		return nil, fail
 	}
 
+	if plan.volumePlan != nil && plan.volumePlan.alreadyApplied {
+		return &AtomicBatchOutcome{
+			Items:               plan.outcomes,
+			Volume:              plan.volumeID(),
+			Volumes:             plan.volumeIDs(),
+			BaselineNote:        baselineNote,
+			BaselineComplete:    baselineComplete,
+			FormalWritesStarted: false,
+			AlreadyApplied:      true,
+			RecoveredCount:      len(plan.outcomes),
+		}, nil
+	}
+
 	appliedCount := len(plan.outcomes)
 	formalWritesStarted := appliedCount > 0
 	if plan.volumePlan != nil {

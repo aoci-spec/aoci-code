@@ -4563,6 +4563,52 @@ def group_l_parallel():
            f"bytes={size8}/{BUDGET} shown={len(findings8)} total={r8.get('finding_count')}/{total8} "
            f"remaining={r8.get('remaining')} by_kind={truncated8.get('by_kind')}")
 
+    # L9: two sessions submit the same sibling batch ID concurrently with
+    # different Entry text; the winner's text sticks, the loser stops with zero
+    # formal writes and replan guidance, and no recovery intent is left behind.
+    fx9 = parallel_fixture("fx-parallel-same-sibling-conflict")
+    a9, b9 = Session(fx9), Session(fx9)
+    m9, _, err9 = maintain(a9)
+    t9 = targets(m9)
+    barrier9 = threading.Barrier(2)
+    res9 = {}
+    def submit_tagged(name, sess, marker):
+        def tag(entries):
+            for item in entries:
+                base = os.path.basename(item["path"])
+                item["new_entry"] = f"{base}[CG5T]: F:{marker} owns fixture unit | R:- | A:- | S:-"
+        barrier9.wait()
+        res9[name] = submit_batch(sess, m9, mutate=tag)
+    th9 = [
+        threading.Thread(target=submit_tagged, args=("alpha", a9, "Session alpha")),
+        threading.Thread(target=submit_tagged, args=("beta", b9, "Session beta")),
+    ]
+    for th in th9: th.start()
+    for th in th9: th.join()
+    a9.close(); b9.close()
+    ra9, rb9 = res9["alpha"][0], res9["beta"][0]
+    winners9 = [(k, r) for k, r in (("Session alpha", ra9), ("Session beta", rb9)) if r.get("status") == "applied"]
+    losers9 = [(k, r) for k, r in (("Session alpha", ra9), ("Session beta", rb9)) if r.get("status") == "stopped"]
+    with open(os.path.join(fx9, "aoci.code.txt"), encoding="utf-8") as fh:
+        code9 = fh.read()
+    tx_dir9 = os.path.join(fx9, ".aoci", "transactions")
+    active_tx9 = [f for f in (os.listdir(tx_dir9) if os.path.isdir(tx_dir9) else []) if f.startswith("entries-") and f.endswith(".json")]
+    win_ok = len(winners9) == 1 and winners9[0][1].get("applied") == len(t9) and len(t9) > 0
+    lose_r = losers9[0][1] if len(losers9) == 1 else {}
+    lose_findings = " ".join(
+        str(f.get("message") or f.get("cause") or "") if isinstance(f, dict) else str(f)
+        for f in (lose_r.get("findings") or [])
+    )
+    lose_ok = (len(losers9) == 1 and lose_r.get("applied") == 0 and lose_r.get("formal_writes_started") is False
+               and "code_candidate_batch_already_applied" in lose_findings
+               and "aoci_maintain" in str(lose_r.get("next_action") or ""))
+    text_ok = win_ok and lose_ok and (winners9[0][0] in code9) and (losers9[0][0] not in code9)
+    ok = (not err9) and win_ok and lose_ok and text_ok and not active_tx9
+    record(g, "L9.same-sibling-different-text-concurrent-rejected-zero-write", "PASS" if ok else "FAIL",
+           f"alpha={ra9.get('status')}/{ra9.get('applied')}/{ra9.get('formal_writes_started')} "
+           f"beta={rb9.get('status')}/{rb9.get('applied')}/{rb9.get('formal_writes_started')} "
+           f"active_tx={len(active_tx9)} lose_msg={lose_findings[:60]} next={str(lose_r.get('next_action'))[:40]}")
+
 GROUP_RUNS = [
     ("A", group_a), ("B", group_b), ("C", group_c), ("D", group_d), ("E", group_e), ("F", group_f),
     ("N", group_n), ("F", group_f_scope), ("F", group_f_activate), ("F", group_f_ignored_tool_file),
