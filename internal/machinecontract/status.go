@@ -234,6 +234,14 @@ const (
 	OverviewFallbackDeltaRetentionUnavailable = "delta_retention_unavailable"
 )
 
+// Structural FRAS v2 field-length finding codes shared by write-candidate
+// validation and governance assessment on v1 repositories.
+const (
+	FindingCodeFRASFTooLong = "fras_f_too_long"
+	FindingCodeFRASRTooLong = "fras_r_too_long"
+	FindingCodeFRASSTooLong = "fras_s_too_long"
+)
+
 // AutoStatuses returns the canonical auto-finalization vocabulary in protocol
 // order. The returned slice is new so callers cannot mutate package state.
 func AutoStatuses() []string {

@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/index"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
@@ -91,6 +92,7 @@ func ValidateCandidate(repositoryRoot string, suppliedPlan *Plan, candidate *Lay
 		}
 	}
 	preview.ProjectedDescriptors = append([]cognition.Descriptor{}, descriptors...)
+	var effectiveBudget *cognitionbudget.Policy
 	if projected != nil {
 		preview.ProjectedCompositeIdentity = projected.CompositeIdentity
 		for _, conflict := range cognition.OwnershipConflicts(projected) {
@@ -101,6 +103,8 @@ func ValidateCandidate(repositoryRoot string, suppliedPlan *Plan, candidate *Lay
 		if configErr != nil {
 			preview.Risks = append(preview.Risks, Risk{Code: "cognition_budget_policy_invalid"})
 		} else {
+			policy := cfg.EffectiveCognitionBudget()
+			effectiveBudget = &policy
 			budget := volumegovernance.AssessProjectedBudget(cfg, projected)
 			if budget.Mode == machinecontract.BudgetModeEnforce {
 				for _, violation := range budget.Violations {
@@ -125,7 +129,7 @@ func ValidateCandidate(repositoryRoot string, suppliedPlan *Plan, candidate *Lay
 	preview.PhysicalDiff = buildPhysicalDiff(current, assets)
 	preview.LogicalDiff = buildLogicalDiff(current, projected, mapping)
 	if projected != nil {
-		sets, setRisks := resolveReviewSets(projected, current)
+		sets, setRisks := resolveReviewSets(projected, current, effectiveBudget)
 		preview.Sets = sets
 		preview.Risks = append(preview.Risks, setRisks...)
 	} else {
@@ -430,7 +434,7 @@ func reconcileMigrationMapping(mapping *SemanticMapping, projected *cognition.Se
 	return risks
 }
 
-func resolveReviewSets(projected *cognition.Set, plan *Plan) (ReviewSets, []Risk) {
+func resolveReviewSets(projected *cognition.Set, plan *Plan, budget *cognitionbudget.Policy) (ReviewSets, []Risk) {
 	candidates := make([]cognition.ImpactCandidate, 0)
 	for _, id := range []string{"code", "database"} {
 		asset := projected.Volumes[id]
@@ -445,7 +449,7 @@ func resolveReviewSets(projected *cognition.Set, plan *Plan) (ReviewSets, []Risk
 	if len(candidates) == 0 {
 		candidates = append(candidates, cognition.ImpactCandidate{Change: cognition.ImpactChangeAsset, VolumeID: "meta", OriginalCandidateIndex: 1})
 	}
-	impact, err := cognition.ResolveImpact(projected, candidates)
+	impact, err := cognition.ResolveImpactWithBudget(projected, candidates, budget)
 	if err != nil {
 		risks := make([]Risk, 0, len(impact.Findings))
 		for _, finding := range impact.Findings {

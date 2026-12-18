@@ -761,7 +761,7 @@ func handleParallelSiblingDelivery(root, serviceVersion, batchID string, include
 			for _, target := range receipt.Targets {
 				current.Targets = append(current.Targets, target.Path)
 			}
-			work := volumegovernance.CodeAuthoringWorkFor(loaded.set, facts.CodeDrift)
+			work := volumegovernance.CodeAuthoringWorkForFacts(loaded.set, facts)
 			current.BatchID = receipt.BatchID
 			projectedSiblings := append([]codebatch.Sibling{current}, others...)
 			remaining := unissuedCodeTargetCount(work.Targets, projectedSiblings)
@@ -773,7 +773,7 @@ func handleParallelSiblingDelivery(root, serviceVersion, batchID string, include
 			result.Status, result.Result, result.NextAction = autoStatusRepairRequired, volumegovernance.ResultAuthoringRequired, "author_complete_current_machine_batch"
 			databaseOutstanding := 0
 			if facts.Database.Enabled {
-				databaseOutstanding = databaseAuthoringTargetCount(facts.DatabaseCognition.Summary)
+				databaseOutstanding = databaseAuthoringTargetCountForFacts(facts)
 			}
 			result.Batch.TotalTargets, result.Batch.Included = len(work.Targets)+databaseOutstanding, len(receipt.Targets)
 			result.Batch.Remaining = remaining + databaseOutstanding

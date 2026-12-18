@@ -228,9 +228,12 @@ near_budget, warning, exceeded) and nothing else. An index may be read outside
 an Agent's context window, so its total size is never a violation in either
 mode: it never refuses an Entry Apply, a Scope Change, or an optimization pass.
 The field limits (F/R/S runes and UTF-8 bytes in v2; R/S bands in v1) are the
-only budget gates. Loading an index enforces only the structural FRAS v2 hard
-ceilings (such as F<=160 runes) and never refuses older entries for v2 per-C
-tightening.
+only budget gates. The load gate guarantees readability only (config-independent
+structural ceilings with Meta #S quota as a lower bound) and never refuses
+previously valid entries across policy transitions; structural FRAS field-length
+limits for the active policy (v1 F<=160, R<=360, S<=LimitForC(Meta); v2 C-band
+table) are enforced on write validation and reported by governance assessment
+(Verify, Check, Guide, Maintain, Overview, and terminal_proof).
 
 Under v1, the S hard limit in tokens is the greater of the S band maximum and the
 effective S rune quota for that C (the Meta declaration floored by the machine

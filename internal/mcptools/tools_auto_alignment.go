@@ -199,6 +199,7 @@ func inspectCognitionVolumeAlignmentWithSemantic(
 	parallelWave, finishSiblings := false, false
 	var codeDrift volumegovernance.Drift
 	var dbAssessment dbcognition.Assessment
+	structuralFindings := volumegovernance.AssessStructuralFRASFindings(loaded.cfg, loaded.set)
 	if code := loaded.set.Volumes["code"]; code != nil && code.Document != nil {
 		managed, managedErr := managedstate.Load(root, loaded.cfg)
 		if managedErr != nil {
@@ -222,7 +223,10 @@ func inspectCognitionVolumeAlignmentWithSemantic(
 			plan, siblings := currentParallelSiblings(root, parallelIdentities(loaded.set, managed.DesiredPolicyIdentity))
 			if plan != nil {
 				parallelWave = true
-				work := volumegovernance.CodeAuthoringWorkFor(loaded.set, drift)
+				work := volumegovernance.CodeAuthoringWorkForFacts(loaded.set, &volumegovernance.Facts{
+					CodeDrift: drift,
+					Findings:  structuralFindings,
+				})
 				unissuedOrphans := len(drift.Orphan) - len(heldParallelOrphans(plan, siblings, drift.Orphan))
 				parallelRemaining = unissuedCodeTargetCount(work.Targets, siblings) + unissuedOrphans
 				outstanding = outstandingSiblingCount(siblings)
@@ -255,6 +259,9 @@ func inspectCognitionVolumeAlignmentWithSemantic(
 		for _, warning := range managed.Warnings {
 			findings = append(findings, "warning: "+warning)
 		}
+	}
+	for _, finding := range structuralFindings {
+		findings = append(findings, finding.Code+": "+finding.Target)
 	}
 	for _, volumeID := range outcome.Volumes {
 		asset := loaded.set.Volumes[volumeID]

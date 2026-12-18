@@ -644,7 +644,12 @@ model cannot assimilate in a single delivery, so role reduction is the answer.
 Under `cognition-budget-policy/v2` (new repositories), `.aoci/config.json`'s
 `cognition_budget.fields` is the single authority for F, R, and S ceilings in
 both Unicode runes and UTF-8 bytes; starter Meta templates omit `#S quota:`,
-and any legacy `#S quota:` line is ignored by v2 budget enforcement.
+and any legacy `#S quota:` line is ignored by v2 budget enforcement. The load
+gate guarantees readability only (config-independent structural ceilings); per-policy
+structural FRAS length limits (v1 `F<=160`, `R<=360`, `S<=LimitForC(Meta)`; v2
+C-band limits) are enforced on candidate writes and reported by governance
+assessment (`verify`, `check`, `guide`, `aoci_maintain`, `aoci_overview`, and
+`terminal_proof`).
 
 Under `cognition-budget-policy/v1` (existing repositories), two declarations
 describe how long an S may be: the Meta's `#S quota` line in

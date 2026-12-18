@@ -338,7 +338,7 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 	}
 	codeWork := volumegovernance.CodeAuthoringWork{}
 	if requested[cognition.ScopeCode] {
-		codeWork = volumegovernance.CodeAuthoringWorkFor(loaded.set, facts.CodeDrift)
+		codeWork = volumegovernance.CodeAuthoringWorkForFacts(loaded.set, facts)
 	}
 
 	// Pending Observe evidence alone is no reason to withhold the batch when
@@ -520,7 +520,7 @@ func finishVolumeMaintainResult(root string, loaded *cognitionRepoCtx, result *v
 		// back, and the plan continues while either is outstanding.
 		databaseOutstanding := 0
 		if requested[cognition.ScopeDatabase] && facts.Database.Enabled {
-			databaseOutstanding = databaseAuthoringTargetCount(facts.DatabaseCognition.Summary)
+			databaseOutstanding = databaseAuthoringTargetCountForFacts(facts)
 		}
 		result.Batch.Remaining = result.CodePlan.Remaining + databaseOutstanding
 		result.Batch.ContinuationRequired = result.CodePlan.ContinuationRequired || databaseOutstanding > 0
@@ -877,7 +877,7 @@ func buildVolumeDatabaseCandidates(root string, loaded *cognitionRepoCtx, result
 	if objectLimit > capacity {
 		objectLimit = capacity
 	}
-	plan, err := dbcognition.PreparePlan(root, assessment, loaded.set, objectLimit, evidenceLimit)
+	plan, err := dbcognition.PreparePlanWithTargets(root, assessment, loaded.set, objectLimit, evidenceLimit, volumegovernance.DatabaseStructuralFRASRefs(result.Governance.Facts))
 	if err != nil {
 		return
 	}
@@ -909,9 +909,16 @@ func volumeAuthoringTargetCount(facts *volumegovernance.Facts, requested map[str
 		total += len(work.Targets)
 	}
 	if requested[cognition.ScopeDatabase] {
-		total += databaseAuthoringTargetCount(facts.DatabaseCognition.Summary)
+		total += databaseAuthoringTargetCountForFacts(facts)
 	}
 	return total
+}
+
+func databaseAuthoringTargetCountForFacts(facts *volumegovernance.Facts) int {
+	if facts == nil {
+		return 0
+	}
+	return databaseAuthoringTargetCount(facts.DatabaseCognition.Summary) + len(volumegovernance.DatabaseStructuralFRASRefs(facts))
 }
 
 func databaseAuthoringTargetCount(summary dbcognition.Summary) int {

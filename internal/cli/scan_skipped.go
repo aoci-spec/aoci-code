@@ -15,6 +15,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/managedstate"
 	"github.com/aoci-spec/aoci-code/internal/mcptools"
+	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 )
 
 // scanSkippedSources counts, at scan time, the index-role files a model will
@@ -139,6 +140,11 @@ func classifyFirstBuildSources(root string, cfg *config.Config, indexPaths []str
 			}
 			for _, object := range asset.Objects {
 				described[strings.TrimPrefix(object.CanonicalRef, "code:")] = true
+			}
+		}
+		for _, finding := range volumegovernance.AssessStructuralFRASFindings(cfg, set) {
+			if finding.Domain == cognition.ScopeCode {
+				delete(described, strings.TrimPrefix(finding.Target, "code:"))
 			}
 		}
 	}
