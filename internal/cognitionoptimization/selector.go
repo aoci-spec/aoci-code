@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
@@ -195,17 +196,70 @@ func measureCandidate(current AlignedEntry, policy cognitionbudget.Policy, quota
 	if err != nil || importance < 1 || importance > 9 {
 		return Candidate{}, fmt.Errorf("invalid C importance for %q", current.ObjectRef)
 	}
-	rBand, rOK := cognitionbudget.LimitFor(policy.R, importance)
-	sBand, sOK := cognitionbudget.LimitFor(policy.S, importance)
-	if !rOK || !sOK {
-		return Candidate{}, fmt.Errorf("missing C-band budget for %q", current.ObjectRef)
-	}
 	cost := EntryCost{
 		FTokens:     cognitionbudget.EstimateTokens([]byte(entry.F)),
 		RTokens:     cognitionbudget.EstimateTokens([]byte(entry.R)),
 		ATokens:     cognitionbudget.EstimateTokens([]byte(entry.Api)),
 		STokens:     cognitionbudget.EstimateTokens([]byte(entry.S)),
 		TotalTokens: cognitionbudget.EstimateTokens([]byte(entry.FullLine)),
+	}
+	if policy.IsV2() {
+		fBand, fOK := cognitionbudget.LimitForFieldBand(policy.Fields.F, importance)
+		rBand, rOK := cognitionbudget.LimitForFieldBand(policy.Fields.R, importance)
+		sBand, sOK := cognitionbudget.LimitForFieldBand(policy.Fields.S, importance)
+		if !fOK || !rOK || !sOK {
+			return Candidate{}, fmt.Errorf("missing C-band budget for %q", current.ObjectRef)
+		}
+		fMaxP := maxFieldPressure(entry.F, fBand)
+		rMaxP := maxFieldPressure(entry.R, rBand)
+		sMaxP := maxFieldPressure(entry.S, sBand)
+		rTargetP := targetBytePressure(entry.R, rBand)
+		sTargetP := targetBytePressure(entry.S, sBand)
+		fTargetP := targetBytePressure(entry.F, fBand)
+		rTargetTok := rBand.TargetBytes / 3
+		rMaxTok := rBand.MaxBytes / 3
+		sTargetTok := sBand.TargetBytes / 3
+		sMaxTok := sBand.MaxBytes / 3
+		fMaxOver := positiveDifference(len([]byte(entry.F)), fBand.MaxBytes) / 3
+		if fMaxP > 0 && fMaxOver == 0 {
+			fMaxOver = 1
+		}
+		rMaxOver := positiveDifference(len([]byte(entry.R)), rBand.MaxBytes) / 3
+		if rMaxP > 0 && rMaxOver == 0 {
+			rMaxOver = 1
+		}
+		sMaxOver := positiveDifference(len([]byte(entry.S)), sBand.MaxBytes) / 3
+		if sMaxP > 0 && sMaxOver == 0 {
+			sMaxOver = 1
+		}
+		rTargetOver := 0
+		if rBand.TargetBytes > 0 {
+			rTargetOver = positiveDifference(len([]byte(entry.R)), rBand.TargetBytes) / 3
+		}
+		sTargetOver := 0
+		if sBand.TargetBytes > 0 {
+			sTargetOver = positiveDifference(len([]byte(entry.S)), sBand.TargetBytes) / 3
+		}
+		return Candidate{
+			AlignedEntry:             current,
+			Importance:               importance,
+			Cost:                     cost,
+			RTargetTokens:            rTargetTok,
+			RMaxTokens:               rMaxTok,
+			STargetTokens:            sTargetTok,
+			SMaxTokens:               sMaxTok,
+			TargetOverageTokens:      rTargetOver + sTargetOver,
+			MaxOverageTokens:         fMaxOver + rMaxOver + sMaxOver,
+			TargetPressureBasisPoint: fTargetP + rTargetP + sTargetP,
+			MaxPressureBasisPoint:    fMaxP + rMaxP + sMaxP,
+			SAbsentHighImportance:    (entry.S == "" || entry.S == "-") && importance >= machinecontract.HighImportanceMinC,
+			EScaleMismatchFact:       current.EScaleMismatch,
+		}, nil
+	}
+	rBand, rOK := cognitionbudget.LimitFor(policy.R, importance)
+	sBand, sOK := cognitionbudget.LimitFor(policy.S, importance)
+	if !rOK || !sOK {
+		return Candidate{}, fmt.Errorf("missing C-band budget for %q", current.ObjectRef)
 	}
 	// The S maximum the model is told is the hard limit Apply enforces: the band
 	// floored by the Meta rune quota, never the bare band (#146).
@@ -229,6 +283,22 @@ func measureCandidate(current AlignedEntry, policy cognitionbudget.Policy, quota
 		SAbsentHighImportance:    (entry.S == "" || entry.S == "-") && importance >= machinecontract.HighImportanceMinC,
 		EScaleMismatchFact:       current.EScaleMismatch,
 	}, nil
+}
+
+func maxFieldPressure(value string, band cognitionbudget.FieldLimitBand) int64 {
+	runeP := pressureBasisPoints(utf8.RuneCountInString(value), band.MaxRunes)
+	byteP := pressureBasisPoints(len([]byte(value)), band.MaxBytes)
+	if runeP > byteP {
+		return runeP
+	}
+	return byteP
+}
+
+func targetBytePressure(value string, band cognitionbudget.FieldLimitBand) int64 {
+	if band.TargetBytes <= 0 {
+		return 0
+	}
+	return pressureBasisPoints(len([]byte(value)), band.TargetBytes)
 }
 
 func normalizeExplicitRefs(values []string) (map[string]bool, error) {

@@ -1081,12 +1081,13 @@ func budgetRepairFindings(violations []cognitionbudget.Violation, normalized []n
 		if item.rel == "" {
 			domain, path = cognition.ScopeDatabase, item.objectRef
 		}
+		expected, actual := formatBudgetViolationExpectedActual(violation)
 		findings = append(findings, cognition.RepairFinding{
 			CandidateIndex: item.originalCandidateIndex, Path: path,
 			CanonicalObjectIdentity: violation.Path, ObjectRef: violation.Path, Domain: domain,
 			Field: violation.Field, Code: "entry_field_budget_exceeded", RuleCode: "entry_field_budget_exceeded",
-			Expected: fmt.Sprintf("max_tokens=%d", violation.Maximum),
-			Actual:   fmt.Sprintf("actual_tokens=%d", violation.Actual),
+			Expected: expected,
+			Actual:   actual,
 		})
 	}
 	return findings, unmatched
@@ -1116,6 +1117,15 @@ func batchBudgetRepairFindings(loaded *cognitionRepoCtx, ordered []normalizedAto
 	return findings
 }
 
+func formatBudgetViolationExpectedActual(violation cognitionbudget.Violation) (string, string) {
+	if violation.Unit != "" {
+		return fmt.Sprintf("max_runes=%d,max_bytes=%d", violation.MaxRunes, violation.MaxBytes),
+			fmt.Sprintf("actual_runes=%d,actual_bytes=%d", violation.ActualRunes, violation.ActualBytes)
+	}
+	return fmt.Sprintf("max_tokens=%d", violation.Maximum),
+		fmt.Sprintf("actual_tokens=%d", violation.Actual)
+}
+
 // budgetViolationDetail compresses one violation that no candidate can repair into a machine fact string (the template takes strings only).
 func budgetViolationDetail(violation cognitionbudget.Violation) string {
 	detail := violation.Code
@@ -1125,7 +1135,10 @@ func budgetViolationDetail(violation cognitionbudget.Violation) string {
 	if violation.Field != "" {
 		detail += " field=" + violation.Field
 	}
-	if violation.Maximum > 0 {
+	if violation.Unit != "" {
+		detail += fmt.Sprintf(" actual_runes=%d max_runes=%d actual_bytes=%d max_bytes=%d",
+			violation.ActualRunes, violation.MaxRunes, violation.ActualBytes, violation.MaxBytes)
+	} else if violation.Maximum > 0 {
 		detail += fmt.Sprintf(" actual_tokens=%d max_tokens=%d", violation.Actual, violation.Maximum)
 	}
 	return detail

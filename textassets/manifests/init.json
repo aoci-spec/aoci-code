@@ -140,11 +140,7 @@
       "path": "templates/volume-meta.txt.tmpl",
       "description": "Stable starter Meta contract for a semantic-free empty Code Volume",
       "used_by": "internal/cli/init_volumes.go:renderInitialVolumeAssets",
-      "variables": [
-        "SQuotaDefaultCompact"
-      ],
       "protocol_tokens": [
-        "{{.SQuotaDefaultCompact}}",
         "#AOCI-META-VOLUME: 1",
         "repository-cognition-object/v2",
         "#Canonical-Tag-Authoring:",

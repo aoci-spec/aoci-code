@@ -49,8 +49,14 @@ func expectedSCoverage(t *testing.T, policy Policy, entries []sCoverageEntry) (b
 		t.Fatal(err)
 	}
 	bands = []SCoverageBand{}
-	for _, band := range normalized.S {
-		bands = append(bands, SCoverageBand{MinC: band.MinC, MaxC: band.MaxC})
+	if normalized.IsV2() && normalized.Fields != nil {
+		for _, band := range normalized.Fields.S {
+			bands = append(bands, SCoverageBand{MinC: band.MinC, MaxC: band.MaxC})
+		}
+	} else {
+		for _, band := range normalized.S {
+			bands = append(bands, SCoverageBand{MinC: band.MinC, MaxC: band.MaxC})
+		}
 	}
 	for _, entry := range entries {
 		present := entry.s != "-"
@@ -234,7 +240,7 @@ func TestFormatSCoverageBandsLabelsSingleAndRangedBands(t *testing.T) {
 // declaration raises the floor, a band raised above the quota still binds,
 // and R keeps its band untouched.
 func TestSFieldHardLimitIsFlooredByTheRuneQuota(t *testing.T) {
-	policy := DefaultPolicy(machinecontract.BudgetModeEnforce)
+	policy := DefaultV1Policy(machinecontract.BudgetModeEnforce)
 	entry := func(s string) string { return "a.go[CG9T]: F:f | R:- | A:- | S:" + s }
 	// 210 runes = 630 bytes = 210 tokens: over the C9 band (200), inside the quota (600).
 	if violations := ValidateEntry(entry(strings.Repeat("约", 210)), policy); len(violations) != 0 {
@@ -259,7 +265,7 @@ func TestSFieldHardLimitIsFlooredByTheRuneQuota(t *testing.T) {
 		t.Fatalf("a band above the quota keeps binding: %+v", violations)
 	}
 	relation := strings.TrimSuffix(strings.Repeat("code:src/r.go,", 60), ",")
-	if violations := ValidateEntry("a.go[CG9T]: F:f | R:"+relation+" | A:- | S:-", DefaultPolicy(machinecontract.BudgetModeEnforce)); len(violations) != 1 || violations[0].Field != "R" || violations[0].Maximum != 180 {
+	if violations := ValidateEntry("a.go[CG9T]: F:f | R:"+relation+" | A:- | S:-", DefaultV1Policy(machinecontract.BudgetModeEnforce)); len(violations) != 1 || violations[0].Field != "R" || violations[0].Maximum != 180 {
 		t.Fatalf("R keeps its band: %+v", violations)
 	}
 	if got := SFieldMaxTokens(FieldBand{MaxTokens: 80}, 7, nil); got != machinecontract.SQuotaMidRunes {

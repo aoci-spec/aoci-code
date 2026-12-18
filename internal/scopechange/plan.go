@@ -460,8 +460,8 @@ func Build(repositoryRoot, preparedAt string, candidates CandidateSet) (*Preview
 		projection.ProjectedWholeIndexTokens = cognitionbudget.EstimateTokensOfSize(wholeBytes - len(indexBytes) + len(projectedBytes))
 		projection.BatchDeltaTokens = projection.ProjectedWholeIndexTokens - projection.CurrentTokens
 	}
-	if len(projection.Violations) > 0 {
-		return nil, fmt.Errorf("cognition_budget_exceeded: current=%d projected=%d target=%d warning=%d max=%d delta=%d violations=%d suggested=%v",
+	if !projection.Allowed {
+		return nil, fmt.Errorf("cognition_budget_exceeded: current=%d projected=%d target=%d warning=%d max=%d delta=%d violations=%d suggested=%v; switch budget mode to observe (aoci scope budget set --mode observe && aoci scope activate), compress oversized entries via cognition_optimization, then re-enable enforce",
 			projection.CurrentTokens, projection.ProjectedWholeIndexTokens, projection.TargetTokens,
 			projection.WarningTokens, projection.MaxTokens, projection.BatchDeltaTokens, len(projection.Violations), projection.SuggestedCompression)
 	}
@@ -1424,13 +1424,36 @@ func budgetRelaxed(oldPolicy, newPolicy cognitionbudget.Policy) bool {
 		newPolicy.WholeIndex.MaxTokens > oldPolicy.WholeIndex.MaxTokens {
 		return true
 	}
+	if !oldPolicy.IsV2() && !newPolicy.IsV2() {
+		for importance := 1; importance <= 9; importance++ {
+			oldR, oldROK := cognitionbudget.LimitFor(oldPolicy.R, importance)
+			newR, newROK := cognitionbudget.LimitFor(newPolicy.R, importance)
+			oldS, oldSOK := cognitionbudget.LimitFor(oldPolicy.S, importance)
+			newS, newSOK := cognitionbudget.LimitFor(newPolicy.S, importance)
+			if !oldROK || !newROK || !oldSOK || !newSOK || newR.MaxTokens > oldR.MaxTokens || newS.MaxTokens > oldS.MaxTokens {
+				return true
+			}
+		}
+		return false
+	}
+	oldEff, oldErr := cognitionbudget.EffectiveFieldLimits(oldPolicy, nil)
+	newEff, newErr := cognitionbudget.EffectiveFieldLimits(newPolicy, nil)
+	if oldErr != nil || newErr != nil {
+		return true
+	}
 	for importance := 1; importance <= 9; importance++ {
-		oldR, oldROK := cognitionbudget.LimitFor(oldPolicy.R, importance)
-		newR, newROK := cognitionbudget.LimitFor(newPolicy.R, importance)
-		oldS, oldSOK := cognitionbudget.LimitFor(oldPolicy.S, importance)
-		newS, newSOK := cognitionbudget.LimitFor(newPolicy.S, importance)
-		if !oldROK || !newROK || !oldSOK || !newSOK || newR.MaxTokens > oldR.MaxTokens || newS.MaxTokens > oldS.MaxTokens {
-			return true
+		for _, pair := range []struct {
+			oldBands, newBands []cognitionbudget.FieldLimitBand
+		}{
+			{oldEff.F, newEff.F},
+			{oldEff.R, newEff.R},
+			{oldEff.S, newEff.S},
+		} {
+			oldB, oldOK := cognitionbudget.LimitForFieldBand(pair.oldBands, importance)
+			newB, newOK := cognitionbudget.LimitForFieldBand(pair.newBands, importance)
+			if !oldOK || !newOK || newB.MaxRunes > oldB.MaxRunes || newB.MaxBytes > oldB.MaxBytes {
+				return true
+			}
 		}
 	}
 	return false
@@ -1450,9 +1473,7 @@ func cloneFingerprints(source map[string]baseline.Fingerprint) map[string]baseli
 }
 
 func cloneBudgetPolicy(source cognitionbudget.Policy) *cognitionbudget.Policy {
-	result := source
-	result.R = append([]cognitionbudget.FieldBand{}, source.R...)
-	result.S = append([]cognitionbudget.FieldBand{}, source.S...)
+	result := cognitionbudget.Clone(source)
 	return &result
 }
 

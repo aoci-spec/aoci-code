@@ -24,7 +24,7 @@ import (
 // the default fixture lands in LegacyPolicy (observe) and never reaches the enforce refusal path.
 func activateEnforceBudget(t *testing.T, root string) {
 	t.Helper()
-	activateEnforceBudgetPolicy(t, root, cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce))
+	activateEnforceBudgetPolicy(t, root, cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeEnforce))
 }
 
 func activateEnforceBudgetPolicy(t *testing.T, root string, rawBudget cognitionbudget.Policy) {
@@ -90,7 +90,7 @@ func TestCJKSWithinRuneQuotaIsNotABudgetViolation(t *testing.T) {
 
 func TestSMaximumReportedInMaintainAndRepair(t *testing.T) {
 	root := buildManyFileVolumesRepo(t, 1)
-	activateEnforceBudget(t, root)
+	activateEnforceBudgetPolicy(t, root, cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeEnforce))
 	session := connectMCPClient(t, root)
 	response := maintainJSON(t, session, nil)
 	budget := response["governance"].(map[string]any)["budget"].(map[string]any)
@@ -151,7 +151,7 @@ func TestCustomMetaSQuotaMatchesMaintainAndApplyInAllSections(t *testing.T) {
 				meta += "\n" + quota
 			}
 			writeVolumeTestFile(t, root, "aoci.meta.txt", meta)
-			activateEnforceBudget(t, root)
+			activateEnforceBudgetPolicy(t, root, cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeEnforce))
 			session := connectMCPClient(t, root)
 			response := maintainJSON(t, session, nil)
 			budget := response["governance"].(map[string]any)["budget"].(map[string]any)
@@ -393,7 +393,7 @@ func TestRJointMixedUTF8ByteAndRuneBoundariesThroughWritePath(t *testing.T) {
 
 	t.Run("huge_custom_c9_budget_saturates_display_and_enforces_fras_runes", func(t *testing.T) {
 		root := buildManyFileVolumesRepo(t, 1)
-		policy := cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce)
+		policy := cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeEnforce)
 		hugeTokens := int(int64(1) << 62)
 		if math.MaxInt == math.MaxInt32 {
 			hugeTokens = math.MaxInt

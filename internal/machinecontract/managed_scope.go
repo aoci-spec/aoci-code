@@ -23,6 +23,7 @@ const (
 	PolicyBoundApprovalV1        = "aoci-policy-bound-approval/v1"
 
 	CognitionBudgetPolicyV1     = "cognition-budget-policy/v1"
+	CognitionBudgetPolicyV2     = "cognition-budget-policy/v2"
 	CognitionBudgetReportV1     = "cognition-budget-report/v1"
 	CognitionBudgetValidationV1 = "cognition-budget-validation/v1"
 

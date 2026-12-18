@@ -15,7 +15,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"github.com/aoci-spec/aoci-code/textassets"
 	"os"
 	"path"
@@ -114,12 +113,13 @@ func entryBudgetRepairFindings(path, identity, domain, line string, policy cogni
 			repairable = false
 			continue
 		}
+		expected, actual := formatBudgetViolationExpectedActual(violation)
 		findings = append(findings, cognition.RepairFinding{
 			Path: path, CanonicalObjectIdentity: identity, ObjectRef: identity,
 			Domain: domain, Field: violation.Field,
 			Code: violation.Code, RuleCode: violation.Code,
-			Expected: fmt.Sprintf("max_tokens=%d", violation.Maximum),
-			Actual:   fmt.Sprintf("actual_tokens=%d", violation.Actual),
+			Expected: expected,
+			Actual:   actual,
 		})
 	}
 	return findings, violations, repairable && len(findings) > 0

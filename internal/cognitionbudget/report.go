@@ -22,12 +22,17 @@ type EntryCost struct {
 }
 
 type Violation struct {
-	Code       string `json:"code"`
-	Path       string `json:"path,omitempty"`
-	Field      string `json:"field,omitempty"`
-	Importance int    `json:"importance,omitempty"`
-	Actual     int    `json:"actual_tokens"`
-	Maximum    int    `json:"max_tokens"`
+	Code        string `json:"code"`
+	Path        string `json:"path,omitempty"`
+	Field       string `json:"field,omitempty"`
+	Importance  int    `json:"importance,omitempty"`
+	Actual      int    `json:"actual_tokens"`
+	Maximum     int    `json:"max_tokens"`
+	Unit        string `json:"unit,omitempty"`
+	ActualRunes int    `json:"actual_runes,omitempty"`
+	MaxRunes    int    `json:"max_runes,omitempty"`
+	ActualBytes int    `json:"actual_bytes,omitempty"`
+	MaxBytes    int    `json:"max_bytes,omitempty"`
 }
 
 // SCoverageBand is the S-presence tally of one policy S band: how many Entries
@@ -88,6 +93,19 @@ func NewSCoverageTally(sBands []FieldBand) *SCoverageTally {
 		tally.Bands = append(tally.Bands, SCoverageBand{MinC: band.MinC, MaxC: band.MaxC})
 	}
 	return tally
+}
+
+// NewSCoverageTallyForPolicy starts an S-coverage tally matching either a v1
+// policy's S token bands or a v2 policy's unified S field limit bands.
+func NewSCoverageTallyForPolicy(policy Policy) *SCoverageTally {
+	if policy.IsV2() && policy.Fields != nil {
+		tally := &SCoverageTally{Bands: make([]SCoverageBand, 0, len(policy.Fields.S))}
+		for _, band := range policy.Fields.S {
+			tally.Bands = append(tally.Bands, SCoverageBand{MinC: band.MinC, MaxC: band.MaxC})
+		}
+		return tally
+	}
+	return NewSCoverageTally(policy.S)
 }
 
 // Add counts one Entry. An Entry whose C tag does not parse has importance 0,
@@ -296,6 +314,115 @@ func EffectiveSFieldBands(bands []FieldBand, quota *index.SQuotaThresholds) []Fi
 	return effective
 }
 
+// EffectiveLimits is the single unified projection of per-field C-banded
+// ceilings consumed by validators, authoring contracts, optimization ranking,
+// and Scope Change comparisons. Under v2 it reads policy.Fields directly and
+// ignores Meta #S quota; under v1 it preserves the legacy merged v1 rules.
+type EffectiveLimits struct {
+	Version string
+	F       []FieldLimitBand
+	R       []FieldLimitBand
+	S       []FieldLimitBand
+}
+
+// EffectiveFieldLimits projects policy into descending C-order rune/byte bands
+// for F, R, and S. quota is consulted only for v1 policies.
+func EffectiveFieldLimits(policy Policy, quota *index.SQuotaThresholds) (EffectiveLimits, error) {
+	normalized, err := Normalize(policy)
+	if err != nil {
+		return EffectiveLimits{}, err
+	}
+	if normalized.IsV2() {
+		return EffectiveLimits{
+			Version: normalized.Version,
+			F:       mergeDescendingFieldBands(normalized.Fields.F),
+			R:       mergeDescendingFieldBands(normalized.Fields.R),
+			S:       mergeDescendingFieldBands(normalized.Fields.S),
+		}, nil
+	}
+	fMax := machinecontract.ObjectFRASV2FMaxRunes
+	fBands := []FieldLimitBand{{MinC: 1, MaxC: 9, MaxRunes: fMax, MaxBytes: fMax * utf8.UTFMax}}
+	rEffective := EffectiveRFieldBands(normalized.R)
+	rBands := make([]FieldLimitBand, 0, len(rEffective))
+	for _, band := range rEffective {
+		targetBytes := band.TargetTokens * 3
+		if targetBytes > band.MaxBytes {
+			targetBytes = band.MaxBytes
+		}
+		rBands = append(rBands, FieldLimitBand{
+			MinC:        band.MinC,
+			MaxC:        band.MaxC,
+			MaxRunes:    band.MaxRunes,
+			MaxBytes:    band.MaxBytes,
+			TargetBytes: targetBytes,
+		})
+	}
+	sRaw := make([]FieldLimitBand, 0, 9)
+	for importance := 9; importance >= 1; importance-- {
+		band, ok := LimitFor(normalized.S, importance)
+		if !ok {
+			continue
+		}
+		maxRunes, _ := quota.LimitForC(importance)
+		maxTokens := SFieldMaxTokens(band, importance, quota)
+		maxBytes := tokensToMaxBytes(maxTokens)
+		targetBytes := band.TargetTokens * 3
+		if targetBytes > maxBytes {
+			targetBytes = maxBytes
+		}
+		sRaw = append(sRaw, FieldLimitBand{
+			MinC:        importance,
+			MaxC:        importance,
+			MaxRunes:    maxRunes,
+			MaxBytes:    maxBytes,
+			TargetBytes: targetBytes,
+		})
+	}
+	return EffectiveLimits{
+		Version: normalized.Version,
+		F:       fBands,
+		R:       rBands,
+		S:       mergeDescendingFieldBands(sRaw),
+	}, nil
+}
+
+func tokensToMaxBytes(maxTokens int) int {
+	if maxTokens <= 0 {
+		return 0
+	}
+	const maxSafeTokens = (1<<30 - 2) / 3
+	if maxTokens > maxSafeTokens {
+		return maxSafeTokens*3 + 2
+	}
+	return maxTokens*3 + 2
+}
+
+func mergeDescendingFieldBands(bands []FieldLimitBand) []FieldLimitBand {
+	effective := []FieldLimitBand{}
+	for importance := 9; importance >= 1; importance-- {
+		band, found := LimitForFieldBand(bands, importance)
+		if !found {
+			continue
+		}
+		last := len(effective) - 1
+		if last >= 0 && effective[last].MinC == importance+1 &&
+			effective[last].MaxRunes == band.MaxRunes &&
+			effective[last].MaxBytes == band.MaxBytes &&
+			effective[last].TargetBytes == band.TargetBytes {
+			effective[last].MinC = importance
+			continue
+		}
+		effective = append(effective, FieldLimitBand{
+			MinC:        importance,
+			MaxC:        importance,
+			MaxRunes:    band.MaxRunes,
+			MaxBytes:    band.MaxBytes,
+			TargetBytes: band.TargetBytes,
+		})
+	}
+	return effective
+}
+
 // Build measures raw as one cognition asset. A Legacy index carries its S quota
 // declaration in the header it starts with; a Code Volume carries none, and the
 // Meta-declared quota reaches the S hard limit through BuildWithSQuota.
@@ -330,7 +457,7 @@ func BuildWithSQuota(repositoryRoot string, raw []byte, policy Policy, quota *in
 	}
 	report.HeaderTokens = headerBytes / 3
 	entries := []EntryCost{}
-	coverage := NewSCoverageTally(normalized.S)
+	coverage := NewSCoverageTallyForPolicy(normalized)
 	for _, section := range doc.Sections {
 		for _, entry := range section.Entries {
 			importance := entryImportance(entry)
@@ -343,15 +470,9 @@ func BuildWithSQuota(repositoryRoot string, raw []byte, policy Policy, quota *in
 			report.RTokens += cost.RTokens
 			report.ATokens += cost.ATokens
 			report.STokens += cost.STokens
-			if band, ok := LimitFor(normalized.R, importance); ok {
-				if limit := RFieldMaxTokens(band); cost.RTokens > limit {
-					report.Violations = append(report.Violations, Violation{Code: "entry_field_budget_exceeded", Path: cost.Path, Field: "R", Importance: importance, Actual: cost.RTokens, Maximum: limit})
-				}
-			}
-			if band, ok := LimitFor(normalized.S, importance); ok {
-				if limit := SFieldMaxTokens(band, importance, quota); cost.STokens > limit {
-					report.Violations = append(report.Violations, Violation{Code: "entry_field_budget_exceeded", Path: cost.Path, Field: "S", Importance: importance, Actual: cost.STokens, Maximum: limit})
-				}
+			for _, violation := range validateEntryFields(entry, normalized, quota) {
+				violation.Path = cost.Path
+				report.Violations = append(report.Violations, violation)
 			}
 		}
 	}
@@ -480,8 +601,53 @@ func ValidateEntryWithSQuota(line string, policy Policy, quota *index.SQuotaThre
 	if !ok {
 		return []Violation{}
 	}
+	return validateEntryFields(entry, normalized, quota)
+}
+
+func validateEntryFields(entry *index.Entry, normalized Policy, quota *index.SQuotaThresholds) []Violation {
 	importance := entryImportance(entry)
 	result := []Violation{}
+	if normalized.IsV2() {
+		for _, item := range []struct {
+			name, value string
+			bands       []FieldLimitBand
+		}{
+			{"F", entry.F, normalized.Fields.F},
+			{"R", entry.R, normalized.Fields.R},
+			{"S", entry.S, normalized.Fields.S},
+		} {
+			band, found := LimitForFieldBand(item.bands, importance)
+			if !found {
+				continue
+			}
+			actualRunes := utf8.RuneCountInString(item.value)
+			actualBytes := len([]byte(item.value))
+			overRunes := actualRunes > band.MaxRunes
+			overBytes := actualBytes > band.MaxBytes
+			if !overRunes && !overBytes {
+				continue
+			}
+			unit := "runes"
+			if overRunes && overBytes {
+				unit = "runes_and_bytes"
+			} else if overBytes {
+				unit = "bytes"
+			}
+			result = append(result, Violation{
+				Code:        "entry_field_budget_exceeded",
+				Field:       item.name,
+				Importance:  importance,
+				Actual:      actualBytes / 3,
+				Maximum:     band.MaxBytes / 3,
+				Unit:        unit,
+				ActualRunes: actualRunes,
+				MaxRunes:    band.MaxRunes,
+				ActualBytes: actualBytes,
+				MaxBytes:    band.MaxBytes,
+			})
+		}
+		return result
+	}
 	for _, item := range []struct {
 		name, value string
 		bands       []FieldBand

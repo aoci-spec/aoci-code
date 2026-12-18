@@ -283,15 +283,17 @@ type ManagedScopeFacts struct {
 }
 
 type BudgetFacts struct {
-	Mode             string                      `json:"mode"`
-	Status           string                      `json:"status"`
-	WholeIndexTokens int                         `json:"whole_index_tokens"`
-	TargetTokens     int                         `json:"target_tokens"`
-	WarningTokens    int                         `json:"warning_tokens"`
-	MaxTokens        int                         `json:"max_tokens"`
-	R                []cognitionbudget.FieldBand `json:"r"`
-	S                []cognitionbudget.FieldBand `json:"s"`
-	Violations       []cognitionbudget.Violation `json:"violations"`
+	Version          string                             `json:"version,omitempty"`
+	Mode             string                             `json:"mode"`
+	Status           string                             `json:"status"`
+	WholeIndexTokens int                                `json:"whole_index_tokens"`
+	TargetTokens     int                                `json:"target_tokens"`
+	WarningTokens    int                                `json:"warning_tokens"`
+	MaxTokens        int                                `json:"max_tokens"`
+	R                []cognitionbudget.FieldBand        `json:"r,omitempty"`
+	S                []cognitionbudget.FieldBand        `json:"s,omitempty"`
+	Fields           *cognitionbudget.FieldLimitsPolicy `json:"fields,omitempty"`
+	Violations       []cognitionbudget.Violation        `json:"violations"`
 	// SCoverage and the three high-importance figures are the same S-presence
 	// facts cognitionbudget.Report carries for a Legacy index, measured here
 	// over the Code Volume: the population a cognition_optimization pass
@@ -1436,8 +1438,8 @@ func budgetExceededCause(budget BudgetFacts) string {
 // should consider them. Raising a band is a governed change, so the sequence
 // names the Scope Change it actually requires rather than only the edit command.
 func budgetExceededRepairAction(budget BudgetFacts) string {
-	return "re-author the named Entries within their C band, " +
-		"or raise the band: save what aoci scope budget show prints, with that band's max_tokens raised, as .aoci/budget-policy.json, " +
+	return "re-author the named Entries within their C band (or switch to observe, compress oversized Entries with cognition_optimization, and re-enable enforce), " +
+		"or raise the band: save what aoci scope budget show prints, with that band's limit raised, as .aoci/budget-policy.json, " +
 		"run aoci scope budget set --policy-file .aoci/budget-policy.json, " +
 		"then activate it through the same governed Scope Change sequence"
 }
@@ -1453,7 +1455,7 @@ func AssessProjectedBudget(cfg *config.Config, set *cognition.Set) BudgetFacts {
 	}
 	bytes := len(set.Root.Raw) + len(set.Meta.Raw)
 	violations := []cognitionbudget.Violation{}
-	coverage := cognitionbudget.NewSCoverageTally(policy.S)
+	coverage := cognitionbudget.NewSCoverageTallyForPolicy(policy)
 	// The Meta rune quota floors the S token limit for the projected set.
 	quota := index.ExtractSQuotaThresholds(string(set.Meta.Raw))
 	for _, id := range []string{cognition.ScopeCode, cognition.ScopeDatabase} {
@@ -1489,13 +1491,19 @@ func AssessProjectedBudget(cfg *config.Config, set *cognition.Set) BudgetFacts {
 		}
 		return violations[i].Field < violations[j].Field
 	})
-	return BudgetFacts{Mode: policy.Mode, Status: status, WholeIndexTokens: tokens,
+	facts := BudgetFacts{Version: policy.Version, Mode: policy.Mode, Status: status, WholeIndexTokens: tokens,
 		TargetTokens: policy.WholeIndex.TargetTokens, WarningTokens: policy.WholeIndex.WarningTokens,
-		MaxTokens: policy.WholeIndex.MaxTokens, R: append([]cognitionbudget.FieldBand{}, policy.R...),
-		S: cognitionbudget.EffectiveSFieldBands(policy.S, quota), Violations: violations,
+		MaxTokens: policy.WholeIndex.MaxTokens, Violations: violations,
 		SCoverage: coverage.Bands, HighImportanceEntries: coverage.HighImportanceEntries,
 		HighImportanceSAbsent:        coverage.HighImportanceSAbsent,
 		HighImportanceSAbsentPercent: coverage.HighImportanceSAbsentPercent()}
+	if policy.IsV2() {
+		facts.Fields = cognitionbudget.Clone(policy).Fields
+	} else {
+		facts.R = append([]cognitionbudget.FieldBand{}, policy.R...)
+		facts.S = cognitionbudget.EffectiveSFieldBands(policy.S, quota)
+	}
+	return facts
 }
 
 // baselineMatches judges a formal Volume against its Baseline record through

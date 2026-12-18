@@ -12,7 +12,7 @@ import (
 )
 
 func TestEffectiveSFieldBandsUsePolicyAndMetaCeilings(t *testing.T) {
-	policy := DefaultPolicy(machinecontract.BudgetModeEnforce)
+	policy := DefaultV1Policy(machinecontract.BudgetModeEnforce)
 	policy.S[len(policy.S)-1].MaxTokens = 65
 	quota := index.ExtractSQuotaThresholds("#S配额: C2<=75")
 	bands := EffectiveSFieldBands(policy.S, quota)
@@ -30,7 +30,7 @@ func TestEffectiveSFieldBandsUsePolicyAndMetaCeilings(t *testing.T) {
 }
 
 func TestEffectiveRFieldBandsMatchValidatorRunesAndBytes(t *testing.T) {
-	policy := DefaultPolicy(machinecontract.BudgetModeEnforce)
+	policy := DefaultV1Policy(machinecontract.BudgetModeEnforce)
 	bands := EffectiveRFieldBands(policy.R)
 	want := map[int][3]int{
 		9: {180, 360, 542},
@@ -103,7 +103,7 @@ func TestRFieldLimitsSaturatesLargeTokenCeilingsWithoutOverflow(t *testing.T) {
 		})
 	}
 
-	policy := DefaultPolicy(machinecontract.BudgetModeEnforce)
+	policy := DefaultV1Policy(machinecontract.BudgetModeEnforce)
 	policy.R[0].MaxTokens = hugeTokens
 	if _, err := Normalize(policy); err != nil {
 		t.Fatalf("custom huge C9 R budget must normalize cleanly: %v", err)
@@ -124,7 +124,7 @@ func budgetFixture(body string) []byte {
 }
 
 func TestValidateEnforceRejectsWithoutRewriting(t *testing.T) {
-	policy := DefaultPolicy(machinecontract.BudgetModeEnforce)
+	policy := DefaultV1Policy(machinecontract.BudgetModeEnforce)
 	policy.WholeIndex = WholeIndexPolicy{TargetTokens: 10, WarningTokens: 20, MaxTokens: 30}
 	policy.R = []FieldBand{{MinC: 1, MaxC: 9, TargetTokens: 2, MaxTokens: 3}}
 	policy.S = []FieldBand{{MinC: 1, MaxC: 9, TargetTokens: 2, MaxTokens: 3}}
@@ -183,12 +183,12 @@ func TestObserveReportsButDoesNotBlock(t *testing.T) {
 }
 
 func TestNormalizeRequiresCompleteNonOverlappingCBands(t *testing.T) {
-	policy := DefaultPolicy(machinecontract.BudgetModeEnforce)
+	policy := DefaultV1Policy(machinecontract.BudgetModeEnforce)
 	policy.R = []FieldBand{{MinC: 1, MaxC: 8, TargetTokens: 1, MaxTokens: 2}}
 	if _, err := Normalize(policy); err == nil {
 		t.Fatal("C9 budget gap accepted")
 	}
-	policy = DefaultPolicy(machinecontract.BudgetModeEnforce)
+	policy = DefaultV1Policy(machinecontract.BudgetModeEnforce)
 	policy.S = append(policy.S, FieldBand{MinC: 9, MaxC: 9, TargetTokens: 1, MaxTokens: 2})
 	if _, err := Normalize(policy); err == nil {
 		t.Fatal("overlapping C9 budget accepted")
@@ -196,7 +196,7 @@ func TestNormalizeRequiresCompleteNonOverlappingCBands(t *testing.T) {
 }
 
 func TestProjectedReportCarriesCompleteHardGateEvidence(t *testing.T) {
-	policy := DefaultPolicy(machinecontract.BudgetModeEnforce)
+	policy := DefaultV1Policy(machinecontract.BudgetModeEnforce)
 	policy.WholeIndex = WholeIndexPolicy{TargetTokens: 15, WarningTokens: 20, MaxTokens: 25}
 	policy.R = []FieldBand{{MinC: 1, MaxC: 9, TargetTokens: 2, MaxTokens: 3}}
 	policy.S = []FieldBand{{MinC: 1, MaxC: 9, TargetTokens: 2, MaxTokens: 3}}

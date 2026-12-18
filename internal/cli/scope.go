@@ -125,14 +125,16 @@ func newScopeBudgetSetCmd() *cobra.Command {
 				if readErr != nil {
 					return readErr
 				}
+				var parsed cognitionbudget.Policy
 				decoder := json.NewDecoder(strings.NewReader(string(data)))
 				decoder.DisallowUnknownFields()
-				if decodeErr := decoder.Decode(policy); decodeErr != nil {
+				if decodeErr := decoder.Decode(&parsed); decodeErr != nil {
 					return fmt.Errorf("cognition_budget_policy_invalid: %w", decodeErr)
 				}
 				if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 					return errors.New("cognition_budget_policy_invalid: trailing data after policy JSON")
 				}
+				*policy = parsed
 				return nil
 			}
 			if mode != "" {

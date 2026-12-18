@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
 
 // Under Volumes the Scope Change measures the Code Volume, where the Entries
@@ -61,11 +63,77 @@ func TestVolumesBudgetReportUsesTheMetaSQuota(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := BuildBudgetReport(root, cfg, raw, cfg.EffectiveCognitionBudget())
+	report, err := BuildBudgetReport(root, cfg, raw, cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeEnforce))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(report.Violations) != 0 {
 		t.Fatalf("an S within the Meta quota is no violation: %+v", report.Violations)
+	}
+}
+
+func TestScopeChangeV2EnforceRejectsOversizedAndObserveAllows(t *testing.T) {
+	root := buildVolumesChangeFixture(t)
+	// Put a C3 entry with F=140 ASCII (valid in v1 and loadable by cognition.Load,
+	// over v2's C4-1 F<=80 runes limit).
+	codePath := filepath.Join(root, "aoci.code.txt")
+	code, err := os.ReadFile(codePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedCode := strings.Replace(string(code), "main.go[CD9S]: F:Runs the fixture", "main.go[CD3S]: F:"+strings.Repeat("a", 140), 1)
+	if updatedCode == string(code) {
+		// Fall back to replacing any main.go entry line.
+		lines := strings.Split(string(code), "\n")
+		for i, line := range lines {
+			if strings.HasPrefix(line, "main.go[") {
+				lines[i] = "main.go[CD3S]: F:" + strings.Repeat("a", 140) + " | R:- | A:- | S:-"
+				break
+			}
+		}
+		updatedCode = strings.Join(lines, "\n")
+	}
+	writeChangeFixture(t, root, "aoci.code.txt", updatedCode)
+	// Re-stamp aoci.code.txt in Baseline so the fixture starts aligned on v1.
+	state, ok, err := baseline.Load(root)
+	if err != nil || !ok {
+		t.Fatalf("load baseline: ok=%v err=%v", ok, err)
+	}
+	fp, err := baseline.HashFile(codePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Files["aoci.code.txt"] = fp
+	if err := baseline.Save(root, state); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switching desired budget to v2 enforce must fail with observe+optimization guidance.
+	if err := config.MutateCognitionBudget(root, func(p *cognitionbudget.Policy) error {
+		*p = cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(root, authorizationTestTime, emptyCandidateSet()); err == nil ||
+		!strings.Contains(err.Error(), "cognition_budget_exceeded") ||
+		!strings.Contains(err.Error(), "observe") ||
+		!strings.Contains(err.Error(), "cognition_optimization") {
+		t.Fatalf("v2 enforce activation with oversized C3 F must fail with observe+optimization guidance, got: %v", err)
+	}
+
+	// Switching desired budget to v2 observe must succeed so the operator can run cognition_optimization.
+	if err := config.MutateCognitionBudget(root, func(p *cognitionbudget.Policy) error {
+		*p = cognitionbudget.DefaultPolicy(machinecontract.BudgetModeObserve)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := Build(root, authorizationTestTime, emptyCandidateSet())
+	if err != nil {
+		t.Fatalf("v2 observe activation must be allowed with existing oversized entries: %v", err)
+	}
+	if len(preview.Plan.WholeIndexAfter.Violations) == 0 {
+		t.Fatalf("v2 observe report must still surface the F violation for optimization")
 	}
 }
