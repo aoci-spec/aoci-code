@@ -1,0 +1,727 @@
+package mcptools
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aoci-spec/aoci-code/internal/baseline"
+	"github.com/aoci-spec/aoci-code/internal/codebatch"
+	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/ledger"
+)
+
+func codeBatchArgumentsWithSummary(plan *codebatch.Plan, summary string) map[string]any {
+	entries := make([]map[string]any, 0, len(plan.Candidates))
+	for _, candidate := range plan.Candidates {
+		entries = append(entries, map[string]any{
+			"path":          candidate.Path,
+			"source_sha256": candidate.SourceSHA256,
+			"candidate_id":  candidate.CandidateID,
+			"new_entry": filepath.Base(candidate.Path) +
+				"[CD5S]: F:" + summary + " | R:- | A:- | S:Keep the fixture deterministic",
+		})
+	}
+	return map[string]any{"code_batch_id": plan.BatchID, "entries": entries}
+}
+
+func activeEntriesRecoveryFiles(t *testing.T, root string) []string {
+	t.Helper()
+	dir := filepath.Dir(atomicBatchRecoveryPath(root, "probe"))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		t.Fatal(err)
+	}
+	var active []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "entries-") && strings.HasSuffix(e.Name(), ".json") {
+			active = append(active, e.Name())
+		}
+	}
+	return active
+}
+
+// TestParallelSiblingSameBatchDifferentTextRejectedZeroWrite verifies that when
+// two sessions concurrently submit the SAME parallel sibling batch ID with
+// different Entry text, the first committer wins and the second is rejected
+// with zero formal writes, leaving Code Volume, Baseline, and recovery intents
+// untouched.
+func TestParallelSiblingSameBatchDifferentTextRejectedZeroWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		midCommit bool
+	}{
+		{name: "pre_lock_overlap", midCommit: false},
+		{name: "mid_commit_overlap", midCommit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, sibA, _ := buildCreateOnlyParallelSiblingFixture(t, false)
+			sessionA := connectMCPClient(t, root)
+			sessionB := connectMCPClient(t, root)
+
+			argsA := codeBatchArgumentsWithSummary(wireCodePlan(sibA), "implement session alpha behavior")
+			argsB := codeBatchArgumentsWithSummary(wireCodePlan(sibA), "implement session beta behavior")
+
+			aPaused := make(chan struct{})
+			releaseA := make(chan struct{})
+			var hookMu sync.Mutex
+			pausedOnce := false
+			var codeBeforeB, baselineBeforeB []byte
+			if tc.midCommit {
+				origSave := saveAtomicBaseline
+				saveAtomicBaseline = func(dir string, state *baseline.Baseline) error {
+					if dir == root {
+						hookMu.Lock()
+						shouldPause := !pausedOnce
+						if shouldPause {
+							pausedOnce = true
+						}
+						hookMu.Unlock()
+						if shouldPause {
+							close(aPaused)
+							select {
+							case <-releaseA:
+							case <-time.After(15 * time.Second):
+							}
+						}
+					}
+					return origSave(dir, state)
+				}
+				t.Cleanup(func() { saveAtomicBaseline = origSave })
+			} else {
+				origBefore := beforeVolumeBatchCommitLocked
+				beforeVolumeBatchCommitLocked = func(dir string) {
+					if dir != root {
+						return
+					}
+					hookMu.Lock()
+					shouldPause := !pausedOnce
+					if shouldPause {
+						pausedOnce = true
+					}
+					hookMu.Unlock()
+					if shouldPause {
+						close(aPaused)
+						select {
+						case <-releaseA:
+						case <-time.After(15 * time.Second):
+						}
+						return
+					}
+					// Session B just acquired the lock after session A finished:
+					// capture exact bytes of aoci.code.txt and .aoci/baseline.json.
+					cBytes, _ := os.ReadFile(filepath.Join(root, "aoci.code.txt"))
+					bBytes, _ := os.ReadFile(filepath.Join(root, ".aoci", "baseline.json"))
+					hookMu.Lock()
+					codeBeforeB = cBytes
+					baselineBeforeB = bBytes
+					hookMu.Unlock()
+				}
+				t.Cleanup(func() { beforeVolumeBatchCommitLocked = origBefore })
+			}
+
+			aDone := make(chan autoResult, 1)
+			go func() {
+				aDone <- applyVolumeBatch(t, sessionA, argsA)
+			}()
+
+			select {
+			case <-aPaused:
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for session A to hold lock")
+			}
+
+			bDone := make(chan autoResult, 1)
+			go func() {
+				bDone <- applyVolumeBatch(t, sessionB, argsB)
+			}()
+
+			// Wait briefly so session B passes pre-lock planning and queues on .aoci/lock.
+			select {
+			case earlyB := <-bDone:
+				close(releaseA)
+				<-aDone
+				t.Fatalf("session B returned before session A released lock: %+v", earlyB)
+			case <-time.After(250 * time.Millisecond):
+				close(releaseA)
+			}
+
+			resA := <-aDone
+			resB := <-bDone
+
+			if resA.Status != autoStatusApplied || resA.Applied != len(sibA.Candidates) {
+				t.Fatalf("session A must apply cleanly: %+v", resA)
+			}
+			if resB.Status != autoStatusStopped || resB.Applied != 0 || resB.FormalWritesStarted {
+				t.Fatalf("session B must stop with zero formal writes, got status=%s applied=%d formal_writes_started=%v findings=%+v next_action=%q",
+					resB.Status, resB.Applied, resB.FormalWritesStarted, resB.Findings, resB.NextAction)
+			}
+			foundAlreadyApplied := false
+			for _, f := range resB.Findings {
+				if strings.Contains(f.Message, "code_candidate_batch_already_applied") {
+					foundAlreadyApplied = true
+				}
+			}
+			if !foundAlreadyApplied {
+				t.Fatalf("expected code_candidate_batch_already_applied finding, got %+v", resB.Findings)
+			}
+			if want := writeMessage("entry.batch.next_action.concurrent_plan_stale"); resB.NextAction != want {
+				t.Fatalf("expected replan next_action %q, got %q", want, resB.NextAction)
+			}
+
+			codeAfter := volumeFileText(t, root, "aoci.code.txt")
+			if !strings.Contains(codeAfter, "implement session alpha behavior") {
+				t.Fatalf("expected session A text to remain in aoci.code.txt:\n%s", codeAfter)
+			}
+			if strings.Contains(codeAfter, "implement session beta behavior") {
+				t.Fatalf("session B text must NOT overwrite session A in aoci.code.txt:\n%s", codeAfter)
+			}
+			if active := activeEntriesRecoveryFiles(t, root); len(active) != 0 {
+				t.Fatalf("expected no lingering recovery intent, got %v", active)
+			}
+
+			if len(codeBeforeB) > 0 {
+				gotCode, err := os.ReadFile(filepath.Join(root, "aoci.code.txt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(gotCode, codeBeforeB) {
+					t.Fatalf("aoci.code.txt changed after session A finished")
+				}
+				gotBaseline, err := os.ReadFile(filepath.Join(root, ".aoci", "baseline.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(gotBaseline, baselineBeforeB) {
+					t.Fatalf(".aoci/baseline.json changed after session A finished")
+				}
+			}
+		})
+	}
+}
+
+// TestParallelSiblingSameBatchIdenticalTextConcurrentIdempotent verifies that
+// two concurrent sessions submitting the exact same parallel sibling batch ID
+// and identical Entry text succeed idempotently: the second performs zero
+// formal writes, leaves Code Volume and Baseline unchanged, and leaves no
+// recovery intent behind.
+func TestParallelSiblingSameBatchIdenticalTextConcurrentIdempotent(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		midCommit bool
+	}{
+		{name: "pre_lock_overlap", midCommit: false},
+		{name: "mid_commit_overlap", midCommit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, sibA, _ := buildCreateOnlyParallelSiblingFixture(t, false)
+			sessionA := connectMCPClient(t, root)
+			sessionB := connectMCPClient(t, root)
+
+			args := codeBatchArgumentsWithSummary(wireCodePlan(sibA), "implement shared identical behavior")
+
+			aPaused := make(chan struct{})
+			releaseA := make(chan struct{})
+			var hookMu sync.Mutex
+			pausedOnce := false
+			var codeBeforeB, baselineBeforeB []byte
+			if tc.midCommit {
+				origSave := saveAtomicBaseline
+				saveAtomicBaseline = func(dir string, state *baseline.Baseline) error {
+					if dir == root {
+						hookMu.Lock()
+						shouldPause := !pausedOnce
+						if shouldPause {
+							pausedOnce = true
+						}
+						hookMu.Unlock()
+						if shouldPause {
+							close(aPaused)
+							select {
+							case <-releaseA:
+							case <-time.After(15 * time.Second):
+							}
+						}
+					}
+					return origSave(dir, state)
+				}
+				t.Cleanup(func() { saveAtomicBaseline = origSave })
+			} else {
+				origBefore := beforeVolumeBatchCommitLocked
+				beforeVolumeBatchCommitLocked = func(dir string) {
+					if dir != root {
+						return
+					}
+					hookMu.Lock()
+					shouldPause := !pausedOnce
+					if shouldPause {
+						pausedOnce = true
+					}
+					hookMu.Unlock()
+					if shouldPause {
+						close(aPaused)
+						select {
+						case <-releaseA:
+						case <-time.After(15 * time.Second):
+						}
+						return
+					}
+					// Session B just acquired the lock after session A finished:
+					// capture exact bytes of aoci.code.txt and .aoci/baseline.json.
+					cBytes, _ := os.ReadFile(filepath.Join(root, "aoci.code.txt"))
+					bBytes, _ := os.ReadFile(filepath.Join(root, ".aoci", "baseline.json"))
+					hookMu.Lock()
+					codeBeforeB = cBytes
+					baselineBeforeB = bBytes
+					hookMu.Unlock()
+				}
+				t.Cleanup(func() { beforeVolumeBatchCommitLocked = origBefore })
+			}
+
+			aDone := make(chan autoResult, 1)
+			go func() {
+				aDone <- applyVolumeBatch(t, sessionA, args)
+			}()
+
+			select {
+			case <-aPaused:
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for session A to hold lock")
+			}
+
+			bDone := make(chan autoResult, 1)
+			go func() {
+				bDone <- applyVolumeBatch(t, sessionB, args)
+			}()
+
+			select {
+			case earlyB := <-bDone:
+				close(releaseA)
+				<-aDone
+				t.Fatalf("session B returned before session A released lock: %+v", earlyB)
+			case <-time.After(250 * time.Millisecond):
+				close(releaseA)
+			}
+
+			resA := <-aDone
+			resB := <-bDone
+
+			if resA.Status != autoStatusApplied || resA.Applied != len(sibA.Candidates) {
+				t.Fatalf("session A must apply cleanly: %+v", resA)
+			}
+			if resB.Status != autoStatusApplied || resB.Applied != 0 || resB.FormalWritesStarted || resB.Metrics.DuplicateApplies != 1 {
+				t.Fatalf("session B exact concurrent duplicate must be idempotent zero-write, got status=%s applied=%d formal=%v dup=%d findings=%+v",
+					resB.Status, resB.Applied, resB.FormalWritesStarted, resB.Metrics.DuplicateApplies, resB.Findings)
+			}
+			if active := activeEntriesRecoveryFiles(t, root); len(active) != 0 {
+				t.Fatalf("expected no lingering recovery intent, got %v", active)
+			}
+			codeAfter := volumeFileText(t, root, "aoci.code.txt")
+			if !strings.Contains(codeAfter, "implement shared identical behavior") {
+				t.Fatalf("expected shared text in aoci.code.txt:\n%s", codeAfter)
+			}
+			if len(codeBeforeB) > 0 {
+				if !bytes.Equal([]byte(codeAfter), codeBeforeB) {
+					t.Fatalf("aoci.code.txt changed on identical duplicate")
+				}
+				gotBaseline, err := os.ReadFile(filepath.Join(root, ".aoci", "baseline.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(gotBaseline, baselineBeforeB) {
+					t.Fatalf(".aoci/baseline.json changed on identical duplicate")
+				}
+			}
+		})
+	}
+}
+
+// TestParallelSiblingCrashRecoveryIntentStillCompletes verifies that an active
+// Recovery Intent for a parallel sibling batch still completes and archives
+// cleanly both when the crash occurred before applied-<batch>.json and when it
+// occurred after applied-<batch>.json was persisted.
+func TestParallelSiblingCrashRecoveryIntentStillCompletes(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		failAtLedgerStep bool
+	}{
+		{name: "crash_after_volume_before_baseline_and_applied", failAtLedgerStep: false},
+		{name: "crash_after_applied_before_archive", failAtLedgerStep: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, sibA, _ := buildCreateOnlyParallelSiblingFixture(t, false)
+			session := connectMCPClient(t, root)
+			args := codeBatchArgumentsWithSummary(wireCodePlan(sibA), "implement crash recovery behavior")
+
+			if !tc.failAtLedgerStep {
+				origSave := saveAtomicBaseline
+				failedOnce := false
+				saveAtomicBaseline = func(dir string, state *baseline.Baseline) error {
+					if dir == root && !failedOnce {
+						failedOnce = true
+						return errors.New("injected baseline failure")
+					}
+					return origSave(dir, state)
+				}
+				t.Cleanup(func() { saveAtomicBaseline = origSave })
+			} else {
+				cfg, err := config.LoadBase(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.LedgerEnabled = true
+				if err := config.Save(root, cfg); err != nil {
+					t.Fatal(err)
+				}
+				origLedger := ensureVolumeLedger
+				failedOnce := false
+				ensureVolumeLedger = func(dir string, enabled bool, event ledger.Event) error {
+					if dir == root && !failedOnce {
+						failedOnce = true
+						return errors.New("injected ledger failure after applied receipt")
+					}
+					return origLedger(dir, enabled, event)
+				}
+				t.Cleanup(func() { ensureVolumeLedger = origLedger })
+			}
+
+			first := applyVolumeBatch(t, session, args)
+			if first.Status != autoStatusStopped || !first.FormalWritesStarted {
+				t.Fatalf("expected stopped with formal_writes_started=true on injected crash: %+v", first)
+			}
+			if active := activeEntriesRecoveryFiles(t, root); len(active) != 1 {
+				t.Fatalf("expected 1 active recovery intent, got %v", active)
+			}
+			if tc.failAtLedgerStep {
+				appliedFile := filepath.Join(root, ".aoci", "drafts", "code-cognition", "applied-"+sibA.CodePlan.BatchID+".json")
+				if _, err := os.Stat(appliedFile); err != nil {
+					t.Fatalf("expected applied-%s.json to exist before ledger crash: %v", sibA.CodePlan.BatchID, err)
+				}
+			}
+
+			// Exact retry must complete recovery and archive the intent.
+			recovered := applyVolumeBatch(t, session, args)
+			if recovered.Status != autoStatusApplied {
+				t.Fatalf("expected recovery retry to succeed, got: %+v", recovered)
+			}
+			if active := activeEntriesRecoveryFiles(t, root); len(active) != 0 {
+				t.Fatalf("expected recovery intent to be archived, got %v", active)
+			}
+			if !strings.Contains(volumeFileText(t, root, "aoci.code.txt"), "implement crash recovery behavior") {
+				t.Fatalf("expected recovered text in aoci.code.txt")
+			}
+		})
+	}
+}
+
+// TestParallelSiblingZeroWriteRebindConcurrentConflict verifies both directions
+// of zero-write rebind concurrency on the same sibling batch ID:
+//  1. A writes updated text (L0->L1), concurrent B submits unchanged text (L0->L0):
+//     B enters reconcileCognitionVolumeBatchLocked and must be rejected zero-write.
+//  2. A submits unchanged text (L0->L0, zero-write applied record), concurrent B
+//     submits updated text (L0->L1): B enters commitCognitionVolumeBatchLocked with
+//     currentSHA == code.PreSHA and must be rejected zero-write.
+//  3. Both A and B submit unchanged text (L0->L0): B is idempotent zero-write.
+func TestParallelSiblingZeroWriteRebindConcurrentConflict(t *testing.T) {
+	setupUpdateSiblings := func(t *testing.T) (string, volumeMaintainResult) {
+		t.Helper()
+		root, sibA, sibB := buildCreateOnlyParallelSiblingFixture(t, false)
+		session := connectMCPClient(t, root)
+		// Apply initial create batches so files have entries in aoci.code.txt.
+		if res := applyVolumeBatch(t, session, codeBatchArgumentsWithSummary(wireCodePlan(sibA), "initial entry summary")); res.Status != autoStatusApplied {
+			t.Fatalf("setup apply A failed: %+v", res)
+		}
+		if res := applyVolumeBatch(t, session, codeBatchArgumentsWithSummary(wireCodePlan(sibB), "initial entry summary")); res.Status != autoStatusApplied {
+			t.Fatalf("setup apply B failed: %+v", res)
+		}
+		// Finish any remaining files until aligned.
+		for range 10 {
+			m := maintainVolumeBatch(t, session)
+			if m.Aligned {
+				break
+			}
+			if res := applyVolumeBatch(t, session, codeBatchArgumentsWithSummary(wireCodePlan(m), "initial entry summary")); res.Status != autoStatusApplied {
+				t.Fatalf("setup align apply failed: %+v", res)
+			}
+		}
+		// Touch all 8 pkg files so Maintain issues a parallel plan of update siblings.
+		for i := 1; i <= 8; i++ {
+			writeVolumeTestFile(t, root, filepath.ToSlash(filepath.Join("pkg", "f00"+string(rune('0'+i))+".go")),
+				"package pkg\n// touched\nfunc F00"+string(rune('0'+i))+"() int { return "+string(rune('0'+i))+" }\n")
+		}
+		updateSibA := maintainVolumeBatch(t, session)
+		if updateSibA.CodePlan == nil || updateSibA.CodePlan.LogicalPlan == "" || len(updateSibA.CodePlan.Siblings) == 0 {
+			t.Fatalf("expected parallel update plan with siblings, got: %#v", updateSibA.CodePlan)
+		}
+		return root, updateSibA
+	}
+
+	t.Run("write_wins_over_concurrent_zero_write_rebind", func(t *testing.T) {
+		root, sib := setupUpdateSiblings(t)
+		sessionA := connectMCPClient(t, root)
+		sessionB := connectMCPClient(t, root)
+		argsWrite := codeBatchArgumentsWithSummary(wireCodePlan(sib), "updated alpha summary")
+		argsUnchanged := codeBatchArgumentsWithSummary(wireCodePlan(sib), "initial entry summary")
+
+		aPaused := make(chan struct{})
+		releaseA := make(chan struct{})
+		var hookMu sync.Mutex
+		pausedOnce := false
+		origBefore := beforeVolumeBatchCommitLocked
+		beforeVolumeBatchCommitLocked = func(dir string) {
+			if dir != root {
+				return
+			}
+			hookMu.Lock()
+			shouldPause := !pausedOnce
+			if shouldPause {
+				pausedOnce = true
+			}
+			hookMu.Unlock()
+			if shouldPause {
+				close(aPaused)
+				select {
+				case <-releaseA:
+				case <-time.After(15 * time.Second):
+				}
+			}
+		}
+		t.Cleanup(func() { beforeVolumeBatchCommitLocked = origBefore })
+
+		aDone := make(chan autoResult, 1)
+		go func() { aDone <- applyVolumeBatch(t, sessionA, argsWrite) }()
+		<-aPaused
+
+		bDone := make(chan autoResult, 1)
+		go func() { bDone <- applyVolumeBatch(t, sessionB, argsUnchanged) }()
+		time.Sleep(250 * time.Millisecond)
+		close(releaseA)
+
+		resA, resB := <-aDone, <-bDone
+		if resA.Status != autoStatusApplied {
+			t.Fatalf("session A write must apply: %+v", resA)
+		}
+		if resB.Status != autoStatusStopped || resB.FormalWritesStarted {
+			t.Fatalf("session B unchanged rebind with different text must stop zero-write: %+v", resB)
+		}
+		if !strings.Contains(volumeFileText(t, root, "aoci.code.txt"), "updated alpha summary") {
+			t.Fatalf("expected session A updated text to remain")
+		}
+	})
+
+	t.Run("zero_write_rebind_wins_over_concurrent_write", func(t *testing.T) {
+		root, sib := setupUpdateSiblings(t)
+		sessionA := connectMCPClient(t, root)
+		sessionB := connectMCPClient(t, root)
+		argsUnchanged := codeBatchArgumentsWithSummary(wireCodePlan(sib), "initial entry summary")
+		argsWrite := codeBatchArgumentsWithSummary(wireCodePlan(sib), "updated beta summary")
+
+		aPaused := make(chan struct{})
+		releaseA := make(chan struct{})
+		var hookMu sync.Mutex
+		pausedOnce := false
+		origBefore := beforeVolumeBatchCommitLocked
+		beforeVolumeBatchCommitLocked = func(dir string) {
+			if dir != root {
+				return
+			}
+			hookMu.Lock()
+			shouldPause := !pausedOnce
+			if shouldPause {
+				pausedOnce = true
+			}
+			hookMu.Unlock()
+			if shouldPause {
+				close(aPaused)
+				select {
+				case <-releaseA:
+				case <-time.After(15 * time.Second):
+				}
+			}
+		}
+		t.Cleanup(func() { beforeVolumeBatchCommitLocked = origBefore })
+
+		aDone := make(chan autoResult, 1)
+		go func() { aDone <- applyVolumeBatch(t, sessionA, argsUnchanged) }()
+		<-aPaused
+
+		bDone := make(chan autoResult, 1)
+		go func() { bDone <- applyVolumeBatch(t, sessionB, argsWrite) }()
+		time.Sleep(250 * time.Millisecond)
+		close(releaseA)
+
+		resA, resB := <-aDone, <-bDone
+		if resA.Status != autoStatusApplied {
+			t.Fatalf("session A zero-write rebind must apply: %+v", resA)
+		}
+		if resB.Status != autoStatusStopped || resB.FormalWritesStarted {
+			t.Fatalf("session B write over applied zero-write rebind must stop zero-write: %+v", resB)
+		}
+		codeAfter := volumeFileText(t, root, "aoci.code.txt")
+		if strings.Contains(codeAfter, "updated beta summary") {
+			t.Fatalf("session B text must NOT overwrite applied zero-write rebind:\n%s", codeAfter)
+		}
+		if active := activeEntriesRecoveryFiles(t, root); len(active) != 0 {
+			t.Fatalf("expected no lingering recovery intent, got %v", active)
+		}
+	})
+
+	t.Run("identical_zero_write_rebinds_are_idempotent", func(t *testing.T) {
+		root, sib := setupUpdateSiblings(t)
+		sessionA := connectMCPClient(t, root)
+		sessionB := connectMCPClient(t, root)
+		argsUnchanged := codeBatchArgumentsWithSummary(wireCodePlan(sib), "initial entry summary")
+
+		aPaused := make(chan struct{})
+		releaseA := make(chan struct{})
+		var hookMu sync.Mutex
+		pausedOnce := false
+		origBefore := beforeVolumeBatchCommitLocked
+		beforeVolumeBatchCommitLocked = func(dir string) {
+			if dir != root {
+				return
+			}
+			hookMu.Lock()
+			shouldPause := !pausedOnce
+			if shouldPause {
+				pausedOnce = true
+			}
+			hookMu.Unlock()
+			if shouldPause {
+				close(aPaused)
+				select {
+				case <-releaseA:
+				case <-time.After(15 * time.Second):
+				}
+			}
+		}
+		t.Cleanup(func() { beforeVolumeBatchCommitLocked = origBefore })
+
+		aDone := make(chan autoResult, 1)
+		go func() { aDone <- applyVolumeBatch(t, sessionA, argsUnchanged) }()
+		<-aPaused
+
+		bDone := make(chan autoResult, 1)
+		go func() { bDone <- applyVolumeBatch(t, sessionB, argsUnchanged) }()
+		time.Sleep(250 * time.Millisecond)
+		close(releaseA)
+
+		resA, resB := <-aDone, <-bDone
+		if resA.Status != autoStatusApplied || resB.Status != autoStatusApplied || resB.FormalWritesStarted || resB.Metrics.DuplicateApplies != 1 {
+			t.Fatalf("expected both identical zero-write rebinds to succeed idempotently: A=%+v B=%+v", resA, resB)
+		}
+		if active := activeEntriesRecoveryFiles(t, root); len(active) != 0 {
+			t.Fatalf("expected no lingering recovery intent, got %v", active)
+		}
+		beforeBytes, _ := os.ReadFile(filepath.Join(root, "aoci.code.txt"))
+		if !bytes.Contains(beforeBytes, []byte("initial entry summary")) {
+			t.Fatalf("expected initial entry summary in aoci.code.txt")
+		}
+	})
+}
+
+// TestParallelSiblingSameBatchAfterInterveningSibling verifies that when
+// session A applies sibling 1, another sibling 2 lands next (advancing the
+// Code Volume digest), and session B (which planned sibling 1 before session A)
+// finally acquires the lock, the under-lock check still finds sibling 1's
+// applied receipt in apply order: different text is rejected zero-write and
+// identical text returns idempotently zero-write.
+func TestParallelSiblingSameBatchAfterInterveningSibling(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		sameText  bool
+		summaryB  string
+		wantApply bool
+	}{
+		{name: "different_text_rejected_zero_write", sameText: false, summaryB: "intervening beta text", wantApply: false},
+		{name: "identical_text_idempotent_zero_write", sameText: true, summaryB: "intervening alpha text", wantApply: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, sib1, sib2 := buildCreateOnlyParallelSiblingFixture(t, false)
+			sessionA := connectMCPClient(t, root)
+			sessionB := connectMCPClient(t, root)
+
+			argsA := codeBatchArgumentsWithSummary(wireCodePlan(sib1), "intervening alpha text")
+			args2 := codeBatchArgumentsWithSummary(wireCodePlan(sib2), "intervening sibling two text")
+			argsB := codeBatchArgumentsWithSummary(wireCodePlan(sib1), tc.summaryB)
+
+			// Plan session B against the preimage BEFORE session A or sibling 2 apply.
+			planB, fail := planUpdateEntriesAtomicWithBatches(root, atomicItemsFromArgs(t, argsB), false, explicitVolumeBatchIDs{Code: sib1.CodePlan.BatchID})
+			if fail != nil {
+				t.Fatalf("pre-lock plan B failed: %+v", fail)
+			}
+
+			// Session A applies sibling 1, then sibling 2 applies cleanly.
+			if res := applyVolumeBatch(t, sessionA, argsA); res.Status != autoStatusApplied {
+				t.Fatalf("sibling 1 apply failed: %+v", res)
+			}
+			if res := applyVolumeBatch(t, sessionA, args2); res.Status != autoStatusApplied {
+				t.Fatalf("sibling 2 apply failed: %+v", res)
+			}
+			_ = sessionB
+			codeBefore, err := os.ReadFile(filepath.Join(root, "aoci.code.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			blBefore, err := os.ReadFile(filepath.Join(root, ".aoci", "baseline.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Now commit session B's pre-planned batch under .aoci/lock.
+			outcome, commitFail := finishPlannedAtomicBatch(root, "agent", planB, false, false, time.Now())
+			if tc.wantApply {
+				if commitFail != nil || outcome == nil || !outcome.AlreadyApplied || outcome.AppliedCount != 0 || outcome.FormalWritesStarted || !outcome.BaselineComplete {
+					t.Fatalf("expected idempotent zero-write outcome, got outcome=%+v fail=%+v", outcome, commitFail)
+				}
+			} else {
+				if commitFail == nil || commitFail.Code != errWriteConflict || commitFail.Msg != "code_candidate_batch_already_applied" || commitFail.ConflictKind != writeConflictPlanStale {
+					t.Fatalf("expected zero-write code_candidate_batch_already_applied, got outcome=%+v fail=%+v", outcome, commitFail)
+				}
+			}
+
+			codeAfter, err := os.ReadFile(filepath.Join(root, "aoci.code.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			blAfter, err := os.ReadFile(filepath.Join(root, ".aoci", "baseline.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(codeAfter, codeBefore) {
+				t.Fatalf("aoci.code.txt must remain byte-identical")
+			}
+			if !bytes.Equal(blAfter, blBefore) {
+				t.Fatalf(".aoci/baseline.json must remain byte-identical")
+			}
+			if active := activeEntriesRecoveryFiles(t, root); len(active) != 0 {
+				t.Fatalf("expected no lingering recovery intent, got %v", active)
+			}
+		})
+	}
+}
+
+func atomicItemsFromArgs(t *testing.T, args map[string]any) []AtomicUpdateItem {
+	t.Helper()
+	batchID, _ := args["code_batch_id"].(string)
+	rawEntries, _ := args["entries"].([]map[string]any)
+	items := make([]AtomicUpdateItem, 0, len(rawEntries))
+	for _, entry := range rawEntries {
+		items = append(items, AtomicUpdateItem{
+			Path:         entry["path"].(string),
+			SourceSHA256: entry["source_sha256"].(string),
+			CandidateID:  entry["candidate_id"].(string),
+			BatchID:      batchID,
+			NewEntry:     entry["new_entry"].(string),
+		})
+	}
+	return items
+}

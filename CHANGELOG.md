@@ -16,6 +16,14 @@ All notable public changes to AOCI-CODE will be documented in this file.
   anything is written. On a container of 50 child repositories this removed about a third
   of the git processes a write started (#263, thanks @dayebishouji). Updates,
   removals, mixed batches, previews, and recovery keep the earlier check.
+- Parallel sibling commits now recheck under the write lock whether that
+  sibling batch ID was already applied before publishing any Entry, Baseline,
+  or recovery intent. When two sessions submit the same sibling batch ID
+  concurrently with different Entry text, the second is rejected with zero
+  writes and a replan hint instead of overwriting the first committer and
+  stopping with a lingering recovery intent. An exact concurrent resubmission
+  returns idempotently with zero writes, and crash recovery of an active
+  intent still completes as before.
 - SQLite now collects a table whose name only looks like the reserved
   `sqlite_` prefix, such as `SQLİTE_orders` with a dotted capital I. SQLite
   reserves the prefix in ASCII letters only, but AOCI compared it with Unicode
