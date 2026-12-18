@@ -16,19 +16,16 @@ All notable public changes to AOCI-CODE will be documented in this file.
   anything is written. On a container of 50 child repositories this removed about a third
   of the git processes a write started (#263, thanks @dayebishouji). Updates,
   removals, mixed batches, previews, and recovery keep the earlier check.
-- Parallel sibling commits now recheck under the write lock whether that
-  sibling batch ID was already applied before publishing any Entry, Baseline,
-  or recovery intent. When two sessions submit the same sibling batch ID
-  concurrently with different Entry text, the second is rejected with zero
-  writes and a replan hint instead of overwriting the first committer and
-  stopping with a lingering recovery intent. An exact concurrent resubmission
-  returns idempotently with zero writes, and crash recovery of an active
-  intent still completes as before while validating any existing applied
-  sibling record (refusing to archive if it is unreadable, misordered, or fails
-  replay) and restoring a missing verified record when the active logical plan
-  still matches; a proven recovery whose runtime logical plan was replaced or
-  removed still closes and archives its intent without writing a mismatched
-  applied record.
+- Two sessions that submitted the same parallel sibling batch at once with
+  different Entry text no longer overwrite each other. The second used to
+  replace the first one's Entries and then stop, leaving a recovery intent
+  behind. Each sibling now checks under the write lock whether it was already
+  applied: different text is refused with zero writes and a hint to run
+  `aoci_maintain` again, and an identical resubmission returns without
+  writing. Crash recovery of a sibling is stricter too: it records the batch
+  as applied only after replaying the plan proves it, refuses to finish over a
+  damaged applied record, and still closes when the plan was replaced, so the
+  remaining siblings can be replanned.
 - SQLite now collects a table whose name only looks like the reserved
   `sqlite_` prefix, such as `SQLİTE_orders` with a dotted capital I. SQLite
   reserves the prefix in ASCII letters only, but AOCI compared it with Unicode
