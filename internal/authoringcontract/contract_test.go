@@ -200,12 +200,13 @@ func assertFormalMetaHighImportanceFilledExample(t *testing.T, meta string) {
 		if entry.S == "" || entry.S == "-" || entry.R == "-" || entry.Api == "-" {
 			t.Fatalf("formal Meta example must show every field filled, S included: %#v", entry)
 		}
-		band, ok := cognitionbudget.LimitFor(cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce).S, importance)
+		policy := cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce)
+		band, ok := cognitionbudget.LimitForFieldBand(policy.Fields.S, importance)
 		if !ok {
 			t.Fatalf("no S band for the example importance %d", importance)
 		}
-		if tokens := cognitionbudget.EstimateTokens([]byte(entry.S)); tokens > band.MaxTokens || len([]rune(entry.S)) > machinecontract.DefaultSQuotaForC(importance) {
-			t.Fatalf("formal Meta example S must stay inside its C band: %d tokens, %d runes: %#v", tokens, len([]rune(entry.S)), entry)
+		if violations := cognitionbudget.ValidateEntry(entry.FullLine, policy); len(violations) != 0 || len([]rune(entry.S)) > band.MaxRunes || len([]byte(entry.S)) > band.MaxBytes {
+			t.Fatalf("formal Meta example must stay inside its C band (%d runes/%d bytes): violations=%+v entry=%#v", band.MaxRunes, band.MaxBytes, violations, entry)
 		}
 		return
 	}
