@@ -4,6 +4,18 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- Reduced `aoci_update_entry` to a single locked inventory pass across create,
+  update, mixed create+update, and Baseline-only Code batches (including
+  parallel siblings and final aligned batches carrying `terminal_proof`):
+  pre-lock inventory is now deferred to the locked prewrite check for update
+  batches as well, post-baseline verification no longer repeats the inventory
+  scan on Baseline-only reconciliations, and post-write alignment and
+  `terminal_proof` reuse the locked commit's validated managed state whenever
+  Root, Meta, Volume, Baseline, configuration, and Curation digests remain
+  unchanged under the alignment lock (falling back to a fresh scan on any
+  concurrent change). On a 50-child-repository container this cuts Git
+  subprocess starts per aligned update batch by 75% (from four inventory passes
+  to one; Refs #224).
 - Safe Inventory and the Git ignore probe no longer follow symbolic-link (or
   unsafe platform-object) `.git` entries into external directories: root
   repositories, non-Git container children, and recursed submodules now require

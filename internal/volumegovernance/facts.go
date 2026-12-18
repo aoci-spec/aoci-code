@@ -671,7 +671,7 @@ func BoundListsForTransport(facts *Facts, limit int) *Facts {
 // governance authorities. The result is deterministic for the same formal
 // bytes, Baseline, configuration, Curation, and saved Database Evidence.
 func Assess(root string, cfg *config.Config, set *cognition.Set) (*Facts, error) {
-	return assess(root, cfg, set, nil)
+	return assess(root, cfg, set, nil, "", nil)
 }
 
 // AssessWithSnapshot returns the same governance verdict and the Code source
@@ -679,8 +679,27 @@ func Assess(root string, cfg *config.Config, set *cognition.Set) (*Facts, error)
 // The caller may reuse the verdict only while all of its inputs remain equal.
 func AssessWithSnapshot(root string, cfg *config.Config, set *cognition.Set) (*Facts, *managedstate.State, error) {
 	var snapshot *managedstate.State
-	facts, err := assess(root, cfg, set, &snapshot)
+	facts, err := assess(root, cfg, set, nil, "", &snapshot)
 	return facts, snapshot, err
+}
+
+// AssessWithManagedState evaluates the same governance verdict while reusing a
+// caller-validated Code managed state from the same locked commit/alignment
+// sequence. When the preloaded state does not match the live Baseline's policy
+// or budget bindings, it falls back transparently to managedstate.LoadFromBaseline.
+func AssessWithManagedState(root string, cfg *config.Config, set *cognition.Set, preloaded *managedstate.State, precomputedBusinessSourceSHA string) (*Facts, error) {
+	return assess(root, cfg, set, preloaded, precomputedBusinessSourceSHA, nil)
+}
+
+func canRebindPreloadedManagedState(preloaded *managedstate.State, loadedBaseline *baseline.Baseline) bool {
+	if preloaded == nil || loadedBaseline == nil || preloaded.Legacy || preloaded.ScopeChangeRequired ||
+		preloaded.Evaluation == nil || preloaded.Baseline == nil ||
+		preloaded.Baseline.ManagedScope == nil || loadedBaseline.ManagedScope == nil {
+		return false
+	}
+	return preloaded.Baseline.ManagedScope.PolicyIdentity == loadedBaseline.ManagedScope.PolicyIdentity &&
+		preloaded.Baseline.ManagedScope.BudgetPolicyIdentity == loadedBaseline.ManagedScope.BudgetPolicyIdentity &&
+		preloaded.Baseline.ManagedScope.HighRiskApprovalDigest == loadedBaseline.ManagedScope.HighRiskApprovalDigest
 }
 
 // BaselineRestoreError binds the restore command to the malformed Baseline
@@ -697,7 +716,7 @@ func (err *BaselineRestoreError) Error() string {
 
 func (err *BaselineRestoreError) Unwrap() error { return err.cause }
 
-func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **managedstate.State) (*Facts, error) {
+func assess(root string, cfg *config.Config, set *cognition.Set, preloaded *managedstate.State, precomputedBusinessSourceSHA string, snapshot **managedstate.State) (*Facts, error) {
 	if cfg == nil || set == nil || set.LayoutMode != cognition.LayoutVolumesV1 {
 		return nil, fmt.Errorf("volumes_governance_input_invalid")
 	}
@@ -749,13 +768,21 @@ func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **mana
 	// The Code drift and the formal asset checks share one Baseline read.
 	// The business-source manifest below reuses the resulting managed state.
 	var managed *managedstate.State
+	reusedPreloaded := false
 	if asset := enabledAsset(set, cognition.ScopeCode); asset != nil {
 		facts.EnabledDomains = append(facts.EnabledDomains, cognition.ScopeCode)
 		facts.Code = assetFacts(asset, true)
 		facts.CodeEntryCount = asset.ObjectCount
-		managed, err = managedstate.LoadFromBaseline(root, cfg, loadedBaseline)
-		if err != nil {
-			managed = nil
+		if canRebindPreloadedManagedState(preloaded, loadedBaseline) {
+			rebound := *preloaded
+			rebound.Baseline = loadedBaseline
+			managed = &rebound
+			reusedPreloaded = true
+		} else {
+			managed, err = managedstate.LoadFromBaseline(root, cfg, loadedBaseline)
+			if err != nil {
+				managed = nil
+			}
 		}
 		assessCode(root, cfg, set, state, facts, managed)
 		if snapshot != nil {
@@ -797,22 +824,26 @@ func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **mana
 	// naming it a second time as a business-source failure sent operators to look
 	// in a subsystem that was working. The derived report is dropped, and every
 	// other cause now carries the exact machine token instead of being erased.
-	var manifest *businesssource.Manifest
-	var manifestErr error
-	if managed != nil {
-		manifest, manifestErr = businesssource.BuildFromState(root, cfg, managed, "")
+	if reusedPreloaded && precomputedBusinessSourceSHA != "" {
+		facts.BusinessSourceSHA256 = precomputedBusinessSourceSHA
 	} else {
-		manifest, manifestErr = businesssource.Build(root, "")
-	}
-	switch {
-	case manifestErr == nil:
-		facts.BusinessSourceSHA256 = manifest.AggregateSHA256
-	case errors.Is(manifestErr, businesssource.ErrScopeChangeRequired):
-	default:
-		facts.Findings = append(facts.Findings, Finding{
-			Code:  "business_source_manifest_invalid",
-			Cause: businessSourceCause(manifestErr),
-		})
+		var manifest *businesssource.Manifest
+		var manifestErr error
+		if managed != nil {
+			manifest, manifestErr = businesssource.BuildFromState(root, cfg, managed, "")
+		} else {
+			manifest, manifestErr = businesssource.Build(root, "")
+		}
+		switch {
+		case manifestErr == nil:
+			facts.BusinessSourceSHA256 = manifest.AggregateSHA256
+		case errors.Is(manifestErr, businesssource.ErrScopeChangeRequired):
+		default:
+			facts.Findings = append(facts.Findings, Finding{
+				Code:  "business_source_manifest_invalid",
+				Cause: businessSourceCause(manifestErr),
+			})
+		}
 	}
 
 	facts.Budget = AssessProjectedBudget(cfg, set)

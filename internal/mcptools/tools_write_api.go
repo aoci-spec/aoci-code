@@ -1014,6 +1014,9 @@ func handleMCPUpdateBatchReviewed(
 	}
 	reviewWrote := (review != nil && review.Status == machinecontract.ObserveReviewStatusAcknowledged) ||
 		(reviewFail != nil && reviewFail.FormalWritesStarted)
+	if outcome != nil && (reviewWrote || optimizationContext != nil) {
+		outcome.committedSnapshot = nil
+	}
 	alignment := inspectAutoAlignment(root, mcpServiceVersion, outcome, optimizationContext == nil)
 	if reviewBlocked != nil || reviewFail != nil {
 		alignment.aligned, alignment.terminalProof, alignment.rootOverview = false, nil, nil

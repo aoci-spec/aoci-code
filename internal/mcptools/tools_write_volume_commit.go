@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,21 +60,38 @@ type cognitionVolumeWriteTarget struct {
 	PostRaw    []byte
 }
 
+type committedManagedSnapshot struct {
+	managed              *managedstate.State
+	businessSourceSHA256 string
+	rootSHA256           string
+	metaSHA256           string
+	codeSHA256           string
+	databaseSHA256       string
+	baselineSHA256       string
+	configSHA256         string
+	curationSHA256       string
+	curationExclusions   []string
+}
+
 type cognitionVolumeBatchPlan struct {
-	targets             []cognitionVolumeWriteTarget
-	unchangedGuards     []atomicBatchRecoveryGuard
-	volumePaths         []string
-	removedCodePaths    []string
-	sourceFingerprints  map[string]baseline.Fingerprint
-	recovery            *atomicBatchRecovery
-	allPost             bool
-	formalWritesStarted bool
-	databaseBindings    []baseline.DatabaseCognitionBinding
-	databaseReceipt     *dbcognition.Receipt
-	codeReceipt         *codebatch.Receipt
-	lockedReplayProven  bool
-	alreadyApplied      bool
-	preflightDirs       []string
+	targets                 []cognitionVolumeWriteTarget
+	unchangedGuards         []atomicBatchRecoveryGuard
+	volumePaths             []string
+	removedCodePaths        []string
+	sourceFingerprints      map[string]baseline.Fingerprint
+	recovery                *atomicBatchRecovery
+	allPost                 bool
+	formalWritesStarted     bool
+	databaseBindings        []baseline.DatabaseCognitionBinding
+	databaseReceipt         *dbcognition.Receipt
+	codeReceipt             *codebatch.Receipt
+	lockedReplayProven      bool
+	alreadyApplied          bool
+	preflightDirs           []preflightDirEntry
+	lockedManaged           *managedstate.State
+	lockedBusinessSourceSHA string
+	lockedPrewriteValidated bool
+	committedSnapshot       *committedManagedSnapshot
 }
 
 func planCognitionVolumeUpdates(
@@ -89,18 +105,18 @@ func planCognitionVolumeUpdates(
 	return planCognitionVolumeUpdatesMode(root, loaded, normalized, start, dryRun, explicit, false)
 }
 
-// A create-only Code batch needs just the formal identities and the desired
-// policy for its optimistic receipt check. Commit still assesses the live tree
-// under the lock. An update can leave the Code bytes unchanged and advance
-// only the Baseline, so it must keep its full assessment before reconciliation.
-func createBatchPolicyIdentity(root string, loaded *cognitionRepoCtx, issued codebatch.Receipt) string {
+// A Code batch of creates and/or updates (no removals) needs just the formal
+// identities and the desired policy for its optimistic receipt check. Both
+// normal commits and Baseline-only reconciliations still assess the live tree
+// and verify every target's Index role under .aoci/lock before publishing.
+func deferredBatchPolicyIdentity(root string, loaded *cognitionRepoCtx, issued codebatch.Receipt) string {
 	asset := loaded.set.Volumes[cognition.ScopeCode]
 	if asset == nil || asset.Descriptor.State == machinecontract.CognitionVolumeDisabled ||
 		loaded.bl == nil || loaded.bl.ManagedScope == nil || len(issued.Targets) == 0 {
 		return ""
 	}
 	for _, target := range issued.Targets {
-		if target.Change != cognition.ImpactChangeCreate {
+		if target.Change != cognition.ImpactChangeCreate && target.Change != cognition.ImpactChangeUpdate {
 			return ""
 		}
 	}
@@ -118,15 +134,16 @@ func createBatchPolicyIdentity(root string, loaded *cognitionRepoCtx, issued cod
 }
 
 // deferredInventoryAdmissible says whether a Code submission may skip the
-// pre-lock assessment. Both lone batches and parallel siblings qualify when
-// every target is a create; previews, locked replans, recoveries, Database
-// batches, and mixed or update/removal batches keep their pre-lock assessment.
+// pre-lock assessment. Lone batches and parallel siblings whose targets are
+// creates and/or updates qualify; previews, locked replans, recoveries,
+// Database batches, and batches carrying orphan removals keep their pre-lock
+// assessment.
 func deferredInventoryAdmissible(issued codebatch.Receipt, dryRun, underLock, recovering, database, codeOnly bool) bool {
 	if dryRun || underLock || recovering || database || !codeOnly || len(issued.Targets) == 0 {
 		return false
 	}
 	for _, target := range issued.Targets {
-		if target.Change != cognition.ImpactChangeCreate {
+		if target.Change != cognition.ImpactChangeCreate && target.Change != cognition.ImpactChangeUpdate {
 			return false
 		}
 	}
@@ -182,21 +199,56 @@ func codeFingerprintsInIndexRole(managed *managedstate.State, fingerprints map[s
 	return true
 }
 
-// Capture only the container's top-level directories. This distinguishes a
-// new child arriving during lock acquisition from a broken layout already
-// present at planning time. It affects diagnostics only, never authorization.
-func preflightDirectories(root string) []string {
+type preflightDirEntry struct {
+	name    string
+	hasGit  bool
+	gitInfo os.FileInfo
+}
+
+// Capture the container's top-level directories and each direct child's .git
+// Lstat identity. This distinguishes a new child or mutated child .git
+// arriving during lock acquisition from a broken layout already present at
+// planning time. It affects diagnostics only, never authorization.
+func preflightDirectories(root string) []preflightDirEntry {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil
 	}
-	dirs := []string{}
+	dirs := []preflightDirEntry{}
 	for _, e := range entries {
-		if e.IsDir() {
-			dirs = append(dirs, e.Name())
+		if !e.IsDir() {
+			continue
 		}
+		item := preflightDirEntry{name: e.Name()}
+		if info, statErr := os.Lstat(filepath.Join(root, e.Name(), ".git")); statErr == nil {
+			_ = os.SameFile(info, info)
+			item.hasGit = true
+			item.gitInfo = info
+		}
+		dirs = append(dirs, item)
 	}
 	return dirs
+}
+
+func preflightDirectoriesEqual(before, after []preflightDirEntry) bool {
+	if len(before) != len(after) {
+		return false
+	}
+	for i := range before {
+		a, b := before[i], after[i]
+		if a.name != b.name || a.hasGit != b.hasGit {
+			return false
+		}
+		if a.hasGit {
+			if !os.SameFile(a.gitInfo, b.gitInfo) || a.gitInfo.Mode().Type() != b.gitInfo.Mode().Type() {
+				return false
+			}
+			if a.gitInfo.Mode().IsRegular() && (a.gitInfo.Size() != b.gitInfo.Size() || !a.gitInfo.ModTime().Equal(b.gitInfo.ModTime())) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func planCognitionVolumeUpdatesMode(
@@ -259,7 +311,7 @@ func planCognitionVolumeUpdatesMode(
 	var codeReceipt *codebatch.Receipt
 	var facts *volumegovernance.Facts
 	lockedReplayProven := false
-	var preflightDirs []string
+	var preflightDirs []preflightDirEntry
 	if receiptMode {
 		if len(normalized) > machinecontract.EntriesBatchMaxItems {
 			return nil, &Fail{Code: errBadArgs, Msg: "cognition_candidate_batch_too_large"}
@@ -285,7 +337,7 @@ func planCognitionVolumeUpdatesMode(
 			issued, loadErr := codebatch.LoadReceipt(root, codeBatchID)
 			var policy string
 			if loadErr == nil && deferredInventoryAdmissible(issued, dryRun, underLock, recovery != nil, databaseBatchID != "", len(normalized) == len(submissions)) {
-				policy = createBatchPolicyIdentity(root, loaded, issued)
+				policy = deferredBatchPolicyIdentity(root, loaded, issued)
 			}
 			if policy != "" {
 				preflightDirs = preflightDirectories(root)
@@ -1609,8 +1661,12 @@ func commitCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan
 	if volumePlan.alreadyApplied {
 		return "", true, nil
 	}
-	if fail := validateVolumePlanPrewrite(root, volumePlan); fail != nil {
+	if managed, businessSHA, fail := validateVolumePlanPrewriteWithSnapshot(root, volumePlan); fail != nil {
 		return "", false, fail
+	} else {
+		volumePlan.lockedManaged = managed
+		volumePlan.lockedBusinessSourceSHA = businessSHA
+		volumePlan.lockedPrewriteValidated = true
 	}
 	if guardID, _ := externalGuardMismatch(root, plan.changeEnvelope); guardID != "" {
 		return "", false, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.volume.guard_stale", guardID), Hint: writeMessage("entry.batch.hint.replan")}
@@ -1744,6 +1800,7 @@ func commitCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan
 			return writeMessage("entry.batch.recovery_cleanup_completed_failed", localeSafeWriteDetail(err.Error())), false, nil
 		}
 	}
+	volumePlan.committedSnapshot = captureCommittedManagedSnapshot(root, plan)
 	return note, true, nil
 }
 
@@ -1759,6 +1816,13 @@ func plannedBatchID(plan *atomicBatchPlan) string {
 }
 
 func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPlan) *Fail {
+	_, _, fail := validateVolumePlanPrewriteWithSnapshot(root, volumePlan)
+	return fail
+}
+
+func validateVolumePlanPrewriteWithSnapshot(root string, volumePlan *cognitionVolumeBatchPlan) (*managedstate.State, string, *Fail) {
+	var lockedManaged *managedstate.State
+	var lockedBusinessSourceSHA string
 	if volumePlan.codeReceipt != nil {
 		// The same criterion as allowPostimage before the commit: ask only whether the Code volume itself has reached this recovery's
 		// postimage. After a cross-volume partial write the Composite and Code volume SHAs have necessarily changed, and an all-asset
@@ -1769,19 +1833,19 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 		if !recoveredPostimage {
 			cfg, err := config.LoadReadOnly(root)
 			if err != nil {
-				return &Fail{Code: errWriteConflict, Msg: "code_candidate_configuration_changed"}
+				return nil, "", &Fail{Code: errWriteConflict, Msg: "code_candidate_configuration_changed"}
 			}
 			set, loadErr := cognition.Load(root, cfg.IndexPath)
 			if loadErr != nil {
-				return &Fail{Code: errWriteConflict, Msg: "code_candidate_cognition_changed"}
+				return nil, "", &Fail{Code: errWriteConflict, Msg: "code_candidate_cognition_changed"}
 			}
 			facts, managed, factsErr := volumegovernance.AssessWithSnapshot(root, cfg, set)
 			if factsErr != nil {
-				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+				return nil, "", &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			}
 			if volumePlan.preflightDirs != nil && facts.CodeDriftStatusReason == machinecontract.CodeDriftReasonManagedScopeInvalid {
-				if dirs := preflightDirectories(root); dirs != nil && slices.Equal(dirs, volumePlan.preflightDirs) {
-					return &Fail{Code: errWriteConflict, Msg: codebatch.ErrPlanStale.Error(), Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+				if dirs := preflightDirectories(root); dirs != nil && preflightDirectoriesEqual(volumePlan.preflightDirs, dirs) {
+					return nil, "", &Fail{Code: errWriteConflict, Msg: codebatch.ErrPlanStale.Error(), Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 				}
 			}
 			if volumePlan.codeReceipt.LogicalPlan != "" {
@@ -1790,16 +1854,18 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 				parallel, planErr := codebatch.LoadParallelPlan(root)
 				if planErr != nil || parallel == nil || parallel.LogicalPlan != volumePlan.codeReceipt.LogicalPlan ||
 					!parallel.PlanHolds(parallelIdentitiesOf(facts, set)) {
-					return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+					return nil, "", &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 				}
 			} else if facts.CompositeIdentity != volumePlan.codeReceipt.CompositeIdentity ||
 				facts.ManagedScope.PolicyIdentity != volumePlan.codeReceipt.ScopePolicyIdentity ||
 				facts.Code.Path != volumePlan.codeReceipt.CodeVolumePath || facts.Code.SHA256 != volumePlan.codeReceipt.CodeVolumeSHA256 {
-				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+				return nil, "", &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			}
 			if !codeTargetsInIndexRole(managed, volumePlan.codeReceipt.Targets) {
-				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+				return nil, "", &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			}
+			lockedManaged = managed
+			lockedBusinessSourceSHA = facts.BusinessSourceSHA256
 		}
 	} else if len(volumePlan.sourceFingerprints) > 0 {
 		// Compatibility single-entry writes (MCP path+new_entry+source_sha256 and
@@ -1811,14 +1877,29 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 		if !recoveredPostimage {
 			cfg, err := config.LoadReadOnly(root)
 			if err != nil {
-				return &Fail{Code: errWriteConflict, Msg: "code_candidate_configuration_changed"}
+				return nil, "", &Fail{Code: errWriteConflict, Msg: "code_candidate_configuration_changed"}
 			}
 			managed, managedErr := managedstate.Load(root, cfg)
 			if managedErr != nil || !codeFingerprintsInIndexRole(managed, volumePlan.sourceFingerprints) {
-				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+				return nil, "", &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			}
+			lockedManaged = managed
 		}
 	}
+	if fail := validateVolumePlanSourcesAndTargets(root, volumePlan); fail != nil {
+		return nil, "", fail
+	}
+	return lockedManaged, lockedBusinessSourceSHA, nil
+}
+
+func validateVolumePlanPostBaseline(root string, volumePlan *cognitionVolumeBatchPlan) *Fail {
+	if volumePlan != nil && volumePlan.lockedPrewriteValidated {
+		return validateVolumePlanSourcesAndTargets(root, volumePlan)
+	}
+	return validateVolumePlanPrewrite(root, volumePlan)
+}
+
+func validateVolumePlanSourcesAndTargets(root string, volumePlan *cognitionVolumeBatchPlan) *Fail {
 	if volumePlan.databaseReceipt != nil {
 		cfg, err := config.LoadReadOnly(root)
 		if err != nil {
@@ -1863,6 +1944,103 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 		}
 	}
 	return nil
+}
+
+func volumeAssetSHA256(set *cognition.Set, scope string) string {
+	if set == nil {
+		return ""
+	}
+	asset := set.Volumes[scope]
+	if asset == nil {
+		return ""
+	}
+	return asset.SHA256
+}
+
+func optionalRegularFileSHA256(path string) (string, bool) {
+	if path == "" {
+		return "", false
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", true
+		}
+		return "", false
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	return governanceBytesSHA256(data), true
+}
+
+func committedVolumeSHA256(plan *atomicBatchPlan, volumeID string) string {
+	if plan == nil || plan.volumePlan == nil {
+		return ""
+	}
+	if target := targetByVolume(plan.volumePlan.targets, volumeID); target != nil && target.PostSHA != "" {
+		return target.PostSHA
+	}
+	for _, guard := range plan.volumePlan.unchangedGuards {
+		if guard.VolumeID == volumeID && guard.SHA256 != "" {
+			return guard.SHA256
+		}
+	}
+	if plan.changeEnvelope != nil {
+		if guard, ok := plan.changeEnvelope.guards[volumeID]; ok && guard.SHA256 != "" {
+			return guard.SHA256
+		}
+	}
+	return ""
+}
+
+func captureCommittedManagedSnapshot(root string, plan *atomicBatchPlan) *committedManagedSnapshot {
+	if plan == nil || plan.volumePlan == nil || plan.rc == nil || plan.rc.cfg == nil {
+		return nil
+	}
+	managed := plan.volumePlan.lockedManaged
+	if managed == nil || managed.Legacy || managed.ScopeChangeRequired || managed.Evaluation == nil {
+		return nil
+	}
+	rootSHA := committedVolumeSHA256(plan, "root")
+	metaSHA := committedVolumeSHA256(plan, cognition.ScopeMeta)
+	codeSHA := committedVolumeSHA256(plan, cognition.ScopeCode)
+	databaseSHA := committedVolumeSHA256(plan, cognition.ScopeDatabase)
+	if rootSHA == "" || metaSHA == "" || codeSHA == "" {
+		return nil
+	}
+	bl, exists, baselineDigest, err := baseline.LoadWithDigest(root)
+	if err != nil || !exists || bl == nil || baselineDigest == "" {
+		return nil
+	}
+	configSHA, ok := optionalRegularFileSHA256(plan.rc.paths.ConfigPath)
+	if !ok {
+		return nil
+	}
+	curationSHA, ok := optionalRegularFileSHA256(plan.rc.paths.CurationPath)
+	if !ok {
+		return nil
+	}
+	excluded, err := managedstate.CurationExclusions(root, plan.rc.cfg, bl)
+	if err != nil {
+		return nil
+	}
+	return &committedManagedSnapshot{
+		managed:              managed,
+		businessSourceSHA256: plan.volumePlan.lockedBusinessSourceSHA,
+		rootSHA256:           rootSHA,
+		metaSHA256:           metaSHA,
+		codeSHA256:           codeSHA,
+		databaseSHA256:       databaseSHA,
+		baselineSHA256:       baselineDigest,
+		configSHA256:         configSHA,
+		curationSHA256:       curationSHA,
+		curationExclusions:   excluded,
+	}
 }
 
 func inspectVolumeTargetStates(root string, targets []cognitionVolumeWriteTarget) string {
@@ -2032,7 +2210,7 @@ func advanceCognitionVolumeBaseline(root string, state *baseline.Baseline, plan 
 	}
 	afterState, afterSHA, afterErr := volumeRecoveryBaselinePreimage(root)
 	baselinePublished := beforeErr != nil || afterErr != nil || beforeState != afterState || beforeSHA != afterSHA
-	if fail := validateVolumePlanPrewrite(root, plan.volumePlan); fail != nil {
+	if fail := validateVolumePlanPostBaseline(root, plan.volumePlan); fail != nil {
 		return false, baselinePublished, writeMessage("entry.volume.recovery_required")
 	}
 	for _, target := range plan.volumePlan.targets {
@@ -2139,8 +2317,12 @@ func reconcileCognitionVolumeBatchLocked(root, source string, plan *atomicBatchP
 	// the lock, and the Baseline must not bind sources a broken scope no longer
 	// governs. A recovery replay is proven by its own receipt instead.
 	if plan.volumePlan.recovery == nil && (plan.volumePlan.codeReceipt != nil || len(plan.volumePlan.sourceFingerprints) > 0) {
-		if fail := validateVolumePlanPrewrite(root, plan.volumePlan); fail != nil {
+		if managed, businessSHA, fail := validateVolumePlanPrewriteWithSnapshot(root, plan.volumePlan); fail != nil {
 			return "", false, fail
+		} else {
+			plan.volumePlan.lockedManaged = managed
+			plan.volumePlan.lockedBusinessSourceSHA = businessSHA
+			plan.volumePlan.lockedPrewriteValidated = true
 		}
 	}
 	priorPostimage := plan.volumePlan.recovery != nil && len(plan.volumePlan.targets) > 0
@@ -2185,6 +2367,7 @@ func reconcileCognitionVolumeBatchLocked(root, source string, plan *atomicBatchP
 			return writeMessage("entry.batch.recovery_cleanup_failed", localeSafeWriteDetail(err.Error())), false, nil
 		}
 	}
+	plan.volumePlan.committedSnapshot = captureCommittedManagedSnapshot(root, plan)
 	return note, true, nil
 }
 

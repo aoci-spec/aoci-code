@@ -3,6 +3,7 @@ package mcptools
 
 import (
 	"path/filepath"
+	"slices"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/codebatch"
@@ -61,10 +62,12 @@ func inspectAutoAlignment(root, mcpServiceVersion string, outcome *AtomicBatchOu
 		return inspectLegacyApplyAlignment(root, mcpServiceVersion, loaded)
 	}
 	result := autoApplyAlignment{transportBudget: maintainTransportBudget(loaded.cfg)}
-	result.aligned, result.remaining, result.semanticRemaining, result.findings, result.receipt, result.finishSiblings =
+	var managed *managedstate.State
+	var reusedBusinessSourceSHA string
+	result.aligned, result.remaining, result.semanticRemaining, result.findings, result.receipt, result.finishSiblings, managed, reusedBusinessSourceSHA =
 		inspectCognitionVolumeAlignmentWithSemantic(root, mcpServiceVersion, loaded, outcome)
 	if result.aligned && wantProof {
-		proof, facts := terminalProofFromLoaded(root, loaded)
+		proof, facts := terminalProofFromLoadedWithState(root, loaded, managed, reusedBusinessSourceSHA)
 		result.terminalProof = proof
 		result.aligned = proof.Aligned
 		if proof.Aligned {
@@ -170,9 +173,46 @@ func inspectCognitionVolumeAlignment(
 	loaded *cognitionRepoCtx,
 	outcome *AtomicBatchOutcome,
 ) (bool, int, []string, cognitionReceipt, bool) {
-	aligned, remaining, _, findings, receipt, finishSiblings :=
+	aligned, remaining, _, findings, receipt, finishSiblings, _, _ :=
 		inspectCognitionVolumeAlignmentWithSemantic(root, mcpServiceVersion, loaded, outcome)
 	return aligned, remaining, findings, receipt, finishSiblings
+}
+
+func reusableManagedStateForAlignment(
+	root string,
+	loaded *cognitionRepoCtx,
+	state *baseline.Baseline,
+	baselineDigest string,
+	outcome *AtomicBatchOutcome,
+) (*managedstate.State, string) {
+	if loaded == nil || loaded.set == nil || state == nil || outcome == nil || outcome.committedSnapshot == nil {
+		return nil, ""
+	}
+	snap := outcome.committedSnapshot
+	if snap.managed == nil || snap.managed.Legacy || snap.managed.ScopeChangeRequired || snap.managed.Evaluation == nil {
+		return nil, ""
+	}
+	if loaded.set.Root.SHA256 != snap.rootSHA256 || loaded.set.Meta.SHA256 != snap.metaSHA256 ||
+		volumeAssetSHA256(loaded.set, cognition.ScopeCode) != snap.codeSHA256 ||
+		volumeAssetSHA256(loaded.set, cognition.ScopeDatabase) != snap.databaseSHA256 ||
+		baselineDigest != snap.baselineSHA256 {
+		return nil, ""
+	}
+	configSHA, ok := optionalRegularFileSHA256(loaded.paths.ConfigPath)
+	if !ok || configSHA != snap.configSHA256 {
+		return nil, ""
+	}
+	curationSHA, ok := optionalRegularFileSHA256(loaded.paths.CurationPath)
+	if !ok || curationSHA != snap.curationSHA256 {
+		return nil, ""
+	}
+	excluded, err := managedstate.CurationExclusions(root, loaded.cfg, state)
+	if err != nil || !slices.Equal(excluded, snap.curationExclusions) {
+		return nil, ""
+	}
+	rebound := *snap.managed
+	rebound.Baseline = state
+	return &rebound, snap.businessSourceSHA256
 }
 
 func inspectCognitionVolumeAlignmentWithSemantic(
@@ -180,34 +220,43 @@ func inspectCognitionVolumeAlignmentWithSemantic(
 	mcpServiceVersion string,
 	loaded *cognitionRepoCtx,
 	outcome *AtomicBatchOutcome,
-) (bool, int, int, []string, cognitionReceipt, bool) {
+) (bool, int, int, []string, cognitionReceipt, bool, *managedstate.State, string) {
 	view, err := loaded.set.Scope(cognition.ScopeAll)
 	if err != nil {
 		return false, 1, 0, []string{"scope: " + err.Error()},
-			newCognitionReceipt(root, mcpServiceVersion, "", cognitionScopeRepositoryFull), false
+			newCognitionReceipt(root, mcpServiceVersion, "", cognitionScopeRepositoryFull), false, nil, ""
 	}
 	receipt := newVolumeCognitionReceipt(root, mcpServiceVersion, loaded.set, view)
 	if outcome == nil || len(outcome.Volumes) == 0 || len(outcome.Volumes) > 2 || len(outcome.Items) == 0 {
-		return false, 1, 0, []string{"cognition_volume_alignment_unavailable"}, receipt, false
+		return false, 1, 0, []string{"cognition_volume_alignment_unavailable"}, receipt, false, nil, ""
 	}
-	state, exists, loadErr := baseline.Load(root)
+	state, exists, baselineDigest, loadErr := baseline.LoadWithDigest(root)
 	if loadErr != nil || !exists || state == nil {
-		return false, 1, 0, []string{"baseline_unavailable"}, receipt, false
+		return false, 1, 0, []string{"baseline_unavailable"}, receipt, false, nil, ""
 	}
 	findings := []string{}
 	parallelRemaining, outstanding := 0, 0
 	parallelWave, finishSiblings := false, false
 	var codeDrift volumegovernance.Drift
 	var dbAssessment dbcognition.Assessment
+	var reusedManaged *managedstate.State
+	var reusedBusinessSourceSHA string
 	structuralFindings := volumegovernance.AssessStructuralFRASFindings(loaded.cfg, loaded.set)
 	if code := loaded.set.Volumes["code"]; code != nil && code.Document != nil {
-		managed, managedErr := managedstate.Load(root, loaded.cfg)
-		if managedErr != nil {
-			return false, 1, 0, []string{"managed_scope: " + managedErr.Error()}, receipt, false
+		managed, businessSHA := reusableManagedStateForAlignment(root, loaded, state, baselineDigest, outcome)
+		if managed == nil {
+			var managedErr error
+			managed, managedErr = managedstate.LoadFromBaseline(root, loaded.cfg, state)
+			if managedErr != nil {
+				return false, 1, 0, []string{"managed_scope: " + managedErr.Error()}, receipt, false, nil, ""
+			}
+		} else {
+			reusedBusinessSourceSHA = businessSHA
 		}
 		if managed.ScopeChangeRequired {
-			return false, 1, 0, []string{"scope_change_required"}, receipt, false
+			return false, 1, 0, []string{"scope_change_required"}, receipt, false, managed, ""
 		}
+		reusedManaged = managed
 		// The one Code drift projection every reader shares: formal cognition
 		// assets leave the snapshot and the Baseline, so a Root or Meta record
 		// a rule once observed is not observed_removed here while every other
@@ -216,7 +265,7 @@ func inspectCognitionVolumeAlignmentWithSemantic(
 		// batch beside one image could never finalize (#90).
 		drift, detected, driftErr := volumegovernance.CodeDrift(root, loaded.cfg, code.Document, managed)
 		if driftErr != nil {
-			return false, 1, 0, []string{"snapshot: " + driftErr.Error()}, receipt, false
+			return false, 1, 0, []string{"snapshot: " + driftErr.Error()}, receipt, false, managed, ""
 		}
 		codeDrift = drift
 		if loaded.cfg.CodeCognitionParallelBatchLimit() > 1 {
@@ -313,7 +362,7 @@ func inspectCognitionVolumeAlignmentWithSemantic(
 	if parallelWave {
 		remaining = parallelRemaining
 	}
-	return len(findings) == 0 && remaining == 0 && outstanding == 0, remaining, len(orderedSemantic), findings, receipt, finishSiblings
+	return len(findings) == 0 && remaining == 0 && outstanding == 0, remaining, len(orderedSemantic), findings, receipt, finishSiblings, reusedManaged, reusedBusinessSourceSHA
 }
 
 func containsString(values []string, target string) bool {
