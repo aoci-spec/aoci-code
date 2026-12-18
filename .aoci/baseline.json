@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-18T12:07:02Z",
+  "updated_at": "2026-12-18T13:07:33Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -65,9 +65,9 @@
     },
     "CHANGELOG.md": {
       "role": "index",
-      "sha256": "c08dcb4bb13175c83bcc9a58da603f34f8151ba8d2fa8a9e81486006f3bbad70",
-      "size": 307383,
-      "normalized_sha256": "c08dcb4bb13175c83bcc9a58da603f34f8151ba8d2fa8a9e81486006f3bbad70"
+      "sha256": "c0bcd14bc8a5e8f62d81a7a815c279e3197b1e16847c948c8a8545058512e782",
+      "size": 308014,
+      "normalized_sha256": "c0bcd14bc8a5e8f62d81a7a815c279e3197b1e16847c948c8a8545058512e782"
     },
     "CODE_OF_CONDUCT.md": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "3c03495d58937ee0f9d1605554ce96a10375c120b43ff1e5a93b90d43c123806",
-      "size": 254781,
-      "normalized_sha256": "3c03495d58937ee0f9d1605554ce96a10375c120b43ff1e5a93b90d43c123806"
+      "sha256": "a0f0b9893f15b6cfabb3e67b4f7d6d9a43c1bf759b501aa9904ab15a5b69c91f",
+      "size": 254797,
+      "normalized_sha256": "a0f0b9893f15b6cfabb3e67b4f7d6d9a43c1bf759b501aa9904ab15a5b69c91f"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -6024,18 +6024,18 @@
     },
     "internal/mcptools/overview_delta_v1.go": {
       "role": "index",
-      "sha256": "0b1e45c527d428ea8e518d7c1dba55e9c6909b544e4422d1cc4c6da4b9fe69f3",
-      "size": 19323,
-      "normalized_sha256": "0b1e45c527d428ea8e518d7c1dba55e9c6909b544e4422d1cc4c6da4b9fe69f3",
-      "format_sha256": "0b1e45c527d428ea8e518d7c1dba55e9c6909b544e4422d1cc4c6da4b9fe69f3",
+      "sha256": "b807d367716b66e837d184afad728fe0f0c7664b29ece4cd50ca50e11e91b95a",
+      "size": 19885,
+      "normalized_sha256": "b807d367716b66e837d184afad728fe0f0c7664b29ece4cd50ca50e11e91b95a",
+      "format_sha256": "b807d367716b66e837d184afad728fe0f0c7664b29ece4cd50ca50e11e91b95a",
       "format_kind": "gofmt"
     },
     "internal/mcptools/overview_delta_v1_test.go": {
       "role": "observe",
-      "sha256": "8a17af020da57654ad1812bb434060af3fc518f91489e554630743b2d9e1ad9a",
-      "size": 27982,
-      "normalized_sha256": "8a17af020da57654ad1812bb434060af3fc518f91489e554630743b2d9e1ad9a",
-      "format_sha256": "8a17af020da57654ad1812bb434060af3fc518f91489e554630743b2d9e1ad9a",
+      "sha256": "9eeb05bd1cf6572aec0266aaa4bbf88467b6d60e5bb4dd8ea4368b877668cfe0",
+      "size": 45230,
+      "normalized_sha256": "9eeb05bd1cf6572aec0266aaa4bbf88467b6d60e5bb4dd8ea4368b877668cfe0",
+      "format_sha256": "9eeb05bd1cf6572aec0266aaa4bbf88467b6d60e5bb4dd8ea4368b877668cfe0",
       "format_kind": "gofmt"
     },
     "internal/mcptools/overview_diagnostics.go": {
