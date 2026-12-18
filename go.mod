@@ -10,7 +10,7 @@ require (
 	github.com/ncruces/go-sqlite3 v0.38.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 )
 
 replace gitcode.com/opengauss/openGauss-connector-go-pq => ./third_party/openGauss-connector-go-pq
