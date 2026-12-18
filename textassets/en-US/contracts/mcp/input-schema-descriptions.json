@@ -26,7 +26,7 @@
     "probe": "check_only only: request a two-question memory probe",
     "probe_answers": "check_only only: memory-only answers to the probe just issued",
     "refresh_event_id": "Idempotency key, required with refresh_reasons",
-    "refresh_reasons": "Host-declared context_compaction and/or phase_transition; semantic_threshold is machine-derived",
+    "refresh_reasons": "Host-declared context_compaction and/or phase_transition; semantic_threshold is machine-derived (a context_compaction reload may return capacity_stop for host_context_capacity_exceeded or server_capacity_tracking_saturated)",
     "scope": "all, project, meta, code, or database; Volumes v1 defaults to all",
     "scope_covered": "Whether the task stays within the established cognition scope",
     "stable_checkpoint": "Whether edits and required checks reached a stable checkpoint"

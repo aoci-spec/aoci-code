@@ -91,11 +91,6 @@ type deliveryChainKey struct {
 // capacity_stop instead of stripping loop protection from tracked hosts.
 const capacityOwnerMax = 64
 
-// overflowCapacityStopMax bounds consumed capacity-stop records kept for
-// overflow hosts that could not allocate a capacityStates slot. Closed owners
-// are reaped before any FIFO eviction occurs.
-const overflowCapacityStopMax = 256
-
 // hostCapacityState holds the complete compaction-reload and capacity-verdict
 // lifecycle for one Host session (volumeDeliveryOwner). Keeping these fields
 // per owner ensures two independent Host sessions sharing one MCP server never
@@ -172,9 +167,6 @@ func (session *cognitionRefreshSession) reapClosedOwnersLocked() {
 	for owner := range session.ownerReceipts {
 		check(owner)
 	}
-	for owner := range session.overflowCapacityStops {
-		check(owner)
-	}
 	for owner := range session.watchedOwners {
 		check(owner)
 	}
@@ -194,7 +186,6 @@ func (session *cognitionRefreshSession) deleteOwnerStateLocked(owner volumeDeliv
 		}
 	}
 	delete(session.ownerReceipts, owner)
-	session.clearOverflowCapacityStopLocked(owner)
 	delete(session.deltaBases, owner)
 	delete(session.probePasses, owner)
 	for key, delivery := range session.currentDeliveries {
@@ -273,21 +264,13 @@ func (session *cognitionRefreshSession) recordOverflowCapacityStopLocked(owner v
 	if session == nil {
 		return
 	}
-	if session.overflowCapacityStops == nil {
-		session.overflowCapacityStops = map[volumeDeliveryOwner]cognitionReceipt{}
+	if session.ownerReceipts == nil {
+		session.ownerReceipts = map[volumeDeliveryOwner]ownerReceiptState{}
 	}
-	if _, exists := session.overflowCapacityStops[owner]; !exists {
-		if len(session.overflowCapacityStops) >= overflowCapacityStopMax {
-			session.reapClosedOwnersLocked()
-		}
-		for len(session.overflowCapacityOrder) >= overflowCapacityStopMax {
-			oldest := session.overflowCapacityOrder[0]
-			session.overflowCapacityOrder = session.overflowCapacityOrder[1:]
-			delete(session.overflowCapacityStops, oldest)
-		}
-		session.overflowCapacityOrder = append(session.overflowCapacityOrder, owner)
-	}
-	session.overflowCapacityStops[owner] = receipt
+	entry := session.ownerReceipts[owner]
+	copied := receipt
+	entry.overflowStop = &copied
+	session.ownerReceipts[owner] = entry
 	session.watchOwnerSessionLocked(owner)
 }
 
@@ -295,14 +278,16 @@ func (session *cognitionRefreshSession) clearOverflowCapacityStopLocked(owner vo
 	if session == nil {
 		return
 	}
-	delete(session.overflowCapacityStops, owner)
-	for i := 0; i < len(session.overflowCapacityOrder); {
-		if session.overflowCapacityOrder[i] == owner {
-			session.overflowCapacityOrder = append(session.overflowCapacityOrder[:i], session.overflowCapacityOrder[i+1:]...)
-		} else {
-			i++
-		}
+	entry, ok := session.ownerReceipts[owner]
+	if !ok || entry.overflowStop == nil {
+		return
 	}
+	entry.overflowStop = nil
+	if !entry.hasReceipt {
+		delete(session.ownerReceipts, owner)
+		return
+	}
+	session.ownerReceipts[owner] = entry
 }
 
 func (session *cognitionRefreshSession) capacityStopReceiptLocked(owner volumeDeliveryOwner) (cognitionReceipt, bool) {
@@ -312,8 +297,8 @@ func (session *cognitionRefreshSession) capacityStopReceiptLocked(owner volumeDe
 	if st := session.ownerCapacityState(owner, false); st != nil && st.lastCapacityStop != nil {
 		return st.lastCapacityStop.receipt, true
 	}
-	if receipt, ok := session.overflowCapacityStops[owner]; ok {
-		return receipt, true
+	if entry, ok := session.ownerReceipts[owner]; ok && entry.overflowStop != nil {
+		return *entry.overflowStop, true
 	}
 	return cognitionReceipt{}, false
 }

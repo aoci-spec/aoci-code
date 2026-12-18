@@ -16,6 +16,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/textassets"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -3142,6 +3143,262 @@ func TestOverflowCapacityStopA7ClosedOwnerReceiptAndSaturationReason(t *testing.
 		}
 		if !sawSatLedger {
 			t.Fatalf("expected overview_capacity_stop ledger event with fallback_reason=server_capacity_tracking_saturated")
+		}
+	})
+}
+
+func TestOverflowOnlineHostsNeverEvictStopAndRuntimeWordingDistinguishesSaturation(t *testing.T) {
+	newSharedServer := func(t *testing.T, root string) *mcp.Server {
+		t.Helper()
+		server, err := NewServer(root, "test")
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		return server
+	}
+	connectClient := func(t *testing.T, server *mcp.Server) *mcp.ClientSession {
+		t.Helper()
+		ctx := context.Background()
+		clientTransport, serverTransport := mcp.NewInMemoryTransports()
+		if _, err := server.Connect(ctx, serverTransport, nil); err != nil {
+			t.Fatalf("server.Connect: %v", err)
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-host", Version: "1.0.0"}, nil)
+		cs, err := client.Connect(ctx, clientTransport, nil)
+		if err != nil {
+			t.Fatalf("client.Connect: %v", err)
+		}
+		return cs
+	}
+	parseMeta := func(t *testing.T, raw string) map[string]any {
+		t.Helper()
+		first, _, _ := strings.Cut(raw, "\n")
+		var meta map[string]any
+		if err := json.Unmarshal([]byte(first), &meta); err != nil {
+			t.Fatalf("parse chunk metadata JSON %q: %v", first, err)
+		}
+		return meta
+	}
+	checkOnlyRaw := func(t *testing.T, cs *mcp.ClientSession, v2 bool) (string, overviewCheckpointEnvelope) {
+		t.Helper()
+		args := map[string]any{"check_only": true}
+		if v2 {
+			args["cognition_state_version"] = machinecontract.CognitionStateV2
+		}
+		raw := callVolumeTool(t, cs, "aoci_overview", args)
+		var out overviewCheckpointEnvelope
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			t.Fatalf("unmarshal check_only (v2=%t): %v\nraw=%s", v2, err, raw)
+		}
+		return raw, out
+	}
+
+	t.Run("more_than_256_overflow_online_hosts_retain_consumed_stop_without_reopening_reload_loop", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+
+		// Occupy all 64 tracked capacity slots with live online hosts.
+		tracked := make([]*mcp.ClientSession, capacityOwnerMax)
+		for i := range capacityOwnerMax {
+			cs := connectClient(t, server)
+			tracked[i] = cs
+			t.Cleanup(func() { _ = cs.Close() })
+			meta := parseMeta(t, callVolumeTool(t, cs, "aoci_overview", map[string]any{
+				"scope":            "all",
+				"refresh_reasons":  []string{"context_compaction"},
+				"refresh_event_id": fmt.Sprintf("r8-tracked-%d", i),
+			}))
+			if meta["chunk_index"] != float64(1) {
+				t.Fatalf("tracked host %d expected chunk 1, got %v", i, meta)
+			}
+		}
+
+		// Connect >256 overflow online hosts (260 overflow hosts => 324 total online hosts)
+		// and trigger capacity_stop on every one of them without closing any session.
+		const overflowCount = 260
+		overflow := make([]*mcp.ClientSession, overflowCount)
+		for i := range overflowCount {
+			cs := connectClient(t, server)
+			overflow[i] = cs
+			stop := capacityStopFacts(t, callVolumeTool(t, cs, "aoci_overview", map[string]any{
+				"scope":            "all",
+				"refresh_reasons":  []string{"context_compaction"},
+				"refresh_event_id": fmt.Sprintf("r8-ovf-%d", i),
+			}))
+			if stop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+				stop["fallback_reason"] != machinecontract.OverviewFallbackCapacityTrackingSaturated {
+				t.Fatalf("overflow host %d expected tracking-saturated capacity_stop, got %v", i, stop)
+			}
+		}
+		t.Cleanup(func() {
+			for _, cs := range overflow {
+				_ = cs.Close()
+			}
+		})
+
+		// The earliest overflow hosts (indices 0, 1, 2, 3 — previously evicted past 256)
+		// MUST keep uncertain / refresh_not_required / recall=none / source-bound on BOTH
+		// default AND cognition-state/v2 check_only, never reopening a reload loop.
+		for _, idx := range []int{0, 1, 2, 3, overflowCount - 1} {
+			wantEvent := fmt.Sprintf("r8-ovf-%d", idx)
+			for _, v2 := range []bool{false, true} {
+				_, chk := checkOnlyRaw(t, overflow[idx], v2)
+				if chk.Assessment.State != cognitionStateUncertain ||
+					chk.Assessment.Receipt.State != cognitionStateUncertain ||
+					chk.Assessment.Receipt.ModelFullReliable ||
+					chk.Assessment.Receipt.ModelScopeReliable ||
+					chk.Assessment.RefreshStatus != machinecontract.RefreshStatusNotRequired ||
+					chk.Assessment.Recall != cognitionRecallNone ||
+					chk.Assessment.DeliveryGuidance != machinecontract.OverviewDeliveryGuidanceSourceBound ||
+					chk.Assessment.Receipt.LastRefreshEventID != wantEvent {
+					t.Fatalf("overflow host %d checkpoint (v2=%t) lost consumed stop and reopened reload loop: %+v", idx, v2, chk.Assessment)
+				}
+				if chk.HostCapacity == nil || chk.HostCapacity.Verdict ||
+					chk.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadCapacityStop ||
+					chk.HostCapacity.CompactionReloadReason != machinecontract.OverviewFallbackCapacityTrackingSaturated {
+					t.Fatalf("overflow host %d checkpoint (v2=%t) host_capacity mismatch: %+v", idx, v2, chk.HostCapacity)
+				}
+			}
+		}
+
+		// Closing overflow[1:] and tracked[0] frees a tracked slot; overflow[0] keeps
+		// its consumed stop until it acquires that slot on a new compaction reload.
+		for _, cs := range overflow[1:] {
+			if err := cs.Close(); err != nil {
+				t.Fatalf("close overflow host: %v", err)
+			}
+		}
+		if err := tracked[0].Close(); err != nil {
+			t.Fatalf("close tracked[0]: %v", err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			count := 0
+			for range server.Sessions() {
+				count++
+			}
+			if count == capacityOwnerMax {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// overflow[0] still retains its consumed stop (no loop reopened) while check_only now sees a free slot.
+		_, chkBeforeSlot := checkOnlyRaw(t, overflow[0], true)
+		if chkBeforeSlot.Assessment.State != cognitionStateUncertain ||
+			chkBeforeSlot.Assessment.RefreshStatus != machinecontract.RefreshStatusNotRequired ||
+			chkBeforeSlot.Assessment.Recall != cognitionRecallNone ||
+			chkBeforeSlot.HostCapacity == nil ||
+			chkBeforeSlot.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadDeliver {
+			t.Fatalf("overflow[0] after slot freed must retain consumed stop until reload: %+v cap=%+v",
+				chkBeforeSlot.Assessment, chkBeforeSlot.HostCapacity)
+		}
+		// Acquiring the freed slot on a new compaction reload delivers chunk 1 and clears overflowStop.
+		metaSlot := parseMeta(t, callVolumeTool(t, overflow[0], "aoci_overview", map[string]any{
+			"scope":            "all",
+			"refresh_reasons":  []string{"context_compaction"},
+			"refresh_event_id": "r8-ovf-0-acquired-slot",
+		}))
+		if metaSlot["chunk_index"] != float64(1) {
+			t.Fatalf("overflow[0] acquiring freed slot expected chunk 1, got %v", metaSlot)
+		}
+		// Close overflow[0] and verify live server sessions drop to 63.
+		if err := overflow[0].Close(); err != nil {
+			t.Fatalf("close overflow[0]: %v", err)
+		}
+		deadline = time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			count := 0
+			for range server.Sessions() {
+				count++
+			}
+			if count == capacityOwnerMax-1 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		_, _ = checkOnlyRaw(t, tracked[1], true)
+		count := 0
+		for range server.Sessions() {
+			count++
+		}
+		if count != capacityOwnerMax-1 {
+			t.Fatalf("expected %d remaining live server sessions after closing overflow hosts and tracked[0], got %d", capacityOwnerMax-1, count)
+		}
+	})
+
+	t.Run("runtime_wording_distinguishes_server_capacity_tracking_saturated", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+		client := connectClient(t, server)
+		t.Cleanup(func() { _ = client.Close() })
+
+		// 1. Live MCP aoci_rules tool response must explain server_capacity_tracking_saturated.
+		rulesOut := callVolumeTool(t, client, "aoci_rules", map[string]any{})
+		if !strings.Contains(rulesOut, machinecontract.OverviewFallbackHostContextCapacityExceeded) ||
+			!strings.Contains(rulesOut, machinecontract.OverviewFallbackCapacityTrackingSaturated) {
+			t.Fatalf("aoci_rules runtime contract must distinguish %s and %s:\n%s",
+				machinecontract.OverviewFallbackHostContextCapacityExceeded,
+				machinecontract.OverviewFallbackCapacityTrackingSaturated, rulesOut)
+		}
+
+		// 2. Live MCP tools/list description & refresh_reasons schema description for aoci_overview
+		// must explain server_capacity_tracking_saturated.
+		listed, err := client.ListTools(context.Background(), &mcp.ListToolsParams{})
+		if err != nil {
+			t.Fatalf("ListTools: %v", err)
+		}
+		var overviewTool *mcp.Tool
+		for _, tool := range listed.Tools {
+			if tool.Name == "aoci_overview" {
+				overviewTool = tool
+				break
+			}
+		}
+		if overviewTool == nil {
+			t.Fatalf("ListTools missing aoci_overview")
+		}
+		if !strings.Contains(overviewTool.Description, machinecontract.OverviewFallbackHostContextCapacityExceeded) ||
+			!strings.Contains(overviewTool.Description, machinecontract.OverviewFallbackCapacityTrackingSaturated) {
+			t.Fatalf("aoci_overview tool description must distinguish %s and %s:\n%s",
+				machinecontract.OverviewFallbackHostContextCapacityExceeded,
+				machinecontract.OverviewFallbackCapacityTrackingSaturated, overviewTool.Description)
+		}
+		schemaBytes, err := json.Marshal(overviewTool.InputSchema)
+		if err != nil {
+			t.Fatalf("marshal aoci_overview input schema: %v", err)
+		}
+		if !strings.Contains(string(schemaBytes), machinecontract.OverviewFallbackCapacityTrackingSaturated) {
+			t.Fatalf("aoci_overview input schema must mention %s:\n%s",
+				machinecontract.OverviewFallbackCapacityTrackingSaturated, string(schemaBytes))
+		}
+
+		// 3. Bilingual runtime assets (runtime-rules, overview-description, hook.codex_compact_context)
+		// must all mention server_capacity_tracking_saturated and not claim all capacity_stop means Host overflow.
+		for _, locale := range []string{textassets.DefaultLocale, textassets.LegacyLocale} {
+			rulesText, err := textassets.Load(locale, textassets.ContractRuntimeRules)
+			if err != nil {
+				t.Fatalf("load runtime-rules (%s): %v", locale, err)
+			}
+			if !strings.Contains(rulesText, machinecontract.OverviewFallbackCapacityTrackingSaturated) {
+				t.Fatalf("runtime-rules (%s) missing %s", locale, machinecontract.OverviewFallbackCapacityTrackingSaturated)
+			}
+			descText, err := textassets.Load(locale, textassets.ContractMCPOverviewDescription)
+			if err != nil {
+				t.Fatalf("load overview-description (%s): %v", locale, err)
+			}
+			if !strings.Contains(descText, machinecontract.OverviewFallbackCapacityTrackingSaturated) {
+				t.Fatalf("overview-description (%s) missing %s", locale, machinecontract.OverviewFallbackCapacityTrackingSaturated)
+			}
+			hookMsg, err := textassets.Message(locale, "hook.codex_compact_context", "evt-1", "evt-1")
+			if err != nil {
+				t.Fatalf("load hook.codex_compact_context (%s): %v", locale, err)
+			}
+			if !strings.Contains(hookMsg, machinecontract.OverviewFallbackHostContextCapacityExceeded) ||
+				!strings.Contains(hookMsg, machinecontract.OverviewFallbackCapacityTrackingSaturated) {
+				t.Fatalf("hook.codex_compact_context (%s) must distinguish %s and %s:\n%s",
+					locale, machinecontract.OverviewFallbackHostContextCapacityExceeded,
+					machinecontract.OverviewFallbackCapacityTrackingSaturated, hookMsg)
+			}
 		}
 	})
 }

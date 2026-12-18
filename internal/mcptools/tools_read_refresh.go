@@ -33,7 +33,7 @@ type cognitionRefreshSession struct {
 	established    bool
 	generation     int
 	lastReceipt    cognitionReceipt
-	ownerReceipts  map[volumeDeliveryOwner]cognitionReceipt
+	ownerReceipts  map[volumeDeliveryOwner]ownerReceiptState
 	watchedOwners  map[volumeDeliveryOwner]bool
 	pendingReasons map[string]bool
 	pendingEvents  map[string]bool
@@ -60,17 +60,16 @@ type cognitionRefreshSession struct {
 	// currentOrder is its eviction order, oldest first.
 	currentDeliveries map[deliveryScope]*currentDelivery
 	currentOrder      []deliveryScope
-	// capacityStates, capacityOrder, overflowCapacityStops, overflowCapacityOrder,
-	// compactionEvents, chains, and chainOrder belong to the per-Host-session
-	// capacity loop breaker and the delivery chain IDs the Ledger carries
-	// (overview_capacity.go).
-	capacityStates        map[volumeDeliveryOwner]*hostCapacityState
-	capacityOrder         []volumeDeliveryOwner
-	overflowCapacityStops map[volumeDeliveryOwner]cognitionReceipt
-	overflowCapacityOrder []volumeDeliveryOwner
-	compactionEvents      map[compactionEventKey]bool
-	chains                map[deliveryChainKey]string
-	chainOrder            []deliveryChainKey
+	// capacityStates, capacityOrder, compactionEvents, chains, and chainOrder
+	// belong to the per-Host-session capacity loop breaker and the delivery
+	// chain IDs the Ledger carries (overview_capacity.go). Consumed stops for
+	// overflow hosts live directly on ownerReceipts so they share the exact
+	// per-session lifetime without a separate FIFO cap.
+	capacityStates   map[volumeDeliveryOwner]*hostCapacityState
+	capacityOrder    []volumeDeliveryOwner
+	compactionEvents map[compactionEventKey]bool
+	chains           map[deliveryChainKey]string
+	chainOrder       []deliveryChainKey
 	// authoringContracts remembers, by contract digest, the refresh
 	// generation in which this process last sent the complete authoring
 	// contract on a Maintain response (maintain_contract.go).
@@ -418,17 +417,27 @@ func receiptIdentityMatches(left, right cognitionReceipt) bool {
 		left.Scope == right.Scope
 }
 
+// ownerReceiptState binds one Host session's latest cognition receipt and any
+// consumed overflow capacity stop (when the 64-slot tracked capacity table was
+// saturated) to the exact same per-owner lifecycle, released on session exit,
+// attested delivery, or tracked-slot acquisition.
+type ownerReceiptState struct {
+	receipt      cognitionReceipt
+	hasReceipt   bool
+	overflowStop *cognitionReceipt
+}
+
 func (session *cognitionRefreshSession) lastReceiptFor(owner volumeDeliveryOwner) (cognitionReceipt, bool) {
 	if session == nil {
 		return cognitionReceipt{}, false
 	}
 	if owner.isSessionOwner() {
-		receipt, ok := session.ownerReceipts[owner]
-		return receipt, ok
+		entry, ok := session.ownerReceipts[owner]
+		return entry.receipt, ok && entry.hasReceipt
 	}
 	if len(session.ownerReceipts) > 0 && owner != (volumeDeliveryOwner{}) {
-		receipt, ok := session.ownerReceipts[owner]
-		return receipt, ok
+		entry, ok := session.ownerReceipts[owner]
+		return entry.receipt, ok && entry.hasReceipt
 	}
 	return session.lastReceipt, session.established
 }
@@ -438,12 +447,15 @@ func (session *cognitionRefreshSession) setOwnerReceiptLocked(owner volumeDelive
 		return
 	}
 	if session.ownerReceipts == nil {
-		session.ownerReceipts = map[volumeDeliveryOwner]cognitionReceipt{}
+		session.ownerReceipts = map[volumeDeliveryOwner]ownerReceiptState{}
 	}
-	if existing, ok := session.ownerReceipts[owner]; ok && receipt.RefreshGeneration < existing.RefreshGeneration {
+	entry := session.ownerReceipts[owner]
+	if entry.hasReceipt && receipt.RefreshGeneration < entry.receipt.RefreshGeneration {
 		return
 	}
-	session.ownerReceipts[owner] = receipt
+	entry.receipt = receipt
+	entry.hasReceipt = true
+	session.ownerReceipts[owner] = entry
 	session.watchOwnerSessionLocked(owner)
 }
 
@@ -595,8 +607,9 @@ func (session *cognitionRefreshSession) addHostReasons(owner volumeDeliveryOwner
 			// Overflow host cannot allocate a tracked capacity slot, so we must
 			// still immediately withdraw any prior reliable receipt for this
 			// owner before returning the conservative tracking-limit stop.
-			if existing, ok := session.ownerReceipts[owner]; ok {
-				session.ownerReceipts[owner] = receiptWithState(existing, cognitionStateUncertain, false)
+			if entry, ok := session.ownerReceipts[owner]; ok && entry.hasReceipt {
+				entry.receipt = receiptWithState(entry.receipt, cognitionStateUncertain, false)
+				session.ownerReceipts[owner] = entry
 			}
 			return true
 		}
@@ -1169,7 +1182,7 @@ func (session *cognitionRefreshSession) recordAttestedDelivery(
 	if reliable {
 		state = cognitionStateValid
 	}
-	if session.capacityStopMatches(owner, delivered) {
+	if fullScope || session.capacityStopMatches(owner, delivered) {
 		if st := session.ownerCapacityState(owner, false); st != nil {
 			st.lastCapacityStop = nil
 			session.pruneOwnerCapacityState(owner)

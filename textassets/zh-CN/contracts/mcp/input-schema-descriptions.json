@@ -26,7 +26,7 @@
     "probe": "仅限check_only：请求两题记忆探针",
     "probe_answers": "仅限check_only：凭记忆回答刚签发的探针",
     "refresh_event_id": "声明refresh_reasons时必填的幂等键",
-    "refresh_reasons": "宿主声明的context_compaction和/或phase_transition；semantic_threshold由机器计算",
+    "refresh_reasons": "宿主声明的context_compaction和/或phase_transition；semantic_threshold由机器计算（context_compaction重载可能因host_context_capacity_exceeded或server_capacity_tracking_saturated返回capacity_stop）",
     "scope": "all、project、meta、code或database；Volumes v1默认all",
     "scope_covered": "当前任务是否仍在已建立的认知范围内",
     "stable_checkpoint": "修改与必要检查是否已到达稳定检查点"
