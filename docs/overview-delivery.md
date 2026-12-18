@@ -40,7 +40,12 @@ replay of a genuine cursor idempotently re-serves the identical Chunk. A Host
 confirmation counts only for a body the server has sent to its end, to that
 Host session, since its last fresh request: a fresh request supersedes the
 earlier deliveries of the same scope, so an earlier proof never vouches for a
-reload that was not read to its end.
+reload that was not read to its end. A delivery that started before the latest
+compaction declaration may still continue by its held cursor so an active
+conversation can finish reading it, but it remains pre-compaction and cannot
+confirm or attest current post-compaction cognition
+(`stale_pre_compaction_delivery`); establishing a reliable receipt requires a
+complete in-order delivery started in the current post-compaction generation.
 No persistent delivery Session or transaction is created.
 
 A Volumes v1 delivery whose governance is aligned is prepared once and reused

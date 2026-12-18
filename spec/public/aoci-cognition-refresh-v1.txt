@@ -388,8 +388,20 @@ not keep a long-lived Host source-bound for the rest of the server session.
 An explicit ordinary request made while no compaction refresh is pending still
 delivers the complete scope, and a scope below the verdict (code, database,
 meta, project) still delivers. A held cursor can continue an earlier chain.
-Transport from before the newest compaction event cannot establish current
-delivery confirmation or reliability.
+When the exact chain blamed for the current verdict subsequently advances in
+order past its interrupted chunk index as accepted by transport accounting
+(skipped or out-of-order chunks never count, including Legacy v1 cursors), its
+holder is still alive (for example when two conversations share one MCP stdio
+session and one declared compaction while the other was mid-chain), so that
+false interruption is retracted back to any prior verdict. The compaction
+attempt stays armed (including after the final chunk) until an accepted proof
+from a complete in-order post-compaction delivery closes it, so an unproved
+chain cannot restart compaction reloads in a loop. Transport from a delivery
+started before the newest compaction event cannot establish current delivery
+confirmation or reliability even if remaining chunks are fetched afterward; a
+living Host that needs a reliable receipt starts a fresh ordinary complete
+Overview in the current generation (taking over the still-open compaction
+attempt so later interruptions and proofs bind to the new chain) and proves it.
 
 check_only reports delivery_plan (scope, scope identity, Entry count, estimated
 tokens, framed-body bytes, chunk_tokens, and chunk count, measured by the
@@ -401,7 +413,8 @@ transfer.
 Every Overview Ledger event carries delivery_chain_id: a fresh complete
 delivery mints it, and its continuations and proof calls inherit it by body
 identity. Delivered responses record chunk_index, chunk_count,
-delivery_completed, and the refresh_reasons they answered; attestation calls
+delivery_completed, the refresh_reasons they answered, and any refresh_event_id
+declared on that request; attestation calls
 record host_delivery_status and the attestation result. An interruption
 records overview_delivery_interrupted with the interrupted chain and chunk, and
 the stop records overview_capacity_stop.

@@ -2,6 +2,86 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- With `recurse_submodules` on, an issued Code batch no longer publishes files
+  from a submodule that lost its `.git` while its sources stayed on disk.
+  Before writing, the batch checks that every target still holds the Index
+  role, using the assessment it already runs, so no extra inventory scan is
+  added; otherwise it stops with zero writes and asks for a fresh
+  `aoci_maintain`.
+- A Code batch that only creates new Entries (including create-only parallel
+  sibling batches) no longer walks every child repository before taking the
+  write lock; the inventory is deferred to the locked check that runs before
+  anything is written. On a container of 50 child repositories this removed about a third
+  of the git processes a write started (#263, thanks @dayebishouji). Updates,
+  removals, mixed batches, previews, and recovery keep the earlier check.
+- SQLite now collects a table whose name only looks like the reserved
+  `sqlite_` prefix, such as `SQLİTE_orders` with a dotted capital I. SQLite
+  reserves the prefix in ASCII letters only, but AOCI compared it with Unicode
+  lowercasing and dropped the table from the snapshot (#265, thanks
+  @dayebishouji). The first capture after the upgrade adds that table as drift.
+- SQLite index names keep their catalog spelling, including leading and
+  trailing spaces. AOCI used to trim them, so `"ix "` was saved as `ix`, and a
+  table with both `"ix"` and `"ix "` could not be captured at all (#267,
+  thanks @dayebishouji). Saved Evidence still loads with the same digest; a
+  fresh capture of an affected index reports drift once.
+- PostgreSQL keeps CRLF inside the literals of index predicates, index
+  expressions, partition keys, partition bounds, and generated column
+  expressions, as it already did for column defaults and CHECK constraints;
+  openGauss does the same for index predicates and generated column
+  expressions (#262, #264, thanks @dayebishouji). Saved Evidence still loads with the same digest; the first
+  capture of an affected object reports drift once.
+- MySQL keeps internal CRLF bytes in generated column expressions, CHECK
+  clauses, index expressions, partition expressions, and partition
+  descriptions, as it already did for `COLUMN_DEFAULT`. Saved Evidence still
+  loads with the same digest; the first capture of an affected object reports
+  drift once, and a 0.2.0 binary rejects newly saved Evidence carrying newly
+  preserved CRLF in those fields.
+- PostgreSQL Evidence no longer depends on the reader's session settings for
+  time zone, date style, and interval style. Every capture now runs with
+  `TimeZone` `UTC`, `DateStyle` `ISO, MDY`, and `IntervalStyle` `postgres`,
+  so two readers with different role settings save the same bytes for
+  temporal defaults (#266, thanks @dayebishouji). If an earlier snapshot was
+  taken under other settings, the first capture reports drift once.
+- PostgreSQL Evidence also pins `bytea_output` (`hex`), `extra_float_digits`
+  (`1`), `standard_conforming_strings` (`on`), `quote_all_identifiers`
+  (`off`), and `lc_monetary` (`C`) locally for the read-only catalog
+  transaction, and openGauss pins the same nine settings (with
+  `extra_float_digits` at openGauss's default `0`) in both A and PG
+  compatibility modes (Refs #271). Two readers with different role or database
+  defaults now save the same bytes for binary, floating-point, escaped-string,
+  monetary, and identifier-heavy catalog expressions; if an earlier snapshot
+  was captured under other settings, the first capture reports drift once.
+- PostgreSQL index Evidence records two settings it used to miss, so changing
+  either one now shows up as index drift: `nulls_not_distinct: true` for a
+  unique index or constraint declared `NULLS NOT DISTINCT` (PostgreSQL 15 and
+  later, #268), and `nulls_first` on an index key whose NULL order differs
+  from the default for its direction (#269, thanks @dayebishouji for both).
+  Both fields are optional and omitted in the default case, so Evidence without
+  them keeps its digest; Evidence v1 keeps its version.
+- A 0.2.0 binary rejects newly saved Evidence that carries SQLite index names
+  with leading or trailing spaces (#267), newly preserved CRLF in PostgreSQL,
+  openGauss, or MySQL expressions (#262, #264), or PostgreSQL's
+  `nulls_not_distinct` and `nulls_first` fields (#268, #269); upgrade every
+  machine that reads an affected source before capturing it again. Snapshots
+  that only add newly admitted non-ASCII `sqlite_`-like SQLite tables (#265) or
+  reflect pinned reader session settings (#266, #271) remain readable by 0.2.0.
+- Several conversations sharing one `aoci mcp` process no longer lock each
+  other out of Overview. When one conversation declared `context_compaction`
+  while another was reading chunks, AOCI blamed the reader's chain as a Host
+  that had run out of room, answered every later reload with `capacity_stop`,
+  and never cleared the verdict. Now the verdict is withdrawn once the blamed
+  chain keeps reading in order past the chunk it was blamed at. A chain that
+  started before the compaction still cannot confirm or attest cognition; the
+  conversation gets a reliable receipt by reading a fresh ordinary Overview,
+  which takes over the open reload attempt. Only a full-scope proof from the
+  same Host session on that reload chain closes the open attempt, and delivery
+  chain IDs are isolated per Host session so another session reading the same
+  body cannot overwrite them. A Host that really runs out of
+  room is still stopped after a bounded number of tries. Ordinary `overview`
+  Ledger rows also record `refresh_event_id`.
+
 ## v0.2.0
 
 AOCI-CODE 0.2.0 promotes `v0.2.0-rc16` to the stable release and sums up the

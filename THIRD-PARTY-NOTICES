@@ -48,7 +48,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ----- END PINNED LICENSE TEXT -----
 
-Module: github.com/go-sql-driver/mysql v1.10.2
+Module: github.com/go-sql-driver/mysql v1.11.0
 Pinned license file: LICENSE
 Pinned license SHA-256: fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85
 ----- BEGIN PINNED LICENSE TEXT -----
@@ -773,7 +773,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ----- END PINNED LICENSE TEXT -----
 
-Module: github.com/modelcontextprotocol/go-sdk v1.8.0
+Module: github.com/modelcontextprotocol/go-sdk v1.9.0
 Pinned license file: LICENSE
 Pinned license SHA-256: af679003d933f045393a6a029f43da113f9ae364eac651d9ae268392985580f5
 ----- BEGIN PINNED LICENSE TEXT -----
@@ -1585,7 +1585,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ----- END PINNED LICENSE TEXT -----
 
-Module: github.com/ncruces/go-sqlite3 v0.38.0
+Module: github.com/ncruces/go-sqlite3 v0.38.2
 Pinned license file: LICENSE
 Pinned license SHA-256: 8929c89a593807bf0c042272adc7301376a661050876bd702ebdd36cd7c55d2b
 ----- BEGIN PINNED LICENSE TEXT -----
@@ -1691,7 +1691,7 @@ gitcode.com/opengauss/openGauss-connector-go-pq v1.0.8
   AOCI-patched source, canonical patch, provenance, and unchanged upstream
   license rather than describing this dependency as pristine upstream.
 
-github.com/go-sql-driver/mysql v1.10.2
+github.com/go-sql-driver/mysql v1.11.0
   Reachability: all release targets
   Detected license: Mozilla Public License 2.0 (MPL-2.0)
   Distribution review: retain the required MPL-2.0 notice and confirm a
@@ -1701,7 +1701,7 @@ github.com/jackc/pgx/v5 v5.13.0
   Reachability: all release targets
   Detected license: MIT
 
-github.com/modelcontextprotocol/go-sdk v1.8.0
+github.com/modelcontextprotocol/go-sdk v1.9.0
   Reachability: all release targets
   Detector result for the reachable Go package: Apache-2.0
   Upstream license status: the module LICENSE describes an ongoing transition
@@ -1712,7 +1712,7 @@ github.com/modelcontextprotocol/go-sdk v1.8.0
   must determine the notices and terms applicable to the distributed archive;
   this inventory does not reduce that upstream status to a single license.
 
-github.com/ncruces/go-sqlite3 v0.38.0
+github.com/ncruces/go-sqlite3 v0.38.2
   Reachability: all release targets
   Detected license: MIT
 

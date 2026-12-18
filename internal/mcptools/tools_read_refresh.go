@@ -64,8 +64,8 @@ type cognitionRefreshSession struct {
 	faultExemptionsUsed map[volumeDeliveryOwner]bool
 	capacity            *hostCapacityVerdict
 	lastCapacityStop    *consumedCapacityStop
-	chains              map[string]string
-	chainOrder          []string
+	chains              map[deliveryChainKey]string
+	chainOrder          []deliveryChainKey
 	// authoringContracts remembers, by contract digest, the refresh
 	// generation in which this process last sent the complete authoring
 	// contract on a Maintain response (maintain_contract.go).
@@ -952,35 +952,41 @@ func (session *cognitionRefreshSession) beginDelivery(owner volumeDeliveryOwner,
 // same retained delivery, and only as the next Chunk in order: a cursor of a
 // superseded delivery, one still in flight when its successor began, a Chunk
 // out of order, and a body this process has no fresh request for all leave
-// the record as it is. The caller holds session.mu.
-func (session *cognitionRefreshSession) advanceDelivery(owner volumeDeliveryOwner, scope, bodySHA256, delivery string, index, count int) {
+// the record as it is. It reports whether the transport record advanced in
+// order. It never clears beforeCompaction: a delivery started before a
+// compaction declaration cannot become a post-compaction proof by fetching
+// remaining chunks. The caller holds session.mu.
+func (session *cognitionRefreshSession) advanceDelivery(owner volumeDeliveryOwner, scope, bodySHA256, delivery string, index, count int) bool {
 	if session == nil {
-		return
+		return false
 	}
 	current := session.currentDeliveries[deliveryScope{owner: owner, scope: scope}]
 	if current == nil || current.body != bodySHA256 || current.delivery != delivery || index != current.sent+1 {
-		return
+		return false
 	}
 	current.sent, current.count = index, count
+	return true
 }
 
 // commitTransport records a response that carried body bytes, once nothing
 // can refuse it any more: a fresh one becomes the current delivery of its
-// Host session and scope, a continuation advances it. A request that failed
-// after rendering never reaches this point, so it leaves the record, and the
-// proof memory beginDelivery drops, as they were. A proof response carries no
-// body and records no transport; its proof memory is committed beside this
-// call (pendingEvidence). delivery names the retained delivery the response
-// came through, empty on the live path. The caller holds session.mu.
-func (session *cognitionRefreshSession) commitTransport(owner volumeDeliveryOwner, scope, delivery string, input overviewIn, facts overviewDeliveryFacts) {
+// Host session and scope, a continuation advances it. It reports whether the
+// transport layer accepted this response as current delivery progress (a fresh
+// delivery or an in-order next Chunk of the current delivery). A request that
+// failed after rendering never reaches this point, so it leaves the record,
+// and the proof memory beginDelivery drops, as they were. A proof response
+// carries no body and records no transport; its proof memory is committed
+// beside this call (pendingEvidence). delivery names the retained delivery the
+// response came through, empty on the live path. The caller holds session.mu.
+func (session *cognitionRefreshSession) commitTransport(owner volumeDeliveryOwner, scope, delivery string, input overviewIn, facts overviewDeliveryFacts) bool {
 	if session == nil || !facts.ChunkKnown {
-		return
+		return false
 	}
 	if input.Cursor == "" {
 		session.beginDelivery(owner, scope, facts.BodySHA256, delivery, facts.ChunkIndex, facts.ChunkCount)
-		return
+		return facts.BodySHA256 != ""
 	}
-	session.advanceDelivery(owner, scope, facts.BodySHA256, delivery, facts.ChunkIndex, facts.ChunkCount)
+	return session.advanceDelivery(owner, scope, facts.BodySHA256, delivery, facts.ChunkIndex, facts.ChunkCount)
 }
 
 // deliveryServed reports whether that body is the current delivery of its
@@ -1041,15 +1047,17 @@ func (session *cognitionRefreshSession) recordAttestedDelivery(
 	if session.capacityStopMatches(owner, delivered) {
 		session.lastCapacityStop = nil
 	}
-	session.markDeliveryAttempt(receiptWithState(delivered, state, reliable))
+	session.recordDeliveryAttempt(receiptWithState(delivered, state, reliable))
 }
 
-func (session *cognitionRefreshSession) markDeliveryAttempt(receipt cognitionReceipt) {
+// recordDeliveryAttempt consumes pending refresh events and advances the
+// session's delivery receipt without closing an open compaction reload
+// attempt. Closing an open attempt belongs to the matching Host session's
+// full-scope delivery chain (noteDeliveryChain) or its own compaction stop.
+func (session *cognitionRefreshSession) recordDeliveryAttempt(receipt cognitionReceipt) {
 	for eventID := range session.pendingEvents {
 		session.consumeEvent(eventID)
 	}
-	// The pending compaction events are consumed, so no reload is open.
-	session.compactionAttempt = nil
 	session.established = true
 	// A chain started earlier can finish after a newer one: its frozen
 	// receipt carries an older generation, which must not move the session
@@ -1060,6 +1068,12 @@ func (session *cognitionRefreshSession) markDeliveryAttempt(receipt cognitionRec
 	}
 	session.pendingReasons = map[string]bool{}
 	session.pendingEvents = map[string]bool{}
+}
+
+func (session *cognitionRefreshSession) markDeliveryAttempt(receipt cognitionReceipt) {
+	// The pending compaction events are consumed, so no reload is open.
+	session.compactionAttempt = nil
+	session.recordDeliveryAttempt(receipt)
 }
 
 // HeldSibling and HoldSibling keep the sibling batch a no-argument Maintain

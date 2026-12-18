@@ -4,10 +4,10 @@ go 1.26.12
 
 require (
 	gitcode.com/opengauss/openGauss-connector-go-pq v1.0.8
-	github.com/go-sql-driver/mysql v1.10.2
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/modelcontextprotocol/go-sdk v1.8.0
-	github.com/ncruces/go-sqlite3 v0.38.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/ncruces/go-sqlite3 v0.38.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	golang.org/x/sys v0.50.0

@@ -314,6 +314,7 @@ type overviewDeliveryFacts struct {
 	Completed      bool
 	ChainID        string
 	RefreshReasons []string
+	RefreshEventID string
 }
 
 // overviewChunkPosition is where one chunk response sits in its chain.
@@ -429,6 +430,7 @@ func renderOverviewDelivery(ctx overviewRenderContext, input overviewIn, chunkTo
 		EstimatedTokens: ctx.EstimatedTokens, SectionCount: ctx.SectionCount,
 		EntryCount: ctx.EntryCount, SemanticFiles: ctx.Assessment.Semantic.Count,
 		BodyUTF8Bytes: framed.Receipt.BodyUTF8Bytes, BodySHA256: framed.Receipt.BodySHA256,
+		RefreshEventID:     ctx.Assessment.RefreshEventID,
 		HostDeliveryStatus: hostStatus, Attestation: attestation,
 		// A response that carries the body to its end says so itself; only a
 		// proof response speaks for an earlier transmission.
@@ -933,6 +935,7 @@ func (facts overviewDeliveryFacts) ledgerEvent(durationMs int64) ledger.Event {
 		SectionCount: facts.SectionCount, EntryCount: facts.EntryCount,
 		SemanticFiles: facts.SemanticFiles, AOCIToolCalls: 1, OverviewReads: overviewReads,
 		DeliveryChainID: facts.ChainID, RefreshReasons: facts.RefreshReasons,
+		RefreshEventID: facts.RefreshEventID,
 	}
 	if facts.ChunkKnown {
 		completed := facts.Completed

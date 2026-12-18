@@ -432,6 +432,7 @@
   "database.inventory.cached": "已保存Snapshot",
   "database.inventory.live": "最新只读Snapshot",
   "database.inventory.row": "%s | %s",
+  "database.verify.incomplete_index": "PostgreSQL 发现尚未生效的索引，表和索引为 %s。如果 CREATE INDEX CONCURRENTLY 仍在运行，请等构建完成后重新运行 verify。如果构建失败，请删除无效索引并重建。如果是分区索引缺少关联，请先挂接缺失的分区索引，再重试。已保存的快照和基线未改动。",
   "database.inventory.source_failure": "数据库证据%s：source_status=%s error_code=%s；business_data_read=false。",
   "database.inventory.source_identity_changed": "Source namespace 或标识符大小写语义与已接受 Baseline 不同。",
   "database.inventory.summary": "数据库证据%s（%s）：unchanged=%d new=%d changed=%d removed=%d；business_data_read=false。",

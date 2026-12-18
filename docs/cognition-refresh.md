@@ -265,7 +265,22 @@ context.
 Nothing the Host can hold is withheld. An explicit Overview requested while no
 compaction refresh is pending still delivers the complete scope, a smaller
 scope (`code`, `database`, `meta`, or `project`) still delivers, and a chain
-the Host already holds a cursor for continues. Scoped reads never count toward
+the Host already holds a cursor for continues. When multiple conversations
+share one MCP stdio session, a compaction declaration from another conversation
+can interrupt an active chain and trigger `capacity_stop` without superseding
+that chain; if the blamed chain subsequently advances in order past its
+interrupted chunk index (as accepted by transport accounting — skipped chunks
+never count), its holder is still alive, so that false interruption is
+retracted back to any prior verdict. The compaction attempt stays armed
+(including on the final chunk) until an accepted post-compaction proof closes
+it, so an unproved chain cannot restart compaction reloads in a loop. Because
+that old chain began before the compaction declaration, its transport remains
+pre-compaction (`stale_pre_compaction_delivery`); once a living conversation
+finishes reading it and needs a reliable receipt, it starts a fresh ordinary
+full Overview in the current generation — which takes over the armed compaction
+attempt so later interruptions and proofs bind to the new chain — proves that
+complete delivery, and closes the attempt so later compaction reloads deliver
+normally. Scoped reads never count toward
 the verdict. The verdict is never written to disk; a fresh Host session starts
 without it, and a Host that stopped a reload for its own reasons (a user
 interrupt, a cost cap, an unreachable model) clears it the first time it
@@ -281,9 +296,10 @@ scope's estimated tokens, framed-body bytes, `chunk_tokens`, and `chunk_count`,
 and `host_capacity` carries the verdict and whether a compaction reload of the
 requested scope would deliver or stop. Every Overview Ledger event carries a
 `delivery_chain_id` shared by one chain's chunks and proof calls, with
-`chunk_index`, `chunk_count`, `delivery_completed`, and the refresh reasons it
-answered, so an auditor joins a chain by ID instead of by time adjacency; the
-interruption and the stop are their own events. The normative rule is section
+`chunk_index`, `chunk_count`, `delivery_completed`, the refresh reasons it
+answered, and any `refresh_event_id` declared on that request, so an auditor
+joins a chain by ID instead of by time adjacency; the interruption and the stop
+are their own events. The normative rule is section
 12 of [`aoci-cognition-refresh-v1.txt`](../spec/public/aoci-cognition-refresh-v1.txt).
 
 ## Long-running Host continuity

@@ -205,6 +205,7 @@ func handleVolumeOverview(
 			Op: "overview", DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceAgent,
 			AOCIToolCalls: 1, OverviewReads: 1, IndexSHA256: view.ScopeIdentity,
 			OutputBytes: len(output), EstimatedTokens: len(output) / 3,
+			RefreshEventID: eventID,
 		})
 		return textResult(output)
 	}
@@ -279,6 +280,7 @@ func handleVolumeOverview(
 					Op: "overview", DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceAgent,
 					DeliveryMode: overviewDeliveryDelta, IndexSHA256: view.ScopeIdentity, AOCIToolCalls: 1,
 					OutputBytes: len(output), EstimatedTokens: len(output) / 3,
+					RefreshEventID: eventID,
 				})
 				return overviewWorkResult(overviewRendered{Output: output}, work)
 			default:
@@ -396,10 +398,10 @@ func handleVolumeOverview(
 		refreshSession.bindVolumeGovernanceSnapshot(governanceKey, governanceIdentity, input)
 	}
 	delivery.evidence.commit()
-	refreshSession.commitTransport(owner, view.RequestedScope, deliveryID, input, delivery.Facts)
+	transportAdvanced := refreshSession.commitTransport(owner, view.RequestedScope, deliveryID, input, delivery.Facts)
 	refreshSession.recordCheckpointProof(owner, delivered, semantic.baselineSHA256, input, delivery.Facts)
 	fullScope := view.EffectiveScope == cognition.ScopeAll && deltaFacts == nil
-	refreshSession.noteDeliveryChain(owner, &delivery, framed.Receipt.BodySHA256, fresh, fullScope, assessment.RefreshReasons, estimatedTokens)
+	refreshSession.noteDeliveryChain(owner, &delivery, framed.Receipt.BodySHA256, fresh, fullScope, transportAdvanced, assessment.RefreshReasons, estimatedTokens)
 	refreshSession.recordAttestedDelivery(owner, fullScope, delivered, delivery.Attestation, markDelivered)
 	refreshSession.settleDeltaBase(renderCtx, delivery.Attestation)
 	ledger.Append(root, loaded.cfg.LedgerEnabled, delivery.Facts.ledgerEvent(time.Since(start).Milliseconds()))

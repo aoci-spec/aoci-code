@@ -467,7 +467,7 @@ func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx
 	if proofRetained {
 		delivery.evidence.commit()
 	}
-	refresh.commitTransport(entry.owner, ctx.RequestedScope, entry.id, input, delivery.Facts)
+	transportAdvanced := refresh.commitTransport(entry.owner, ctx.RequestedScope, entry.id, input, delivery.Facts)
 	if proofRetained {
 		refresh.recordCheckpointProof(entry.owner, ctx.Receipt, entry.semantic.baselineSHA256, input, delivery.Facts)
 	}
@@ -475,7 +475,7 @@ func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx
 	// matters, because a confirmed complete delivery is the proof that clears
 	// the capacity verdict (#168).
 	fullScope := ctx.EffectiveScope == cognition.ScopeAll && ctx.Delta == nil
-	refresh.noteDeliveryChain(entry.owner, &delivery, ctx.Prepared.body.Receipt.BodySHA256, false, fullScope, ctx.Assessment.RefreshReasons, ctx.EstimatedTokens)
+	refresh.noteDeliveryChain(entry.owner, &delivery, ctx.Prepared.body.Receipt.BodySHA256, false, fullScope, transportAdvanced, ctx.Assessment.RefreshReasons, ctx.EstimatedTokens)
 	refresh.recordAttestedDelivery(entry.owner, fullScope, ctx.Receipt, delivery.Attestation, entry.semantic.GovernanceAligned)
 	refresh.settleDeltaBase(ctx, delivery.Attestation)
 	ledger.Append(root, loaded.cfg.LedgerEnabled, delivery.Facts.ledgerEvent(time.Since(start).Milliseconds()))

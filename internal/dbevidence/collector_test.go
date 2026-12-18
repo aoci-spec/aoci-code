@@ -512,7 +512,7 @@ func mockCatalogResult(engine Engine, query string) ([]string, [][]driver.Value)
 	case postgresChecksSQL:
 		return []string{"schema", "table", "name", "expression"}, nil
 	case postgresIndexesSQL:
-		return []string{"schema", "table", "name", "unique", "primary", "method", "position", "column", "expression", "included", "predicate", "descending", "valid", "ready", "live"}, nil
+		return []string{"schema", "table", "name", "unique", "primary", "method", "position", "column", "expression", "included", "predicate", "descending", "nulls_not_distinct", "nulls_first", "valid", "ready", "live"}, nil
 	case postgresPartitionParentsSQL:
 		return []string{"schema", "table", "method", "expression"}, nil
 	case postgresPartitionChildrenSQL:

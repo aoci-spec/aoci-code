@@ -1,0 +1,35 @@
+{
+  "version": "database-evidence/v1",
+  "object_ref": "database://local/main/t",
+  "engine": "sqlite",
+  "source_id": "local",
+  "database": "legacy.db",
+  "namespace": "main",
+  "name": "t",
+  "kind": "base_table",
+  "columns": [
+    {
+      "ordinal": 1,
+      "name": "k",
+      "native_type": "INTEGER",
+      "canonical_type": "integer",
+      "nullable": true
+    }
+  ],
+  "unique_constraints": [],
+  "foreign_keys": [],
+  "checks": [],
+  "indexes": [
+    {
+      "name": "ix",
+      "unique": false,
+      "method": "btree",
+      "elements": [
+        {
+          "position": 1,
+          "column": "k"
+        }
+      ]
+    }
+  ]
+}

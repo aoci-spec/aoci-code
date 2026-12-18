@@ -374,8 +374,9 @@ func openGaussIndexes(ctx context.Context, tx *sql.Tx, _ SourceConfig, tables ma
 		}
 		for _, option := range options {
 			// openGauss stores ASC NULLS LAST as 0 and DESC NULLS FIRST as
-			// DESC|NULLS_FIRST (3). The opposite NULL placement cannot be
-			// represented by Evidence v1, even when pg_get_indexdef omits the
+			// DESC|NULLS_FIRST (3). Evidence v1 restricts nulls_first to
+			// PostgreSQL, so the openGauss collector keeps failing closed on
+			// opposite NULL placement even when pg_get_indexdef omits the
 			// spelling that produced the catalog bits.
 			if option != 0 && option != 3 {
 				return &unsupportedCatalogFeature{feature: "index_null_order", objectName: object}
