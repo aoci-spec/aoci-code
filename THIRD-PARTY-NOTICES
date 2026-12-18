@@ -773,7 +773,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ----- END PINNED LICENSE TEXT -----
 
-Module: github.com/modelcontextprotocol/go-sdk v1.9.0
+Module: github.com/modelcontextprotocol/go-sdk v1.9.1
 Pinned license file: LICENSE
 Pinned license SHA-256: af679003d933f045393a6a029f43da113f9ae364eac651d9ae268392985580f5
 ----- BEGIN PINNED LICENSE TEXT -----
@@ -1701,7 +1701,7 @@ github.com/jackc/pgx/v5 v5.13.0
   Reachability: all release targets
   Detected license: MIT
 
-github.com/modelcontextprotocol/go-sdk v1.9.0
+github.com/modelcontextprotocol/go-sdk v1.9.1
   Reachability: all release targets
   Detector result for the reachable Go package: Apache-2.0
   Upstream license status: the module LICENSE describes an ongoing transition
