@@ -2106,7 +2106,7 @@ func reconcileCognitionVolumeBatchLocked(root, source string, plan *atomicBatchP
 			plan.volumePlan.formalWritesStarted = priorPostimage || baselinePublished
 			return note, false, nil
 		}
-	} else if plan.volumePlan.recovery != nil && !parallelSiblingRecorded(root, plan) {
+	} else if plan.volumePlan.recovery != nil {
 		if note := recordRecoveredParallelSiblingApplied(root, plan); note != "" {
 			plan.volumePlan.formalWritesStarted = priorPostimage || baselinePublished
 			return note, false, nil
@@ -2387,21 +2387,25 @@ func recordParallelSiblingApplied(root string, plan *atomicBatchPlan) string {
 	return ""
 }
 
-// recordRecoveredParallelSiblingApplied restores the missing applied sibling
-// receipt during reconcile recovery of a crash that happened after publishing
-// the Code Volume postimage and before writing applied-<batch>.json. Before
-// writing anything, it proves byte-for-byte that:
-//  1. the active logical plan still owns this sibling and its Code Volume path,
-//  2. the plan preimage plus existing applied receipts replay to the recovery
-//     receipt's Code Volume preimage digest, and
-//  3. applying the sibling's reconstructed operations onto that preimage
-//     replays to the recovery receipt's postimage digest and the current
-//     on-disk Code Volume bytes.
+// recordRecoveredParallelSiblingApplied verifies any existing applied sibling
+// receipt—or restores a missing one—during reconcile recovery of a crash that
+// happened after publishing the Code Volume postimage. When an active logical
+// plan still owns this sibling and its Code Volume path, it checks:
+//  1. the recovery receipt's Code asset matches the Code target and on-disk
+//     postimage digest,
+//  2. LoadApplied succeeds (blocking archival if any applied receipt path is
+//     occupied by a directory, unreadable, corrupt, or has an invalid Order);
+//     if this batch already has a receipt, its PreSHA256, PostSHA256, and full
+//     replay from planPreimage must match recoveryAsset.PostSHA256, and
+//  3. if this batch's receipt is missing, planPreimage + existing applied
+//     receipts replay to recoveryAsset.PreSHA256 and appending the sibling's
+//     reconstructed operations replays byte-for-byte to recoveryAsset.PostSHA256.
 //
-// If that proof cannot be established (for example, a superseded plan or an
-// unverifiable chain), it writes no applied record and returns "" so recovery
-// never fabricates an unreplayable receipt. A persistence or unreadable-record
-// error returns its machine note so recovery keeps the Intent active for retry.
+// If the active logical plan no longer owns this sibling or the plan preimage
+// is absent, it writes no applied record and returns "" so proven recovery
+// still closes without fabricating an unreplayable receipt. Any unreadable,
+// invalid, or unpersistable applied receipt returns its machine note so
+// recovery keeps the Intent active for retry.
 func recordRecoveredParallelSiblingApplied(root string, plan *atomicBatchPlan) string {
 	volumePlan := plan.volumePlan
 	if volumePlan == nil || volumePlan.recovery == nil || volumePlan.codeReceipt == nil ||
@@ -2436,18 +2440,36 @@ func recordRecoveredParallelSiblingApplied(root string, plan *atomicBatchPlan) s
 	if readErr != nil || codebatch.BytesSHA256(current) != recoveryAsset.PostSHA256 {
 		return ""
 	}
-	planPreimage, preErr := codebatch.LoadPreimage(root, parallel)
-	if preErr != nil {
-		return ""
-	}
 	applied, loadErr := codebatch.LoadApplied(root, parallel)
 	if loadErr != nil {
 		return "code_parallel_applied_unreadable"
 	}
-	for _, earlier := range applied {
+	existingIndex := -1
+	for idx, earlier := range applied {
 		if earlier.BatchID == volumePlan.codeReceipt.BatchID {
-			return ""
+			if earlier.PreSHA256 != recoveryAsset.PreSHA256 || earlier.PostSHA256 != recoveryAsset.PostSHA256 {
+				return "code_parallel_applied_invalid"
+			}
+			existingIndex = idx
+			break
 		}
+	}
+	planPreimage, preErr := codebatch.LoadPreimage(root, parallel)
+	if preErr != nil {
+		return ""
+	}
+	if existingIndex >= 0 {
+		replayedPrefix, replayErr := codebatch.Replay(root, planPreimage, applied[:existingIndex+1])
+		if replayErr != nil || codebatch.BytesSHA256(replayedPrefix) != recoveryAsset.PostSHA256 {
+			return "code_parallel_applied_invalid"
+		}
+		if existingIndex < len(applied)-1 {
+			replayedAll, allErr := codebatch.Replay(root, planPreimage, applied)
+			if allErr != nil || codebatch.BytesSHA256(replayedAll) != recoveryAsset.PostSHA256 {
+				return "code_parallel_applied_invalid"
+			}
+		}
+		return ""
 	}
 	if len(applied) == 0 {
 		if parallel.PreimageSHA256 != recoveryAsset.PreSHA256 || codebatch.BytesSHA256(planPreimage) != recoveryAsset.PreSHA256 {

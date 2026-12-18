@@ -735,14 +735,15 @@ func validateParallelSubmission(root, repoRoot, batchID string, ids ParallelIden
 	if receipt.LogicalPlan == "" {
 		return Receipt{}, nil, fmt.Errorf("code_candidate_batch_not_parallel")
 	}
-	plan, err := LoadParallelPlan(root)
-	if err != nil {
-		return Receipt{}, nil, err
-	}
-	if plan == nil || plan.LogicalPlan != receipt.LogicalPlan || !plan.HasSibling(batchID) || receipt.CodeVolumePath != plan.CodeVolumePath {
-		return Receipt{}, nil, ErrPlanStale
-	}
+	var plan *ParallelPlan
 	if !allowPostimage {
+		plan, err = LoadParallelPlan(root)
+		if err != nil {
+			return Receipt{}, nil, err
+		}
+		if plan == nil || plan.LogicalPlan != receipt.LogicalPlan || !plan.HasSibling(batchID) || receipt.CodeVolumePath != plan.CodeVolumePath {
+			return Receipt{}, nil, ErrPlanStale
+		}
 		if !plan.PlanHolds(ids) {
 			return Receipt{}, nil, ErrPlanStale
 		}
@@ -756,9 +757,16 @@ func validateParallelSubmission(root, repoRoot, batchID string, ids ParallelIden
 		if replayErr != nil || !proven {
 			return Receipt{}, nil, ErrVolumePreimageStale
 		}
-	}
-	if AppliedBatchIDs(root, plan)[batchID] && !allowPostimage {
-		return Receipt{}, nil, fmt.Errorf("code_candidate_batch_already_applied")
+		if AppliedBatchIDs(root, plan)[batchID] {
+			return Receipt{}, nil, fmt.Errorf("code_candidate_batch_already_applied")
+		}
+	} else if loaded, loadErr := LoadParallelPlan(root); loadErr == nil && loaded != nil &&
+		loaded.LogicalPlan == receipt.LogicalPlan && loaded.HasSibling(batchID) && receipt.CodeVolumePath == loaded.CodeVolumePath {
+		// Recovery carries its own formal postimage and Guard proof: if the
+		// runtime logical plan was replaced or removed, recovery still verifies
+		// the issued candidate receipt below and closes without writing an
+		// applied record for a mismatched plan.
+		plan = loaded
 	}
 	sourceRoot := repoRoot
 	if sourceRoot == "" {

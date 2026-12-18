@@ -485,6 +485,17 @@ func TestValidateParallelSubmissionJudgesTheReplayedVolume(t *testing.T) {
 	if _, _, err := ValidateParallelSubmission(root, root, siblingB.BatchID, advanced, submissionsOf(siblingB), false); errorCode(err) != "code_candidate_plan_stale" {
 		t.Fatalf("a completed plan's siblings are stale: %v", err)
 	}
+	// A proven recovery submission (allowPostimage=true) must still validate its
+	// issued candidate receipt and live sources even when the runtime parallel
+	// plan record was removed or replaced, returning plan=nil so recovery closes
+	// without writing a bogus applied record for an absent/other plan.
+	recReceipt, recPlan, recErr := ValidateParallelSubmission(root, root, siblingB.BatchID, advanced, submissionsOf(siblingB), true)
+	if recErr != nil || recReceipt.BatchID != siblingB.BatchID || recPlan != nil {
+		t.Fatalf("recovery submission with removed parallel plan must still validate candidate receipt and return nil plan: receipt=%+v plan=%+v err=%v", recReceipt, recPlan, recErr)
+	}
+	if _, _, err := ValidateParallelSubmission(root, root, siblingB.BatchID, advanced, submissionsOf(siblingB)[:0], true); errorCode(err) != "code_candidate_batch_incomplete" {
+		t.Fatalf("recovery submission must still enforce matchSubmission even when parallel plan is absent: %v", err)
+	}
 }
 
 // Locks: a receipt's sources are current only while every target still has
