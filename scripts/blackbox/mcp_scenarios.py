@@ -4595,7 +4595,10 @@ def group_l_parallel():
     active_tx9 = [f for f in (os.listdir(tx_dir9) if os.path.isdir(tx_dir9) else []) if f.startswith("entries-") and f.endswith(".json")]
     win_ok = len(winners9) == 1 and winners9[0][1].get("applied") == len(t9) and len(t9) > 0
     lose_r = losers9[0][1] if len(losers9) == 1 else {}
-    lose_findings = " ".join(str(f.get("message") or f.get("cause") or "") for f in (lose_r.get("findings") or []))
+    lose_findings = " ".join(
+        str(f.get("message") or f.get("cause") or "") if isinstance(f, dict) else str(f)
+        for f in (lose_r.get("findings") or [])
+    )
     lose_ok = (len(losers9) == 1 and lose_r.get("applied") == 0 and lose_r.get("formal_writes_started") is False
                and "code_candidate_batch_already_applied" in lose_findings
                and "aoci_maintain" in str(lose_r.get("next_action") or ""))

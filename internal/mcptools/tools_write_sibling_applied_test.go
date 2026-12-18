@@ -2,6 +2,7 @@ package mcptools
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -357,9 +358,10 @@ func TestParallelSiblingCrashRecoveryIntentStillCompletes(t *testing.T) {
 		{name: "crash_after_applied_before_archive", failAtLedgerStep: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, sibA, _ := buildCreateOnlyParallelSiblingFixture(t, false)
+			root, sibA, sibB := buildCreateOnlyParallelSiblingFixture(t, false)
 			session := connectMCPClient(t, root)
 			args := codeBatchArgumentsWithSummary(wireCodePlan(sibA), "implement crash recovery behavior")
+			argsB := codeBatchArgumentsWithSummary(wireCodePlan(sibB), "implement second sibling behavior")
 
 			if !tc.failAtLedgerStep {
 				origSave := saveAtomicBaseline
@@ -418,8 +420,271 @@ func TestParallelSiblingCrashRecoveryIntentStillCompletes(t *testing.T) {
 			if !strings.Contains(volumeFileText(t, root, "aoci.code.txt"), "implement crash recovery behavior") {
 				t.Fatalf("expected recovered text in aoci.code.txt")
 			}
+			// Recovery MUST leave the applied sibling receipt on disk so the
+			// remaining sibling issued under the same logical plan can still apply.
+			appliedFile := filepath.Join(root, ".aoci", "drafts", "code-cognition", "applied-"+sibA.CodePlan.BatchID+".json")
+			if _, err := os.Stat(appliedFile); err != nil {
+				t.Fatalf("recovery retry reported applied but applied-%s.json is missing: %v", sibA.CodePlan.BatchID, err)
+			}
+			resB := applyVolumeBatch(t, session, argsB)
+			if resB.Status != autoStatusApplied || resB.Applied != len(sibB.Candidates) {
+				t.Fatalf("originally issued sibling B must still apply after sibling A recovery, got: %+v", resB)
+			}
+			// Drain any remaining files to confirm the repository reaches alignment cleanly.
+			aligned := resB.Aligned
+			for i := 0; !aligned && i < 10; i++ {
+				m := maintainVolumeBatch(t, session)
+				if m.Aligned {
+					aligned = true
+					break
+				}
+				next := applyVolumeBatch(t, session, codeBatchArgumentsWithSummary(wireCodePlan(m), "implement remaining behavior"))
+				if next.Status != autoStatusApplied {
+					t.Fatalf("remaining batch apply after recovery failed: %+v", next)
+				}
+				aligned = next.Aligned
+			}
+			if !aligned {
+				t.Fatalf("repository did not reach alignment after sibling A recovery and sibling B apply")
+			}
 		})
 	}
+}
+
+// TestParallelSiblingFreshProcessRecoveryContinuesLogicalPlan exercises full
+// recovery across a fresh MCP server/session after an injected Baseline save
+// failure on:
+//  1. the first create sibling (then submitting the originally issued second
+//     sibling to reach alignment),
+//  2. an update sibling (verifying reconstructed AppliedOperation carries
+//     Change="update" with the preimage OldEntry and passes ReplayProves),
+//  3. a second sibling applied on top of an already-applied first sibling
+//     (proving multi-step replay chain Order=2), and
+//  4. an unverifiable chain where the plan preimage no longer proves the
+//     recovery preimage (verifying no bogus applied receipt is fabricated).
+func TestParallelSiblingFreshProcessRecoveryContinuesLogicalPlan(t *testing.T) {
+	injectSingleBaselineFailure := func(t *testing.T, root string) {
+		t.Helper()
+		origSave := saveAtomicBaseline
+		failedOnce := false
+		saveAtomicBaseline = func(dir string, state *baseline.Baseline) error {
+			if dir == root && !failedOnce {
+				failedOnce = true
+				return errors.New("injected baseline save failure")
+			}
+			return origSave(dir, state)
+		}
+		t.Cleanup(func() { saveAtomicBaseline = origSave })
+	}
+
+	assertReplayProvesCurrent := func(t *testing.T, root string) {
+		t.Helper()
+		parallel, err := codebatch.LoadParallelPlan(root)
+		if err != nil || parallel == nil {
+			t.Fatalf("LoadParallelPlan failed: plan=%+v err=%v", parallel, err)
+		}
+		current, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(parallel.CodeVolumePath)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		proven, err := codebatch.ReplayProves(root, root, parallel, codebatch.BytesSHA256(current))
+		if err != nil || !proven {
+			t.Fatalf("ReplayProves must prove current aoci.code.txt after recovery: proven=%v err=%v", proven, err)
+		}
+	}
+
+	t.Run("fresh_session_baseline_crash_recovery_allows_second_sibling", func(t *testing.T) {
+		root, sibA, sibB := buildCreateOnlyParallelSiblingFixture(t, false)
+		argsA := codeBatchArgumentsWithSummary(wireCodePlan(sibA), "first sibling recovered summary")
+		argsB := codeBatchArgumentsWithSummary(wireCodePlan(sibB), "second sibling after recovery summary")
+
+		// Session 1: crash only at Baseline save after Code Volume is published.
+		session1 := connectMCPClient(t, root)
+		injectSingleBaselineFailure(t, root)
+		crashed := applyVolumeBatch(t, session1, argsA)
+		if crashed.Status != autoStatusStopped || !crashed.FormalWritesStarted {
+			t.Fatalf("expected stopped with formal_writes_started=true on baseline failure: %+v", crashed)
+		}
+		if active := activeEntriesRecoveryFiles(t, root); len(active) != 1 {
+			t.Fatalf("expected 1 active intent after crash, got %v", active)
+		}
+		appliedPathA := filepath.Join(root, ".aoci", "drafts", "code-cognition", "applied-"+sibA.CodePlan.BatchID+".json")
+		if _, err := os.Stat(appliedPathA); !os.IsNotExist(err) {
+			t.Fatalf("applied-%s.json must not exist before recovery retry, stat err=%v", sibA.CodePlan.BatchID, err)
+		}
+
+		// Fresh MCP server/session retries original batch A.
+		session2 := connectMCPClient(t, root)
+		recovered := applyVolumeBatch(t, session2, argsA)
+		if recovered.Status != autoStatusApplied {
+			t.Fatalf("fresh session recovery retry must apply, got: %+v", recovered)
+		}
+		if active := activeEntriesRecoveryFiles(t, root); len(active) != 0 {
+			t.Fatalf("expected intent archived after recovery, got %v", active)
+		}
+		if _, err := os.Stat(appliedPathA); err != nil {
+			t.Fatalf("expected applied-%s.json written during recovery: %v", sibA.CodePlan.BatchID, err)
+		}
+		assertReplayProvesCurrent(t, root)
+
+		// Originally issued sibling B must apply cleanly on the same logical plan.
+		resB := applyVolumeBatch(t, session2, argsB)
+		if resB.Status != autoStatusApplied || resB.Applied != len(sibB.Candidates) {
+			t.Fatalf("originally issued sibling B must apply cleanly after recovery, got: %+v", resB)
+		}
+		assertReplayProvesCurrent(t, root)
+
+		aligned := resB.Aligned
+		for i := 0; !aligned && i < 10; i++ {
+			m := maintainVolumeBatch(t, session2)
+			if m.Aligned {
+				aligned = true
+				break
+			}
+			next := applyVolumeBatch(t, session2, codeBatchArgumentsWithSummary(wireCodePlan(m), "remaining sibling summary"))
+			if next.Status != autoStatusApplied {
+				t.Fatalf("remaining batch apply failed: %+v", next)
+			}
+			aligned = next.Aligned
+		}
+		if !aligned {
+			t.Fatalf("repository did not reach alignment after recovery + second sibling")
+		}
+	})
+
+	t.Run("update_sibling_recovery_reconstructs_preimage_old_entry", func(t *testing.T) {
+		root, sibA, sibB := buildCreateOnlyParallelSiblingFixture(t, false)
+		setup := connectMCPClient(t, root)
+		if res := applyVolumeBatch(t, setup, codeBatchArgumentsWithSummary(wireCodePlan(sibA), "initial entry summary")); res.Status != autoStatusApplied {
+			t.Fatalf("setup A failed: %+v", res)
+		}
+		if res := applyVolumeBatch(t, setup, codeBatchArgumentsWithSummary(wireCodePlan(sibB), "initial entry summary")); res.Status != autoStatusApplied {
+			t.Fatalf("setup B failed: %+v", res)
+		}
+		for range 10 {
+			m := maintainVolumeBatch(t, setup)
+			if m.Aligned {
+				break
+			}
+			if res := applyVolumeBatch(t, setup, codeBatchArgumentsWithSummary(wireCodePlan(m), "initial entry summary")); res.Status != autoStatusApplied {
+				t.Fatalf("setup remaining failed: %+v", res)
+			}
+		}
+		for i := 1; i <= 8; i++ {
+			writeVolumeTestFile(t, root, filepath.ToSlash(filepath.Join("pkg", "f00"+string(rune('0'+i))+".go")),
+				"package pkg\n// updated for recovery test\nfunc F00"+string(rune('0'+i))+"() int { return "+string(rune('0'+i))+" }\n")
+		}
+		updA := maintainVolumeBatch(t, setup)
+		if updA.CodePlan == nil || updA.CodePlan.LogicalPlan == "" || len(updA.CodePlan.Siblings) == 0 {
+			t.Fatalf("expected parallel update plan with siblings: %#v", updA.CodePlan)
+		}
+		rawUpdB := callVolumeTool(t, setup, "aoci_maintain", map[string]any{"batch_id": updA.CodePlan.Siblings[0].BatchID})
+		var updB volumeMaintainResult
+		if err := json.Unmarshal([]byte(rawUpdB), &updB); err != nil {
+			t.Fatalf("decode sibling B update maintain: %v\n%s", err, rawUpdB)
+		}
+		argsUpdA := codeBatchArgumentsWithSummary(wireCodePlan(updA), "updated sibling A after crash")
+		argsUpdB := codeBatchArgumentsWithSummary(wireCodePlan(updB), "updated sibling B after crash")
+
+		injectSingleBaselineFailure(t, root)
+		crashed := applyVolumeBatch(t, setup, argsUpdA)
+		if crashed.Status != autoStatusStopped || !crashed.FormalWritesStarted {
+			t.Fatalf("expected baseline crash on update sibling A: %+v", crashed)
+		}
+
+		fresh := connectMCPClient(t, root)
+		recovered := applyVolumeBatch(t, fresh, argsUpdA)
+		if recovered.Status != autoStatusApplied {
+			t.Fatalf("update sibling recovery failed: %+v", recovered)
+		}
+		parallel, err := codebatch.LoadParallelPlan(root)
+		if err != nil || parallel == nil {
+			t.Fatalf("LoadParallelPlan failed: %v", err)
+		}
+		applied, err := codebatch.LoadApplied(root, parallel)
+		if err != nil || len(applied) != 1 || applied[0].BatchID != updA.CodePlan.BatchID {
+			t.Fatalf("expected 1 applied update receipt for %s, got %+v err=%v", updA.CodePlan.BatchID, applied, err)
+		}
+		for _, op := range applied[0].Operations {
+			if op.Change != "update" || !strings.Contains(op.OldEntry, "initial entry summary") || !strings.Contains(op.NewEntry, "updated sibling A after crash") {
+				t.Fatalf("reconstructed update operation must preserve preimage OldEntry and postimage NewEntry: %+v", op)
+			}
+		}
+		assertReplayProvesCurrent(t, root)
+
+		resB := applyVolumeBatch(t, fresh, argsUpdB)
+		if resB.Status != autoStatusApplied || resB.Applied != len(updB.Candidates) {
+			t.Fatalf("second update sibling must apply cleanly after recovery: %+v", resB)
+		}
+		assertReplayProvesCurrent(t, root)
+	})
+
+	t.Run("second_sibling_recovery_on_top_of_first_applied_sibling", func(t *testing.T) {
+		root, sibA, sibB := buildCreateOnlyParallelSiblingFixture(t, false)
+		session1 := connectMCPClient(t, root)
+		argsA := codeBatchArgumentsWithSummary(wireCodePlan(sibA), "first applied sibling")
+		argsB := codeBatchArgumentsWithSummary(wireCodePlan(sibB), "second recovered sibling")
+
+		if resA := applyVolumeBatch(t, session1, argsA); resA.Status != autoStatusApplied {
+			t.Fatalf("first sibling apply failed: %+v", resA)
+		}
+		injectSingleBaselineFailure(t, root)
+		crashedB := applyVolumeBatch(t, session1, argsB)
+		if crashedB.Status != autoStatusStopped || !crashedB.FormalWritesStarted {
+			t.Fatalf("expected baseline crash on second sibling: %+v", crashedB)
+		}
+
+		session2 := connectMCPClient(t, root)
+		recoveredB := applyVolumeBatch(t, session2, argsB)
+		if recoveredB.Status != autoStatusApplied {
+			t.Fatalf("second sibling recovery failed: %+v", recoveredB)
+		}
+		parallel, err := codebatch.LoadParallelPlan(root)
+		if err != nil || parallel == nil {
+			t.Fatalf("LoadParallelPlan failed: %v", err)
+		}
+		applied, err := codebatch.LoadApplied(root, parallel)
+		if err != nil || len(applied) != 2 || applied[1].BatchID != sibB.CodePlan.BatchID || applied[1].Order != 2 {
+			t.Fatalf("expected second applied receipt at Order=2 for %s, got %+v err=%v", sibB.CodePlan.BatchID, applied, err)
+		}
+		assertReplayProvesCurrent(t, root)
+	})
+
+	t.Run("unverifiable_chain_writes_no_bogus_applied_receipt", func(t *testing.T) {
+		root, sibA, _ := buildCreateOnlyParallelSiblingFixture(t, false)
+		session1 := connectMCPClient(t, root)
+		argsA := codeBatchArgumentsWithSummary(wireCodePlan(sibA), "unverifiable recovery summary")
+
+		injectSingleBaselineFailure(t, root)
+		crashed := applyVolumeBatch(t, session1, argsA)
+		if crashed.Status != autoStatusStopped || !crashed.FormalWritesStarted {
+			t.Fatalf("expected baseline crash: %+v", crashed)
+		}
+		// Remove the logical plan preimage so recovery cannot cryptographically
+		// prove the chain; recovery must still finish without fabricating an
+		// unverified applied-<batch>.json.
+		parallel, err := codebatch.LoadParallelPlan(root)
+		if err != nil || parallel == nil {
+			t.Fatalf("LoadParallelPlan failed: %v", err)
+		}
+		preimageFile := filepath.Join(root, ".aoci", "drafts", "code-cognition", "preimage-"+parallel.LogicalPlan+".bin")
+		if err := os.Remove(preimageFile); err != nil {
+			t.Fatalf("remove parallel preimage %s: %v", preimageFile, err)
+		}
+
+		session2 := connectMCPClient(t, root)
+		recovered := applyVolumeBatch(t, session2, argsA)
+		if recovered.Status != autoStatusApplied {
+			t.Fatalf("recovery should still finish without deadlocking when plan preimage is absent: %+v", recovered)
+		}
+		if active := activeEntriesRecoveryFiles(t, root); len(active) != 0 {
+			t.Fatalf("expected intent archived, got %v", active)
+		}
+		appliedPathA := filepath.Join(root, ".aoci", "drafts", "code-cognition", "applied-"+sibA.CodePlan.BatchID+".json")
+		if _, err := os.Stat(appliedPathA); !os.IsNotExist(err) {
+			t.Fatalf("unverifiable recovery must NOT fabricate applied-%s.json, stat err=%v", sibA.CodePlan.BatchID, err)
+		}
+	})
 }
 
 // TestParallelSiblingZeroWriteRebindConcurrentConflict verifies both directions

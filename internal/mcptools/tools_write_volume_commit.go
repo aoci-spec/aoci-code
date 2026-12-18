@@ -2106,6 +2106,11 @@ func reconcileCognitionVolumeBatchLocked(root, source string, plan *atomicBatchP
 			plan.volumePlan.formalWritesStarted = priorPostimage || baselinePublished
 			return note, false, nil
 		}
+	} else if plan.volumePlan.recovery != nil && !parallelSiblingRecorded(root, plan) {
+		if note := recordRecoveredParallelSiblingApplied(root, plan); note != "" {
+			plan.volumePlan.formalWritesStarted = priorPostimage || baselinePublished
+			return note, false, nil
+		}
 	}
 	// The Entries were already in place; formal_writes_started reflects whether
 	// this call actually published new Baseline bytes (#150).
@@ -2375,6 +2380,140 @@ func recordParallelSiblingApplied(root string, plan *atomicBatchPlan) string {
 			// An idempotent replay of this Apply keeps its original place.
 			receipt.Order = earlier.Order
 		}
+	}
+	if saveErr := codebatch.SaveApplied(root, receipt); saveErr != nil {
+		return "code_parallel_applied_persist_failed"
+	}
+	return ""
+}
+
+// recordRecoveredParallelSiblingApplied restores the missing applied sibling
+// receipt during reconcile recovery of a crash that happened after publishing
+// the Code Volume postimage and before writing applied-<batch>.json. Before
+// writing anything, it proves byte-for-byte that:
+//  1. the active logical plan still owns this sibling and its Code Volume path,
+//  2. the plan preimage plus existing applied receipts replay to the recovery
+//     receipt's Code Volume preimage digest, and
+//  3. applying the sibling's reconstructed operations onto that preimage
+//     replays to the recovery receipt's postimage digest and the current
+//     on-disk Code Volume bytes.
+//
+// If that proof cannot be established (for example, a superseded plan or an
+// unverifiable chain), it writes no applied record and returns "" so recovery
+// never fabricates an unreplayable receipt. A persistence or unreadable-record
+// error returns its machine note so recovery keeps the Intent active for retry.
+func recordRecoveredParallelSiblingApplied(root string, plan *atomicBatchPlan) string {
+	volumePlan := plan.volumePlan
+	if volumePlan == nil || volumePlan.recovery == nil || volumePlan.codeReceipt == nil ||
+		volumePlan.codeReceipt.LogicalPlan == "" ||
+		volumePlan.databaseReceipt != nil || len(volumePlan.databaseBindings) > 0 {
+		return ""
+	}
+	parallel, err := codebatch.LoadParallelPlan(root)
+	if err != nil || parallel == nil ||
+		parallel.LogicalPlan != volumePlan.codeReceipt.LogicalPlan ||
+		!parallel.HasSibling(volumePlan.codeReceipt.BatchID) {
+		return ""
+	}
+	code := targetByVolume(volumePlan.targets, cognition.ScopeCode)
+	if code == nil || code.Path != parallel.CodeVolumePath || code.PreSHA == "" || code.PostSHA == "" {
+		return ""
+	}
+	var recoveryAsset *atomicBatchRecoveryAsset
+	for i := range volumePlan.recovery.Assets {
+		asset := &volumePlan.recovery.Assets[i]
+		if asset.VolumeID == cognition.ScopeCode && asset.Path == parallel.CodeVolumePath {
+			recoveryAsset = asset
+			break
+		}
+	}
+	if recoveryAsset == nil || len(recoveryAsset.Preimage) == 0 ||
+		recoveryAsset.PreSHA256 != code.PreSHA || recoveryAsset.PostSHA256 != code.PostSHA ||
+		codebatch.BytesSHA256(recoveryAsset.Preimage) != recoveryAsset.PreSHA256 {
+		return ""
+	}
+	current, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(parallel.CodeVolumePath)))
+	if readErr != nil || codebatch.BytesSHA256(current) != recoveryAsset.PostSHA256 {
+		return ""
+	}
+	planPreimage, preErr := codebatch.LoadPreimage(root, parallel)
+	if preErr != nil {
+		return ""
+	}
+	applied, loadErr := codebatch.LoadApplied(root, parallel)
+	if loadErr != nil {
+		return "code_parallel_applied_unreadable"
+	}
+	for _, earlier := range applied {
+		if earlier.BatchID == volumePlan.codeReceipt.BatchID {
+			return ""
+		}
+	}
+	if len(applied) == 0 {
+		if parallel.PreimageSHA256 != recoveryAsset.PreSHA256 || codebatch.BytesSHA256(planPreimage) != recoveryAsset.PreSHA256 {
+			return ""
+		}
+	} else {
+		if applied[len(applied)-1].PostSHA256 != recoveryAsset.PreSHA256 {
+			return ""
+		}
+		replayedPre, replayErr := codebatch.Replay(root, planPreimage, applied)
+		if replayErr != nil || codebatch.BytesSHA256(replayedPre) != recoveryAsset.PreSHA256 {
+			return ""
+		}
+	}
+	preDoc, parseErr := index.Parse(string(recoveryAsset.Preimage))
+	if parseErr != nil {
+		return ""
+	}
+	index.ResolveRelPaths(preDoc, root)
+	sortedOutcomes := make([]*UpdateOutcome, 0, len(plan.outcomes))
+	for _, outcome := range plan.outcomes {
+		if outcome != nil && outcome.Rel != "" {
+			sortedOutcomes = append(sortedOutcomes, outcome)
+		}
+	}
+	sort.Slice(sortedOutcomes, func(i, j int) bool {
+		return sortedOutcomes[i].Rel < sortedOutcomes[j].Rel
+	})
+	operations := make([]codebatch.AppliedOperation, 0, len(sortedOutcomes))
+	for _, outcome := range sortedOutcomes {
+		oldEntry := index.FindEntry(preDoc, outcome.Rel)
+		if outcome.Removed {
+			if oldEntry == nil {
+				return ""
+			}
+			operations = append(operations, codebatch.AppliedOperation{
+				Path: outcome.Rel, Change: cognition.ImpactChangeDelete, OldEntry: oldEntry.FullLine,
+			})
+			continue
+		}
+		if outcome.NewLine == "" {
+			return ""
+		}
+		if oldEntry == nil {
+			operations = append(operations, codebatch.AppliedOperation{
+				Path: outcome.Rel, Change: cognition.ImpactChangeCreate, NewEntry: outcome.NewLine,
+			})
+		} else {
+			operations = append(operations, codebatch.AppliedOperation{
+				Path: outcome.Rel, Change: cognition.ImpactChangeUpdate, OldEntry: oldEntry.FullLine, NewEntry: outcome.NewLine,
+			})
+		}
+	}
+	receipt := codebatch.AppliedReceipt{
+		Version:     codebatch.AppliedReceiptVersion,
+		LogicalPlan: parallel.LogicalPlan,
+		BatchID:     volumePlan.codeReceipt.BatchID,
+		Order:       len(applied) + 1,
+		PreSHA256:   recoveryAsset.PreSHA256,
+		PostSHA256:  recoveryAsset.PostSHA256,
+		Operations:  operations,
+	}
+	chain := append(append([]codebatch.AppliedReceipt(nil), applied...), receipt)
+	replayedPost, replayErr := codebatch.Replay(root, planPreimage, chain)
+	if replayErr != nil || codebatch.BytesSHA256(replayedPost) != recoveryAsset.PostSHA256 {
+		return ""
 	}
 	if saveErr := codebatch.SaveApplied(root, receipt); saveErr != nil {
 		return "code_parallel_applied_persist_failed"

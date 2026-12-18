@@ -23,7 +23,9 @@ All notable public changes to AOCI-CODE will be documented in this file.
   writes and a replan hint instead of overwriting the first committer and
   stopping with a lingering recovery intent. An exact concurrent resubmission
   returns idempotently with zero writes, and crash recovery of an active
-  intent still completes as before.
+  intent still completes as before while restoring any missing verified
+  applied sibling record so remaining siblings in the logical plan can
+  continue without replanning.
 - SQLite now collects a table whose name only looks like the reserved
   `sqlite_` prefix, such as `SQLİTE_orders` with a dotted capital I. SQLite
   reserves the prefix in ASCII letters only, but AOCI compared it with Unicode
