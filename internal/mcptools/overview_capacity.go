@@ -37,6 +37,8 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
 
@@ -81,9 +83,12 @@ type deliveryChainKey struct {
 	bodySHA256 string
 }
 
-// capacityOwnerMax bounds per-Host-session capacity lifecycle state so a
-// long-running server serving many transient sessions never grows without
-// bound. Least-recently-used owners are evicted past this cap.
+// capacityOwnerMax bounds the number of simultaneously tracked online
+// Host-session capacity lifecycles. Closed MCP sessions are reclaimed on
+// session exit (and synchronously reaped via Server.Sessions), while still-live
+// online hosts holding active attempts or verdicts are never evicted by LRU;
+// an overflow online host beyond this cap fails closed conservatively with
+// capacity_stop instead of stripping loop protection from tracked hosts.
 const capacityOwnerMax = 64
 
 // hostCapacityState holds the complete compaction-reload and capacity-verdict
@@ -100,6 +105,121 @@ type hostCapacityState struct {
 	lastCapacityStop   *consumedCapacityStop
 }
 
+func (owner volumeDeliveryOwner) isSessionOwner() bool {
+	return owner.direct == "" && owner != (volumeDeliveryOwner{})
+}
+
+func (session *cognitionRefreshSession) watchOwnerSessionLocked(owner volumeDeliveryOwner) {
+	if session == nil || !owner.isSessionOwner() || session.watchedOwners[owner] {
+		return
+	}
+	ss := owner.session.Value()
+	if ss == nil {
+		return
+	}
+	if session.watchedOwners == nil {
+		session.watchedOwners = map[volumeDeliveryOwner]bool{}
+	}
+	session.watchedOwners[owner] = true
+	go func(ss *mcp.ServerSession, owner volumeDeliveryOwner) {
+		_ = ss.Wait()
+		session.releaseClosedOwner(owner)
+	}(ss, owner)
+}
+
+func (session *cognitionRefreshSession) releaseClosedOwner(owner volumeDeliveryOwner) {
+	if session == nil {
+		return
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	session.deleteOwnerStateLocked(owner)
+}
+
+// reapClosedOwnersLocked synchronously drops state for any MCP ServerSession
+// that has already disconnected or been garbage-collected so rapid
+// connect-compress-close bursts never consume capacity slots needed by online
+// hosts. The caller holds session.mu.
+func (session *cognitionRefreshSession) reapClosedOwnersLocked() {
+	if session == nil {
+		return
+	}
+	var live map[*mcp.ServerSession]bool
+	if session.server != nil {
+		live = map[*mcp.ServerSession]bool{}
+		for ss := range session.server.Sessions() {
+			live[ss] = true
+		}
+	}
+	var closed []volumeDeliveryOwner
+	check := func(owner volumeDeliveryOwner) {
+		if !owner.isSessionOwner() {
+			return
+		}
+		ss := owner.session.Value()
+		if ss == nil || (live != nil && !live[ss]) {
+			closed = append(closed, owner)
+		}
+	}
+	for owner := range session.capacityStates {
+		check(owner)
+	}
+	for owner := range session.ownerReceipts {
+		check(owner)
+	}
+	for owner := range session.watchedOwners {
+		check(owner)
+	}
+	for _, owner := range closed {
+		session.deleteOwnerStateLocked(owner)
+	}
+}
+
+func (session *cognitionRefreshSession) deleteOwnerStateLocked(owner volumeDeliveryOwner) {
+	delete(session.watchedOwners, owner)
+	delete(session.capacityStates, owner)
+	for i := 0; i < len(session.capacityOrder); {
+		if session.capacityOrder[i] == owner {
+			session.capacityOrder = append(session.capacityOrder[:i], session.capacityOrder[i+1:]...)
+		} else {
+			i++
+		}
+	}
+	delete(session.ownerReceipts, owner)
+	delete(session.deltaBases, owner)
+	delete(session.probePasses, owner)
+	for key, delivery := range session.currentDeliveries {
+		if key.owner == owner {
+			delete(session.deliveryEvidence, deliveryKey{owner: owner, body: delivery.body})
+			delete(session.currentDeliveries, key)
+		}
+	}
+	for i := 0; i < len(session.currentOrder); {
+		if session.currentOrder[i].owner == owner {
+			session.currentOrder = append(session.currentOrder[:i], session.currentOrder[i+1:]...)
+		} else {
+			i++
+		}
+	}
+	for key := range session.chains {
+		if key.owner == owner {
+			delete(session.chains, key)
+		}
+	}
+	for i := 0; i < len(session.chainOrder); {
+		if session.chainOrder[i].owner == owner {
+			session.chainOrder = append(session.chainOrder[:i], session.chainOrder[i+1:]...)
+		} else {
+			i++
+		}
+	}
+	for key := range session.compactionEvents {
+		if key.owner == owner {
+			delete(session.compactionEvents, key)
+		}
+	}
+}
+
 func (session *cognitionRefreshSession) ownerCapacityState(owner volumeDeliveryOwner, create bool) *hostCapacityState {
 	if session == nil {
 		return nil
@@ -111,18 +231,33 @@ func (session *cognitionRefreshSession) ownerCapacityState(owner volumeDeliveryO
 	if !create {
 		return nil
 	}
+	session.reapClosedOwnersLocked()
+	if st := session.capacityStates[owner]; st != nil {
+		session.touchCapacityOwner(owner)
+		return st
+	}
+	if len(session.capacityStates) >= capacityOwnerMax {
+		// Never evict live online hosts holding active capacity state: refuse to
+		// allocate a new slot so callers fail closed conservatively instead of
+		// breaking loop termination for tracked hosts.
+		return nil
+	}
 	if session.capacityStates == nil {
 		session.capacityStates = map[volumeDeliveryOwner]*hostCapacityState{}
 	}
 	st := &hostCapacityState{}
 	session.capacityStates[owner] = st
 	session.capacityOrder = append(session.capacityOrder, owner)
-	for len(session.capacityOrder) > capacityOwnerMax {
-		evict := session.capacityOrder[0]
-		session.capacityOrder = session.capacityOrder[1:]
-		delete(session.capacityStates, evict)
-	}
+	session.watchOwnerSessionLocked(owner)
 	return st
+}
+
+func (session *cognitionRefreshSession) capacityTrackingAtLimit(owner volumeDeliveryOwner) bool {
+	if session == nil {
+		return false
+	}
+	session.reapClosedOwnersLocked()
+	return session.capacityStates[owner] == nil && len(session.capacityStates) >= capacityOwnerMax
 }
 
 func (session *cognitionRefreshSession) touchCapacityOwner(owner volumeDeliveryOwner) {
@@ -440,6 +575,9 @@ func (session *cognitionRefreshSession) noteFreshDelivery(owner volumeDeliveryOw
 		return
 	}
 	st = session.ownerCapacityState(owner, true)
+	if st == nil {
+		return
+	}
 	st.attempt = &compactionDeliveryAttempt{
 		Owner:           owner,
 		ChainID:         chainID,
@@ -490,6 +628,7 @@ func (session *cognitionRefreshSession) noteChunkServed(owner volumeDeliveryOwne
 // compaction refresh is pending and the verdict covers a scope this large.
 // The caller holds session.mu.
 func (session *cognitionRefreshSession) capacityStopApplies(owner volumeDeliveryOwner, estimatedTokens int) bool {
+	session.reapClosedOwnersLocked()
 	st := session.ownerCapacityState(owner, false)
 	return st != nil && st.verdict != nil && session.compactionPendingFor(owner) &&
 		estimatedTokens >= st.verdict.FailedEstimatedTokens
@@ -498,9 +637,13 @@ func (session *cognitionRefreshSession) capacityStopApplies(owner volumeDelivery
 // capacityFacts reports the verdict and what a compaction reload of a scope
 // this large would get. The caller holds session.mu.
 func (session *cognitionRefreshSession) capacityFacts(owner volumeDeliveryOwner, estimatedTokens int) *hostCapacityFacts {
+	session.reapClosedOwnersLocked()
 	facts := &hostCapacityFacts{CompactionReload: machinecontract.OverviewCompactionReloadDeliver}
 	st := session.ownerCapacityState(owner, false)
 	if st == nil || st.verdict == nil {
+		if session.capacityTrackingAtLimit(owner) {
+			facts.CompactionReload = machinecontract.OverviewCompactionReloadCapacityStop
+		}
 		return facts
 	}
 	verdict := st.verdict
@@ -551,10 +694,11 @@ func (session *cognitionRefreshSession) clearCapacityVerdict(owner volumeDeliver
 func (session *cognitionRefreshSession) consumeCapacityStop(owner volumeDeliveryOwner, current cognitionReceipt, eventID string) cognitionReceipt {
 	receipt := receiptWithState(session.deliveredReceiptFor(owner, current, eventID), cognitionStateUncertain, false)
 	session.clearOwnerPendingCompaction(owner)
-	st := session.ownerCapacityState(owner, true)
-	st.attempt = nil
-	st.lastCapacityStop = &consumedCapacityStop{owner: owner, receipt: receipt}
-	session.recordDeliveryAttemptFor(owner, receipt)
+	if st := session.ownerCapacityState(owner, true); st != nil {
+		st.attempt = nil
+		st.lastCapacityStop = &consumedCapacityStop{owner: owner, receipt: receipt}
+		session.recordDeliveryAttemptFor(owner, receipt)
+	}
 	return receipt
 }
 
@@ -644,6 +788,10 @@ func (session *cognitionRefreshSession) deliveryChainID(owner volumeDeliveryOwne
 		session.chainOrder = append(session.chainOrder, key)
 	}
 	session.chains[key] = id
+	session.watchOwnerSessionLocked(owner)
+	if len(session.chainOrder) > 64 {
+		session.reapClosedOwnersLocked()
+	}
 	for len(session.chainOrder) > 64 {
 		delete(session.chains, session.chainOrder[0])
 		session.chainOrder = session.chainOrder[1:]

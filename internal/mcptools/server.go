@@ -356,6 +356,7 @@ func NewServer(root, version string) (*mcp.Server, error) {
 		compactToolListing(advertisedMCPInputSchemas(inputSchemas)),
 	)
 	refreshSession := newCognitionRefreshSession()
+	refreshSession.server = srv
 	registerReadTools(srv, root, version, descriptions, inputSchemas, refreshSession)
 	registerWriteTools(srv, root, version, descriptions, inputSchemas, refreshSession)
 	registerRemoveTool(srv, root, version, descriptions, inputSchemas)

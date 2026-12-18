@@ -35,6 +35,7 @@ import (
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/index"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/textassets"
 )
 
@@ -300,12 +301,16 @@ func registerReadTools(
 					legacyFramed := frameOverviewBody(root, cognitionScopeRepositoryFull, currentReceipt.IndexSHA256, entryCount, repository.text)
 					fresh := input.Cursor == "" && input.HostConfirmation == nil && input.ModelAttestation == nil
 					estimatedTokens := len(repository.text) / 3
-					if fresh && refreshSession.capacityStopApplies(owner, estimatedTokens) {
+					if fresh && (refreshSession.capacityStopApplies(owner, estimatedTokens) || assessment.CapacityTrackingLimit) {
 						plan, planErr := planOverviewDelivery(legacyFramed, sequence, cognitionScopeRepositoryFull, currentReceipt.IndexSHA256, entryCount, estimatedTokens, loaded.cfg.OverviewDelivery.ChunkTokens)
 						if planErr != nil {
 							return errResult(errBadArgs, planErr.Error(), "")
 						}
 						capacity := refreshSession.capacityFacts(owner, estimatedTokens)
+						if capacity.FailedEstimatedTokens == 0 {
+							capacity.FailedEstimatedTokens = estimatedTokens
+							capacity.CompactionReload = machinecontract.OverviewCompactionReloadCapacityStop
+						}
 						receipt := refreshSession.consumeCapacityStop(owner, currentReceipt, eventID)
 						output := renderOverviewCapacityStop(capacityStopView{
 							Root: root, MCPServiceVersion: mcpServiceVersion, LayoutMode: string(loaded.set.LayoutMode),

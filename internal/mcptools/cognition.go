@@ -226,10 +226,11 @@ func (session *cognitionRefreshSession) autoRefreshOutcomeFor(
 		return receipt, "", nil
 	}
 	status := pendingRefreshStatus(aligned, hasPendingSemanticWork, false)
+	lastReceipt, _ := session.lastReceiptFor(owner)
 	receipt = receiptWithRefresh(
 		receipt,
 		session.generation,
-		session.lastReceipt.LastRefreshEventID,
+		lastReceipt.LastRefreshEventID,
 		reasons,
 	)
 	return receipt, status, reasons

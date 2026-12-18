@@ -217,12 +217,16 @@ func handleVolumeOverview(
 	framed := frameOverviewBody(root, view.EffectiveScope, view.ScopeIdentity, view.ObjectCount, body)
 	fresh := input.Cursor == "" && input.HostConfirmation == nil && input.ModelAttestation == nil
 	estimatedTokens := volumeScopeBytes(view) / 3
-	if fresh && refreshSession.capacityStopApplies(owner, estimatedTokens) {
+	if fresh && (refreshSession.capacityStopApplies(owner, estimatedTokens) || assessment.CapacityTrackingLimit) {
 		plan, planErr := planOverviewDelivery(framed, sequence, view.EffectiveScope, view.ScopeIdentity, view.ObjectCount, estimatedTokens, loaded.cfg.OverviewDelivery.ChunkTokens)
 		if planErr != nil {
 			return errResult(errBadArgs, planErr.Error(), "")
 		}
 		capacity := refreshSession.capacityFacts(owner, estimatedTokens)
+		if capacity.FailedEstimatedTokens == 0 {
+			capacity.FailedEstimatedTokens = estimatedTokens
+			capacity.CompactionReload = machinecontract.OverviewCompactionReloadCapacityStop
+		}
 		receipt := refreshSession.consumeCapacityStop(owner, current, eventID)
 		output := renderOverviewCapacityStop(capacityStopView{
 			Root: root, MCPServiceVersion: mcpServiceVersion, LayoutMode: string(loaded.set.LayoutMode),
@@ -261,11 +265,12 @@ func handleVolumeOverview(
 				// Challenge, or a proof. Only aligned governance re-anchors the
 				// base; under Dirty or Stale it stays where the last reliable
 				// sequence left it (aoci-overview-delivery-v1, audit G3-04).
-				receipt := receiptWithRefresh(receiptWithState(current, cognitionStateValid, true), refreshSession.generation, refreshSession.lastReceipt.LastRefreshEventID, nil)
+				lastReceipt, _ := refreshSession.lastReceiptFor(owner)
+				receipt := receiptWithRefresh(receiptWithState(current, cognitionStateValid, true), refreshSession.generation, lastReceipt.LastRefreshEventID, nil)
 				if assessment.Semantic.GovernanceAligned {
 					base.ScopeIdentity, base.CompositeIdentity = view.ScopeIdentity, loaded.set.CompositeIdentity
 				} else {
-					receipt = receiptWithRefresh(receiptWithState(current, cognitionStateInvalid, false), refreshSession.generation, refreshSession.lastReceipt.LastRefreshEventID, assessment.RefreshReasons)
+					receipt = receiptWithRefresh(receiptWithState(current, cognitionStateInvalid, false), refreshSession.generation, lastReceipt.LastRefreshEventID, assessment.RefreshReasons)
 				}
 				facts := overviewDeltaFacts{BaseScopeIdentity: input.DeltaSince, BaseGeneration: base.Generation,
 					ChangedOrdinals: []int{}, AddedOrdinals: []int{}, RemovedIdentities: []string{}, ScopeObjectCount: view.ObjectCount}

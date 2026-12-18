@@ -273,6 +273,7 @@ func (session *cognitionRefreshSession) noteProbePass(owner volumeDeliveryOwner,
 		session.probePasses = map[volumeDeliveryOwner]probePass{}
 	}
 	session.probePasses[owner] = probePass{identity: identity, generation: generation}
+	session.watchOwnerSessionLocked(owner)
 }
 
 // deltaFallbackReason names why a Host session's delta_since request answers
@@ -307,6 +308,7 @@ func (session *cognitionRefreshSession) anchorDeltaBase(owner volumeDeliveryOwne
 		session.deltaBases = map[volumeDeliveryOwner]*overviewDeltaBase{}
 	}
 	session.deltaBases[owner] = &anchored
+	session.watchOwnerSessionLocked(owner)
 }
 
 // settleDeltaBase applies one scored proof to the base: a passing Attestation
