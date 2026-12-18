@@ -26,21 +26,28 @@ All notable public changes to AOCI-CODE will be documented in this file.
   as applied only after replaying the plan proves it, refuses to finish over a
   damaged applied record, and still closes when the plan was replaced, so the
   remaining siblings can be replanned.
-- New repositories now initialize with `cognition-budget-policy/v2` in
-  `.aoci/config.json`, unifying per-C length limits for `F`, `R`, and `S` into
-  one table of Unicode runes and UTF-8 bytes (`F`: C9-8 ≤160/320, C7-5
-  ≤120/240, C4-1 ≤80/160; `R`: C9 360/542, C8 360/422, C7-5 272/272, C4-1
-  152/152; `S`: C9-8 600/1200, C7-4 200/400, C3-1 50/100; `A` unchanged at
-  ≤400 runes / ≤6 items). Starter Meta templates omit `#S quota:`, and the
-  authoring contract renders the unified table directly. Existing 0.2.0
-  repositories keep their persisted `cognition-budget-policy/v1` or frozen
-  `LegacyPolicy` with identical `budget_policy_identity` and zero Scope Change
-  churn; loading an index still enforces only structural hard ceilings.
-  Repositories initialized with `cognition-budget-policy/v2` require this
-  version or newer on every machine; existing repositories migrating to `v2`
-  while carrying oversized entries are guided by `scope activate` to switch to
-  `observe`, compress via `cognition_optimization`, and then re-enable
-  `enforce`.
+- New repositories get one length table for Entry fields, chosen by the
+  Entry's C level and counted in both characters and UTF-8 bytes: `F` C9-8
+  160/320, C7-5 120/240, C4-1 80/160; `R` C9 360/542, C8 360/422, C7-5
+  272/272, C4-1 152/152; `S` C9-8 600/1200, C7-4 200/400, C3-1 50/100; `A`
+  stays at 400 characters and 6 items. It is stored as
+  `cognition-budget-policy/v2` in `.aoci/config.json`, the starter Meta no
+  longer carries an `#S quota:` line, and the authoring contract shows the
+  table. Existing repositories keep their saved policy and identity, so
+  upgrading asks for no Scope Change. A repository created with v2 needs this
+  version or newer on every machine that works on it. Moving an existing
+  repository to v2 while some Entries are too long: `scope activate` suggests
+  switching to `observe`, shortening them with `cognition_optimization`, then
+  turning `enforce` back on.
+- An Entry longer than its repository's limits (in an existing repository,
+  `F` over 160 characters, `R` over 360, or `S` over the Meta quota) no longer
+  stops the whole index from loading. `verify` and `check` now report it as
+  `fras_f_too_long`, `fras_r_too_long`, or `fras_s_too_long` and fail with
+  exit code 1 instead of 3, and `aoci_maintain` hands out that Entry for
+  rewriting instead of answering `index_invalid`; this works for Database
+  Entries too, including `aoci_maintain` with `scope=database`. Repositories
+  without such Entries behave exactly as in 0.2.0. Bootstrap and migration
+  plans are checked against the same limits.
 - SQLite now collects a table whose name only looks like the reserved
   `sqlite_` prefix, such as `SQLİTE_orders` with a dotted capital I. SQLite
   reserves the prefix in ASCII letters only, but AOCI compared it with Unicode
