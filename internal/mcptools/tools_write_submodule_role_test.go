@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/testkit"
@@ -163,4 +164,95 @@ func TestSubmoduleLosingDotGitRejectsIssuedCodeBatch(t *testing.T) {
 			t.Fatalf("expected dry-run writeConflictPlanStale after removing sub/.git, got outcome=%#v fail=%#v", outcome, fail)
 		}
 	})
+}
+
+func TestSubmoduleLosingDotGitRejectsSingleCompatibilityUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		kind   string // create, update, rebind
+		action string // remove-dotgit, remove-dotgit-under-lock
+	}{
+		{"create-remove-dotgit-keep-source", "create", "remove-dotgit"},
+		{"update-remove-dotgit-keep-source", "update", "remove-dotgit"},
+		{"update-remove-dotgit-under-lock", "update", "remove-dotgit-under-lock"},
+		{"rebind-remove-dotgit-under-lock", "rebind", "remove-dotgit-under-lock"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := buildRecurseSubmoduleVolumeRepo(t)
+			session := connectMCPClient(t, root)
+
+			entryText := "source.go[CD5T]: F:Returns submodule constant 1 | R:- | A:- | S:-"
+			if tc.kind == "update" || tc.kind == "rebind" {
+				first := maintainVolumeBatch(t, session)
+				if got := applyVolumeBatch(t, session, codeBatchArguments(wireCodePlan(first))); got.Status != autoStatusApplied {
+					t.Fatalf("initial establish failed: %+v", got)
+				}
+				writeVolumeTestFile(t, root, "sub/source.go", "package sub\nfunc Value() int { return 2 }\n")
+				if tc.kind == "update" {
+					entryText = "source.go[CD5T]: F:Returns updated submodule constant 2 | R:- | A:- | S:-"
+				} else {
+					// Rebind-only: match the exact existing Entry in aoci.code.txt.
+					for _, line := range strings.Split(volumeFileText(t, root, "aoci.code.txt"), "\n") {
+						if strings.HasPrefix(line, "source.go[") {
+							entryText = line
+							break
+						}
+					}
+				}
+			}
+
+			fp, err := baseline.HashFile(filepath.Join(root, "sub", "source.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			codeBefore := volumeFileText(t, root, "aoci.code.txt")
+			blBefore := volumeFileText(t, root, ".aoci/baseline.json")
+
+			switch tc.action {
+			case "remove-dotgit":
+				if err := os.Remove(filepath.Join(root, "sub", ".git")); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(filepath.Join(root, "sub", "source.go")); err != nil {
+					t.Fatalf("expected sub/source.go to remain on disk: %v", err)
+				}
+			case "remove-dotgit-under-lock":
+				before := beforeVolumeBatchCommitLocked
+				t.Cleanup(func() { beforeVolumeBatchCommitLocked = before })
+				beforeVolumeBatchCommitLocked = func(path string) {
+					if err := os.Remove(filepath.Join(path, "sub", ".git")); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+
+			// Single-Entry compatibility mode: path + new_entry + explicit source_sha256, no code_batch_id.
+			got := applyVolumeBatch(t, session, map[string]any{
+				"path":          "sub/source.go",
+				"new_entry":     entryText,
+				"source_sha256": fp.SHA256,
+			})
+			if got.Status != autoStatusStopped || got.FormalWritesStarted || got.Applied != 0 {
+				t.Fatalf("expected zero-write stopped result after %s, got status=%s applied=%d formal=%t next=%q findings=%+v",
+					tc.action, got.Status, got.Applied, got.FormalWritesStarted, got.NextAction, got.Findings)
+			}
+			if volumeFileText(t, root, "aoci.code.txt") != codeBefore || volumeFileText(t, root, ".aoci/baseline.json") != blBefore {
+				t.Fatal("a rejected single-entry update after submodule lost .git changed Code Volume or Baseline bytes")
+			}
+			if !strings.Contains(got.NextAction, "aoci_maintain") {
+				t.Fatalf("expected next_action to direct caller to re-run aoci_maintain, got %q (findings=%+v)", got.NextAction, got.Findings)
+			}
+			foundStale := false
+			for _, f := range got.Findings {
+				if strings.Contains(f.Message, "code_candidate_receipt_stale") || strings.Contains(f.RuleCode, "code_candidate_receipt_stale") {
+					foundStale = true
+					break
+				}
+			}
+			if !foundStale {
+				t.Fatalf("expected code_candidate_receipt_stale in findings, got %+v", got.Findings)
+			}
+		})
+	}
 }

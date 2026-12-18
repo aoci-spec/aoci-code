@@ -133,22 +133,49 @@ func deferredInventoryAdmissible(issued codebatch.Receipt, dryRun, underLock, re
 	return true
 }
 
+// codePathInIndexRole reports whether path still belongs to the current
+// writable Index role in the already-computed managed state (no second
+// inventory scan). Under recurse_submodules, a submodule that loses its .git
+// entry leaves its files on disk with unchanged bytes and unchanged
+// PolicyIdentity, yet the inventory drops it back to a git_submodule boundary
+// so its files no longer hold the Index role.
+func codePathInIndexRole(managed *managedstate.State, path string) bool {
+	if managed == nil || managed.ScopeChangeRequired {
+		return false
+	}
+	fp, ok := managed.Snapshot[path]
+	if !ok {
+		return false
+	}
+	if !managed.Legacy && fp.Role != machinecontract.ScopeRoleIndex {
+		return false
+	}
+	return true
+}
+
 // codeTargetsInIndexRole reports whether every target of an issued Code batch
-// still belongs to the current writable Index role in the already-computed
-// managed state (no second inventory scan). Under recurse_submodules, a
-// submodule that loses its .git entry leaves its files on disk with unchanged
-// bytes and unchanged PolicyIdentity, yet the inventory drops it back to a
-// git_submodule boundary so its files no longer hold the Index role.
+// still belongs to the current writable Index role in managed.
 func codeTargetsInIndexRole(managed *managedstate.State, targets []codebatch.Target) bool {
 	if managed == nil || managed.ScopeChangeRequired {
 		return false
 	}
 	for _, target := range targets {
-		fp, ok := managed.Snapshot[target.Path]
-		if !ok {
+		if !codePathInIndexRole(managed, target.Path) {
 			return false
 		}
-		if !managed.Legacy && fp.Role != machinecontract.ScopeRoleIndex {
+	}
+	return true
+}
+
+// codeFingerprintsInIndexRole reports whether every non-removal Code source
+// target of a compatibility single-entry write still holds the writable Index
+// role in managed.
+func codeFingerprintsInIndexRole(managed *managedstate.State, fingerprints map[string]baseline.Fingerprint) bool {
+	if managed == nil || managed.ScopeChangeRequired {
+		return false
+	}
+	for path := range fingerprints {
+		if !codePathInIndexRole(managed, path) {
 			return false
 		}
 	}
@@ -1774,6 +1801,23 @@ func validateVolumePlanPrewrite(root string, volumePlan *cognitionVolumeBatchPla
 				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			}
 		}
+	} else if len(volumePlan.sourceFingerprints) > 0 {
+		// Compatibility single-entry writes (MCP path+new_entry+source_sha256 and
+		// CLI update-entry) have no issued Code receipt, so verify under the lock
+		// that every Code target still holds the writable Index role. A resumed
+		// write whose Code postimage has already landed finishes reconciliation.
+		recoveredPostimage := volumePlan.recovery != nil && volumePlan.recovery.Version == 4 &&
+			codeRecoveryPostimage(root, volumePlan.recovery)
+		if !recoveredPostimage {
+			cfg, err := config.LoadReadOnly(root)
+			if err != nil {
+				return &Fail{Code: errWriteConflict, Msg: "code_candidate_configuration_changed"}
+			}
+			managed, managedErr := managedstate.Load(root, cfg)
+			if managedErr != nil || !codeFingerprintsInIndexRole(managed, volumePlan.sourceFingerprints) {
+				return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+			}
+		}
 	}
 	if volumePlan.databaseReceipt != nil {
 		cfg, err := config.LoadReadOnly(root)
@@ -2094,7 +2138,7 @@ func reconcileCognitionVolumeBatchLocked(root, source string, plan *atomicBatchP
 	// check as a commit: the managed scope can break while the batch waits for
 	// the lock, and the Baseline must not bind sources a broken scope no longer
 	// governs. A recovery replay is proven by its own receipt instead.
-	if plan.volumePlan.recovery == nil && plan.volumePlan.codeReceipt != nil {
+	if plan.volumePlan.recovery == nil && (plan.volumePlan.codeReceipt != nil || len(plan.volumePlan.sourceFingerprints) > 0) {
 		if fail := validateVolumePlanPrewrite(root, plan.volumePlan); fail != nil {
 			return "", false, fail
 		}
