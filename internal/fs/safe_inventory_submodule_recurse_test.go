@@ -498,17 +498,69 @@ func TestSafeInventoryRechecksExpandedChildRepositoryBoundaries(t *testing.T) {
 	})
 }
 
-func TestSafeInventoryStaticSymlinkDotGitMatchesLegacyExpansion(t *testing.T) {
+func TestSafeInventoryRejectsSymlinkDotGitFailClosed(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX symlink fixture")
 	}
 
-	t.Run("recurse_submodules_symlink_gitfile_expands_like_v020", func(t *testing.T) {
-		root := submoduleFixture(t)
-		baseline, err := BuildSafeInventory(root, WalkOptions{RecurseSubmodules: true})
+	installFailIfGitCalledInDir := func(t *testing.T, forbiddenDir string) {
+		t.Helper()
+		realGit, err := exec.LookPath("git")
 		if err != nil {
-			t.Fatalf("baseline BuildSafeInventory failed: %v", err)
+			t.Fatalf("look up git: %v", err)
 		}
+		absForbidden, err := filepath.Abs(forbiddenDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin := t.TempDir()
+		marker := filepath.Join(bin, "git-was-invoked")
+		wrapper := "#!/bin/sh\n" +
+			"prev=''\n" +
+			"target=''\n" +
+			"for arg in \"$@\"; do\n" +
+			"  if [ \"$prev\" = '-C' ]; then target=\"$arg\"; break; fi\n" +
+			"  prev=\"$arg\"\n" +
+			"done\n" +
+			"if [ \"$target\" = '" + absForbidden + "' ]; then\n" +
+			"  echo \"$*\" > '" + marker + "'\n" +
+			"  exit 99\n" +
+			"fi\n" +
+			"exec '" + realGit + "' \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Cleanup(func() {
+			if data, readErr := os.ReadFile(marker); readErr == nil {
+				t.Errorf("git must not be invoked for symlink .git in %s, saw args: %s", absForbidden, strings.TrimSpace(string(data)))
+			}
+		})
+	}
+
+	t.Run("root_repository_symlink_dotgit_fails_closed_without_running_git", func(t *testing.T) {
+		root := t.TempDir()
+		committedRepository(t, root, map[string]string{"main.go": "package main\n"})
+		movedGitDir := filepath.Join(t.TempDir(), "root.git")
+		if err := os.Rename(filepath.Join(root, ".git"), movedGitDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(movedGitDir, filepath.Join(root, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		installFailIfGitCalledInDir(t, root)
+
+		report, err := BuildSafeInventory(root, WalkOptions{})
+		if err == nil || !strings.Contains(err.Error(), "safe_inventory_git_boundary_unavailable") {
+			t.Fatalf("expected safe_inventory_git_boundary_unavailable for root symlink .git, got report=%+v err=%v", report, err)
+		}
+		if ignored, rule := PathIgnoredByGit(root, "main.go"); ignored || rule != "" {
+			t.Fatalf("PathIgnoredByGit must refuse root symlink .git without invoking git, got ignored=%v rule=%q", ignored, rule)
+		}
+	})
+
+	t.Run("recurse_submodules_symlink_gitfile_fails_closed_without_running_git", func(t *testing.T) {
+		root := submoduleFixture(t)
 		dotGit := filepath.Join(root, "svc", ".git")
 		raw, err := os.ReadFile(dotGit)
 		if err != nil {
@@ -529,30 +581,20 @@ func TestSafeInventoryStaticSymlinkDotGitMatchesLegacyExpansion(t *testing.T) {
 		if err := os.Symlink(extGitFile, dotGit); err != nil {
 			t.Fatal(err)
 		}
+		installFailIfGitCalledInDir(t, filepath.Join(root, "svc"))
 
-		got, err := BuildSafeInventory(root, WalkOptions{RecurseSubmodules: true})
-		if err != nil {
-			t.Fatalf("static symlink gitfile submodule should expand like v0.2.0, got err=%v", err)
-		}
-		if !containsPath(got.ChildRepositoryRoots, "svc") || !containsPath(got.ManagedCandidates, "svc/app/main.go") {
-			t.Fatalf("expected symlink gitfile submodule to expand svc/app/main.go, got roots=%#v candidates=%#v", got.ChildRepositoryRoots, got.ManagedCandidates)
-		}
-		if got.Summary.InclusionExclusionIdentity != baseline.Summary.InclusionExclusionIdentity {
-			t.Fatalf("expected identical InclusionExclusionIdentity for static symlink gitfile submodule: got=%s want=%s",
-				got.Summary.InclusionExclusionIdentity, baseline.Summary.InclusionExclusionIdentity)
+		report, err := BuildSafeInventory(root, WalkOptions{RecurseSubmodules: true})
+		if err == nil || !strings.Contains(err.Error(), "safe_inventory_git_boundary_unavailable") {
+			t.Fatalf("expected safe_inventory_git_boundary_unavailable for submodule symlink .git, got report=%+v err=%v", report, err)
 		}
 	})
 
-	t.Run("non_git_container_symlink_dotgit_dir_expands_like_v020", func(t *testing.T) {
+	t.Run("non_git_container_symlink_dotgit_dir_fails_closed_without_running_git", func(t *testing.T) {
 		container := t.TempDir()
 		child := filepath.Join(container, "svc")
 		committedRepository(t, child, map[string]string{"service.go": "package svc\n"})
 		mustWrite(t, container, "notes.txt", "container file\n")
 
-		baseline, err := BuildSafeInventory(container, WalkOptions{})
-		if err != nil {
-			t.Fatalf("baseline container BuildSafeInventory failed: %v", err)
-		}
 		movedGitDir := filepath.Join(t.TempDir(), "svc.git")
 		if err := os.Rename(filepath.Join(child, ".git"), movedGitDir); err != nil {
 			t.Fatal(err)
@@ -560,17 +602,38 @@ func TestSafeInventoryStaticSymlinkDotGitMatchesLegacyExpansion(t *testing.T) {
 		if err := os.Symlink(movedGitDir, filepath.Join(child, ".git")); err != nil {
 			t.Fatal(err)
 		}
+		installFailIfGitCalledInDir(t, child)
 
-		got, err := BuildSafeInventory(container, WalkOptions{})
+		report, err := BuildSafeInventory(container, WalkOptions{})
+		if err == nil || !strings.Contains(err.Error(), "safe_inventory_git_boundary_unavailable") {
+			t.Fatalf("expected safe_inventory_git_boundary_unavailable for container child symlink .git, got report=%+v err=%v", report, err)
+		}
+	})
+
+	t.Run("hard_excluded_submodule_with_symlink_dotgit_stays_pruned", func(t *testing.T) {
+		root := submoduleFixture(t)
+		dotGit := filepath.Join(root, "svc", ".git")
+		extTarget := filepath.Join(t.TempDir(), "outside.git")
+		if err := os.MkdirAll(extTarget, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(dotGit); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(extTarget, dotGit); err != nil {
+			t.Fatal(err)
+		}
+		installFailIfGitCalledInDir(t, filepath.Join(root, "svc"))
+
+		report, err := BuildSafeInventory(root, WalkOptions{
+			RecurseSubmodules: true,
+			ExcludeRootDirs:   []string{"svc"},
+		})
 		if err != nil {
-			t.Fatalf("static symlink .git dir in non-Git container should expand like v0.2.0, got err=%v", err)
+			t.Fatalf("hard-excluded submodule should stay pruned without running git, got err=%v", err)
 		}
-		if !containsPath(got.ChildRepositoryRoots, "svc") || !containsPath(got.ManagedCandidates, "svc/service.go") || !containsPath(got.ManagedCandidates, "notes.txt") {
-			t.Fatalf("expected symlink .git container child to expand svc/service.go, got roots=%#v candidates=%#v", got.ChildRepositoryRoots, got.ManagedCandidates)
-		}
-		if got.Summary.InclusionExclusionIdentity != baseline.Summary.InclusionExclusionIdentity {
-			t.Fatalf("expected identical InclusionExclusionIdentity for static symlink .git container child: got=%s want=%s",
-				got.Summary.InclusionExclusionIdentity, baseline.Summary.InclusionExclusionIdentity)
+		if containsPath(report.ChildRepositoryRoots, "svc") {
+			t.Fatalf("hard-excluded submodule must not be expanded: %#v", report.ChildRepositoryRoots)
 		}
 	})
 }

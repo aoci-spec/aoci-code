@@ -4,6 +4,12 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- Safe Inventory and the Git ignore probe no longer follow symbolic-link (or
+  unsafe platform-object) `.git` entries into external directories: root
+  repositories, non-Git container children, and recursed submodules now require
+  `.git` to be a real directory or a regular gitfile (preserving `git worktree`
+  and `git submodule` support) and fail closed with
+  `safe_inventory_git_boundary_unavailable` without invoking Git.
 - Untracked files written into policy-excluded directories (even when not
   ignored by Git) between a Scope Change preview and `Apply` no longer
   invalidate the approved replay envelope with `managed_scope_replay_mismatch`.

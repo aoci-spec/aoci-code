@@ -1013,9 +1013,9 @@ func TestChildRepositoryBoundaryUnchangedDetectsDirectoryGitReplacement(t *testi
 	if err := os.MkdirAll(gitDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	before, ok := submoduleWorkTree(root, "sub")
-	if !ok {
-		t.Fatal("expected initialized child .git directory to be recognized")
+	before, ok, err := submoduleWorkTree(root, "sub")
+	if err != nil || !ok {
+		t.Fatalf("expected initialized child .git directory to be recognized, ok=%v err=%v", ok, err)
 	}
 	if !childRepositoryBoundaryUnchanged(root, "sub", before) {
 		t.Fatal("unchanged child .git directory must pass boundary recheck")

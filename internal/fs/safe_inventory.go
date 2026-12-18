@@ -352,11 +352,12 @@ func (summary *SafeInventorySummary) addReviewVisible(count int) {
 }
 
 func gitInventory(root string, collapsible func(dir string) bool) (tracked, untracked, ignored, collapsed []string, gitlinks map[string]bool, gitRepository bool, err error) {
-	if _, statErr := os.Lstat(filepath.Join(root, ".git")); statErr != nil {
-		if errors.Is(statErr, os.ErrNotExist) {
-			return nil, nil, nil, nil, nil, false, nil
-		}
-		return nil, nil, nil, nil, nil, false, fmt.Errorf("safe_inventory_git_boundary_unavailable")
+	_, hasDotGit, dotGitErr := lstatSafeDotGit(root)
+	if dotGitErr != nil {
+		return nil, nil, nil, nil, nil, false, dotGitErr
+	}
+	if !hasDotGit {
+		return nil, nil, nil, nil, nil, false, nil
 	}
 	probe := UntrustedRepositoryGitCommand(root, "rev-parse", "--show-toplevel")
 	probeStderr := &tailWriter{limit: gitStderrTailBytes}
@@ -714,7 +715,10 @@ func traverseContainer(root string, opt WalkOptions, collapsible func(dir string
 				result.pruned = append(result.pruned, SafeInventoryExclusion{PathSummary: rel, Category: SafetyUnsafe, RuleSource: "filesystem_boundary"})
 				return filepath.SkipDir
 			}
-			if dotGitInfo, statErr := os.Lstat(filepath.Join(path, ".git")); statErr == nil {
+			if dotGitInfo, hasDotGit, dotGitErr := lstatSafeDotGit(path); dotGitErr != nil {
+				childErr = dotGitErr
+				return filepath.SkipAll
+			} else if hasDotGit {
 				if childErr = result.addChildRepository(root, rel, path, dotGitInfo, opt, collapsible); childErr != nil {
 					return filepath.SkipAll
 				}
@@ -791,8 +795,8 @@ func recurseSubmodules(root string, gitlinks map[string]bool, opt WalkOptions, c
 			continue
 		}
 		read[rel] = true
-		dotGitInfo, ok := submoduleWorkTree(root, rel)
-		if !ok {
+		dotGitInfo, ok, dotGitErr := submoduleWorkTree(root, rel)
+		if dotGitErr == nil && !ok {
 			result.gitlinks[rel] = true
 			continue
 		}
@@ -810,6 +814,9 @@ func recurseSubmodules(root string, gitlinks map[string]bool, opt WalkOptions, c
 			result.prunedRoots = append(result.prunedRoots, rel)
 			result.pruned = append(result.pruned, SafeInventoryExclusion{PathSummary: rel + "/", Category: SafetyConfigured, RuleSource: source, GitTracked: true})
 			continue
+		}
+		if dotGitErr != nil {
+			return containerInventory{}, dotGitErr
 		}
 		nested := result.gitlinks
 		result.gitlinks = map[string]bool{}
@@ -874,26 +881,55 @@ func prunableSubmodule(rel string, opt WalkOptions) (string, bool) {
 	return opt.PruneSubmodule(rel)
 }
 
+// isSafeDotGitInfo reports whether an Lstat result for a repository's .git
+// entry is a real directory or a regular gitfile, never a symbolic link,
+// Windows reparse point, or special file.
+func isSafeDotGitInfo(dotGit string, info os.FileInfo) bool {
+	if info == nil {
+		return false
+	}
+	if info.Mode()&os.ModeSymlink != 0 || unsafePlatformObject(dotGit) {
+		return false
+	}
+	return info.IsDir() || info.Mode().IsRegular()
+}
+
+// lstatSafeDotGit inspects dir/.git without following links. When .git is
+// absent it returns (nil, false, nil); when .git is unreadable, a symbolic
+// link, an unsafe platform object, or neither a directory nor a regular file,
+// it fails closed with safe_inventory_git_boundary_unavailable.
+func lstatSafeDotGit(dir string) (os.FileInfo, bool, error) {
+	dotGit := filepath.Join(dir, ".git")
+	info, err := os.Lstat(dotGit)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("safe_inventory_git_boundary_unavailable")
+	}
+	if !isSafeDotGitInfo(dotGit, info) {
+		return nil, false, fmt.Errorf("safe_inventory_git_boundary_unavailable")
+	}
+	// On Windows, os.SameFile loads FileIndex lazily on first comparison;
+	// priming it here captures the pre-query identity before any directory swap.
+	_ = os.SameFile(info, info)
+	return info, true, nil
+}
+
 // submoduleWorkTree reports whether rel names an initialized submodule work
 // tree inside root: every component is a real directory, never a link, and
-// the last one holds a .git entry, returning its Lstat metadata identity.
-func submoduleWorkTree(root, rel string) (os.FileInfo, bool) {
+// the last one holds a safe .git directory or regular gitfile, returning its
+// Lstat metadata identity.
+func submoduleWorkTree(root, rel string) (os.FileInfo, bool, error) {
 	path := root
 	for _, part := range strings.Split(rel, "/") {
 		path = filepath.Join(path, part)
 		info, err := os.Lstat(path)
 		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || unsafePlatformObject(path) {
-			return nil, false
+			return nil, false, nil
 		}
 	}
-	info, err := os.Lstat(filepath.Join(path, ".git"))
-	if err != nil {
-		return nil, false
-	}
-	// On Windows, os.SameFile loads FileIndex lazily on first comparison;
-	// priming it here captures the pre-query identity before any directory swap.
-	_ = os.SameFile(info, info)
-	return info, true
+	return lstatSafeDotGit(path)
 }
 
 // childRepositoryBoundaryUnchanged verifies that an expanded child repository
@@ -902,8 +938,8 @@ func childRepositoryBoundaryUnchanged(root, rel string, before os.FileInfo) bool
 	if before == nil {
 		return false
 	}
-	after, ok := submoduleWorkTree(root, rel)
-	if !ok || !os.SameFile(before, after) || before.Mode().Type() != after.Mode().Type() {
+	after, ok, err := submoduleWorkTree(root, rel)
+	if err != nil || !ok || !os.SameFile(before, after) || before.Mode().Type() != after.Mode().Type() {
 		return false
 	}
 	if before.Mode().IsRegular() && (before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime())) {

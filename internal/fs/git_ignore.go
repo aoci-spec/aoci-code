@@ -9,9 +9,7 @@ package fs
 
 import (
 	"bytes"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode"
@@ -34,7 +32,7 @@ func PathIgnoredByGit(root, rel string) (ignored bool, matchedRule string) {
 	// listing does: in a root without .git, git would climb to an enclosing
 	// repository and apply its rules to files scan never filters by them
 	// (audit G4-17).
-	if _, err := os.Lstat(filepath.Join(root, ".git")); err != nil {
+	if _, ok, err := lstatSafeDotGit(root); err != nil || !ok {
 		return false, ""
 	}
 	command := UntrustedRepositoryGitCommand(root,

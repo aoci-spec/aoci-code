@@ -47,7 +47,11 @@ own. An uninitialized gitlink at any depth, or one whose work tree is reached
 through a symbolic link, stays a boundary. The working-tree boundary (every
 component a real directory inside the root) and the Git-metadata boundary
 (Git reports that work tree as its own top level, wherever its gitdir lives)
-are checked separately. A submodule below a hard-excluded directory, or one
+are checked separately. Every `.git` boundary (root repository, non-Git
+container child, or recursed submodule) must be a real directory or a regular
+gitfile; a symbolic-link, reparse-point, or otherwise unsafe `.git` entry
+fails closed (`safe_inventory_git_boundary_unavailable`) without invoking Git
+rather than following the link or downgrading to non-Git traversal. A submodule below a hard-excluded directory, or one
 whose every path an enabled user `exclude` directory rule without exceptions
 covers while no user rule of another action reaches into it, is one
 exclusion line and its Git is not run; neither enters the rules identity.
