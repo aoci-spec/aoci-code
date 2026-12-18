@@ -6,8 +6,8 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 - A Code batch that only creates new Entries (including create-only parallel
   sibling batches) no longer walks every child repository before taking the
-  write lock; the full inventory runs once, under the lock, before anything is
-  written. On a container of 50 child repositories this removed about a third
+  write lock; the inventory is deferred to the locked check that runs before
+  anything is written. On a container of 50 child repositories this removed about a third
   of the git processes a write started (#263, thanks @dayebishouji). Updates,
   removals, mixed batches, previews, and recovery keep the earlier check.
 - SQLite now collects a table whose name only looks like the reserved
