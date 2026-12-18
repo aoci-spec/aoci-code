@@ -316,3 +316,79 @@ func TestSafeInventoryRecurseSubmodulesNeverStartsGitInAHardExcludedSubmodule(t 
 		}
 	}
 }
+
+// installMidQueryRemoveDotGitWrapper wraps git on PATH so that once the final
+// non-ignored `--others --exclude-standard` listing for targetChild finishes,
+// targetChild/.git is removed while targetChild's source files stay on disk.
+func installMidQueryRemoveDotGitWrapper(t *testing.T, targetChild string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the PATH wrapper is a POSIX shell script")
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not on PATH")
+	}
+	absChild, err := filepath.Abs(targetChild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\n" +
+		"'" + realGit + "' \"$@\"\n" +
+		"rc=$?\n" +
+		"if [ \"$rc\" -eq 0 ] && [ \"$1\" = \"-C\" ] && [ \"$2\" = '" + absChild + "' ]; then\n" +
+		"  has_others=0; has_ignored=0\n" +
+		"  for arg in \"$@\"; do\n" +
+		"    case \"$arg\" in --others) has_others=1;; --ignored) has_ignored=1;; esac\n" +
+		"  done\n" +
+		"  if [ \"$has_others\" -eq 1 ] && [ \"$has_ignored\" -eq 0 ]; then\n" +
+		"    rm -rf '" + filepath.Join(absChild, ".git") + "'\n" +
+		"  fi\n" +
+		"fi\n" +
+		"exit $rc\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestSafeInventoryRechecksExpandedChildRepositoryBoundaries(t *testing.T) {
+	t.Run("recurse_submodules_dotgit_removed_mid_query_fails_closed", func(t *testing.T) {
+		root := submoduleFixture(t)
+		installMidQueryRemoveDotGitWrapper(t, filepath.Join(root, "svc"))
+
+		report, err := BuildSafeInventory(root, WalkOptions{RecurseSubmodules: true})
+		if err == nil || !strings.Contains(err.Error(), "safe_inventory_git_boundary_unavailable") {
+			t.Fatalf("expected safe_inventory_git_boundary_unavailable when submodule .git vanishes mid-query, got report=%+v err=%v", report, err)
+		}
+		if _, statErr := os.Stat(filepath.Join(root, "svc", "app", "main.go")); statErr != nil {
+			t.Fatalf("expected submodule source file to remain on disk: %v", statErr)
+		}
+	})
+
+	t.Run("non_git_container_child_dotgit_removed_mid_query_fails_closed", func(t *testing.T) {
+		container := t.TempDir()
+		child := filepath.Join(container, "svc")
+		committedRepository(t, child, map[string]string{"service.go": "package svc\n"})
+		mustWrite(t, container, "notes.txt", "container file\n")
+
+		// Intact baseline succeeds first.
+		intact, err := BuildSafeInventory(container, WalkOptions{})
+		if err != nil {
+			t.Fatalf("intact container BuildSafeInventory failed: %v", err)
+		}
+		if !containsPath(intact.ManagedCandidates, "svc/service.go") || !containsPath(intact.ManagedCandidates, "notes.txt") {
+			t.Fatalf("expected intact container candidates, got %#v", intact.ManagedCandidates)
+		}
+
+		installMidQueryRemoveDotGitWrapper(t, child)
+		report, err := BuildSafeInventory(container, WalkOptions{})
+		if err == nil || !strings.Contains(err.Error(), "safe_inventory_git_boundary_unavailable") {
+			t.Fatalf("expected safe_inventory_git_boundary_unavailable when container child .git vanishes mid-query, got report=%+v err=%v", report, err)
+		}
+		if _, statErr := os.Stat(filepath.Join(child, "service.go")); statErr != nil {
+			t.Fatalf("expected child source file to remain on disk: %v", statErr)
+		}
+	})
+}

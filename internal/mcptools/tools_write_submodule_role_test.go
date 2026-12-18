@@ -2,7 +2,9 @@ package mcptools
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -252,6 +254,117 @@ func TestSubmoduleLosingDotGitRejectsSingleCompatibilityUpdate(t *testing.T) {
 			}
 			if !foundStale {
 				t.Fatalf("expected code_candidate_receipt_stale in findings, got %+v", got.Findings)
+			}
+		})
+	}
+}
+
+func installMidInventoryRemoveSubmoduleDotGitWrapper(t *testing.T, subDir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the PATH wrapper is a POSIX shell script")
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not on PATH")
+	}
+	absSub, err := filepath.Abs(subDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\n" +
+		"'" + realGit + "' \"$@\"\n" +
+		"rc=$?\n" +
+		"if [ \"$rc\" -eq 0 ] && [ \"$1\" = \"-C\" ] && [ \"$2\" = '" + absSub + "' ]; then\n" +
+		"  has_others=0; has_ignored=0\n" +
+		"  for arg in \"$@\"; do\n" +
+		"    case \"$arg\" in --others) has_others=1;; --ignored) has_ignored=1;; esac\n" +
+		"  done\n" +
+		"  if [ \"$has_others\" -eq 1 ] && [ \"$has_ignored\" -eq 0 ]; then\n" +
+		"    rm -rf '" + filepath.Join(absSub, ".git") + "'\n" +
+		"  fi\n" +
+		"fi\n" +
+		"exit $rc\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestSubmoduleLosingDotGitMidInventoryRejectsSingleCompatibilityUpdate(t *testing.T) {
+	for _, kind := range []string{"replace", "rebind"} {
+		t.Run("mcp-"+kind, func(t *testing.T) {
+			root := buildRecurseSubmoduleVolumeRepo(t)
+			session := connectMCPClient(t, root)
+
+			first := maintainVolumeBatch(t, session)
+			if got := applyVolumeBatch(t, session, codeBatchArguments(wireCodePlan(first))); got.Status != autoStatusApplied {
+				t.Fatalf("initial establish failed: %+v", got)
+			}
+			writeVolumeTestFile(t, root, "sub/source.go", "package sub\nfunc Value() int { return 2 }\n")
+			entryText := "source.go[CD5T]: F:Returns updated submodule constant 2 | R:- | A:- | S:-"
+			if kind == "rebind" {
+				for _, line := range strings.Split(volumeFileText(t, root, "aoci.code.txt"), "\n") {
+					if strings.HasPrefix(line, "source.go[") {
+						entryText = line
+						break
+					}
+				}
+			}
+			fp, err := baseline.HashFile(filepath.Join(root, "sub", "source.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			codeBefore := volumeFileText(t, root, "aoci.code.txt")
+			blPath := filepath.Join(root, ".aoci", "baseline.json")
+			blBefore := volumeFileText(t, root, ".aoci/baseline.json")
+			blStatBefore, err := os.Stat(blPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recDir := filepath.Join(root, ".aoci", "recovery")
+			recBefore, _ := os.ReadDir(recDir)
+
+			installMidInventoryRemoveSubmoduleDotGitWrapper(t, filepath.Join(root, "sub"))
+
+			got := applyVolumeBatch(t, session, map[string]any{
+				"path":          "sub/source.go",
+				"new_entry":     entryText,
+				"source_sha256": fp.SHA256,
+			})
+			if got.Status != autoStatusStopped || got.FormalWritesStarted || got.Applied != 0 {
+				t.Fatalf("mcp-%s expected zero-write stopped result when .git vanishes mid-inventory, got status=%s applied=%d formal=%t next=%q findings=%+v",
+					kind, got.Status, got.Applied, got.FormalWritesStarted, got.NextAction, got.Findings)
+			}
+			if volumeFileText(t, root, "aoci.code.txt") != codeBefore || volumeFileText(t, root, ".aoci/baseline.json") != blBefore {
+				t.Fatalf("mcp-%s modified aoci.code.txt or .aoci/baseline.json bytes", kind)
+			}
+			blStatAfter, err := os.Stat(blPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !blStatAfter.ModTime().Equal(blStatBefore.ModTime()) || blStatAfter.Size() != blStatBefore.Size() {
+				t.Fatalf("mcp-%s touched .aoci/baseline.json stat: before=(%v,%d) after=(%v,%d)",
+					kind, blStatBefore.ModTime(), blStatBefore.Size(), blStatAfter.ModTime(), blStatAfter.Size())
+			}
+			recAfter, _ := os.ReadDir(recDir)
+			if len(recAfter) != len(recBefore) {
+				t.Fatalf("mcp-%s left unexpected recovery intents: before=%d after=%d", kind, len(recBefore), len(recAfter))
+			}
+			if !strings.Contains(got.NextAction, "aoci_maintain") {
+				t.Fatalf("mcp-%s expected next_action to guide aoci_maintain, got %q", kind, got.NextAction)
+			}
+			foundStale := false
+			for _, f := range got.Findings {
+				if strings.Contains(f.Message, "code_candidate_receipt_stale") || strings.Contains(f.RuleCode, "code_candidate_receipt_stale") {
+					foundStale = true
+					break
+				}
+			}
+			if !foundStale {
+				t.Fatalf("mcp-%s expected code_candidate_receipt_stale in findings, got %+v", kind, got.Findings)
 			}
 		})
 	}

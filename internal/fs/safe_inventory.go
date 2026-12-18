@@ -295,6 +295,15 @@ func BuildSafeInventory(root string, opt WalkOptions) (*SafeInventory, error) {
 	report.Summary.RulesIdentity = safeInventoryRulesIdentity(opt)
 	report.Summary.SensitiveNameRules = NormalizeSensitiveNameRules(opt.SensitiveNameRules)
 	report.Summary.InclusionExclusionIdentity = safeInventorySelectionIdentity(report)
+	// Re-verify every expanded child repository boundary (non-Git container
+	// children #54 and recursed submodules #107) with metadata checks only,
+	// without re-running Git: if a child lost its .git entry during the Git
+	// queries above, fail closed rather than returning a torn inventory.
+	for _, childRoot := range childRoots {
+		if !submoduleWorkTree(absRoot, childRoot) {
+			return nil, fmt.Errorf("safe_inventory_git_boundary_unavailable")
+		}
+	}
 	return report, nil
 }
 
@@ -872,8 +881,9 @@ func submoduleWorkTree(root, rel string) bool {
 			return false
 		}
 	}
-	_, err := os.Lstat(filepath.Join(path, ".git"))
-	return err == nil
+	dotGit := filepath.Join(path, ".git")
+	info, err := os.Lstat(dotGit)
+	return err == nil && info.Mode()&os.ModeSymlink == 0 && !unsafePlatformObject(dotGit) && (info.IsDir() || info.Mode().IsRegular())
 }
 
 // withoutPaths returns paths minus every exact entry of drop.
