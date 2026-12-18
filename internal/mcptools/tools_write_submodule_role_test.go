@@ -369,3 +369,195 @@ func TestSubmoduleLosingDotGitMidInventoryRejectsSingleCompatibilityUpdate(t *te
 		})
 	}
 }
+
+// buildAlternateSubmoduleGitFile creates an independent valid Git directory
+// whose info/exclude ignores source.go, plus a gitfile pointing to it.
+func buildAlternateSubmoduleGitFile(t *testing.T) string {
+	t.Helper()
+	altWork := filepath.Join(t.TempDir(), "alt-sub")
+	if err := os.MkdirAll(altWork, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Git(t, altWork, "init", "-q")
+	altGitDir := filepath.Join(altWork, ".git")
+	if err := os.WriteFile(filepath.Join(altGitDir, "info", "exclude"), []byte("source.go\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitFile := filepath.Join(t.TempDir(), "alt.gitfile")
+	if err := os.WriteFile(gitFile, []byte("gitdir: "+altGitDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return gitFile
+}
+
+// installMidInventoryReplaceSubmoduleGitFileWrapper wraps git on PATH so that
+// once subDir's final `--others --exclude-standard` query finishes (and, when
+// armFile is non-empty, armFile exists), subDir/.git is atomically replaced
+// with altGitFile while subDir/source.go stays intact on disk.
+func installMidInventoryReplaceSubmoduleGitFileWrapper(t *testing.T, subDir, altGitFile, armFile string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the PATH wrapper is a POSIX shell script")
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not on PATH")
+	}
+	absSub, err := filepath.Abs(subDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	armCheck := ""
+	if armFile != "" {
+		armCheck = " && [ -f '" + armFile + "' ]"
+	}
+	disarm := ""
+	if armFile != "" {
+		disarm = " && rm -f '" + armFile + "'"
+	}
+	dotGit := filepath.Join(absSub, ".git")
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\n" +
+		"'" + realGit + "' \"$@\"\n" +
+		"rc=$?\n" +
+		"if [ \"$rc\" -eq 0 ] && [ \"$1\" = \"-C\" ] && [ \"$2\" = '" + absSub + "' ]" + armCheck + "; then\n" +
+		"  has_others=0; has_ignored=0\n" +
+		"  for arg in \"$@\"; do\n" +
+		"    case \"$arg\" in --others) has_others=1;; --ignored) has_ignored=1;; esac\n" +
+		"  done\n" +
+		"  if [ \"$has_others\" -eq 1 ] && [ \"$has_ignored\" -eq 0 ]; then\n" +
+		"    cp '" + altGitFile + "' '" + dotGit + ".new' && mv -f '" + dotGit + ".new' '" + dotGit + "'" + disarm + "\n" +
+		"  fi\n" +
+		"fi\n" +
+		"exit $rc\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestSubmoduleReplacingGitfileMidInventoryRejectsAllWritePaths(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		issued bool
+		rebind bool
+	}{
+		{"mcp-single-replace", false, false},
+		{"mcp-single-rebind", false, true},
+		{"mcp-issued-replace", true, false},
+		{"mcp-issued-rebind", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := buildRecurseSubmoduleVolumeRepo(t)
+			session := connectMCPClient(t, root)
+
+			first := maintainVolumeBatch(t, session)
+			if got := applyVolumeBatch(t, session, codeBatchArguments(wireCodePlan(first))); got.Status != autoStatusApplied {
+				t.Fatalf("initial establish failed: %+v", got)
+			}
+			writeVolumeTestFile(t, root, "sub/source.go", "package sub\nfunc Value() int { return 2 }\n")
+
+			existingEntry := ""
+			for _, line := range strings.Split(volumeFileText(t, root, "aoci.code.txt"), "\n") {
+				if strings.HasPrefix(line, "source.go[") {
+					existingEntry = line
+					break
+				}
+			}
+			if existingEntry == "" {
+				t.Fatal("fixture precondition: missing existing source.go entry")
+			}
+
+			var args map[string]any
+			if tc.issued {
+				next := maintainVolumeBatch(t, session)
+				args = codeBatchArguments(wireCodePlan(next))
+				entries := args["entries"].([]map[string]any)
+				for _, e := range entries {
+					if e["path"] == "sub/source.go" {
+						if tc.rebind {
+							e["new_entry"] = existingEntry
+						} else {
+							e["new_entry"] = "source.go[CD5T]: F:Returns updated submodule constant 2 | R:- | A:- | S:-"
+						}
+					}
+				}
+			} else {
+				fp, err := baseline.HashFile(filepath.Join(root, "sub", "source.go"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				entryText := "source.go[CD5T]: F:Returns updated submodule constant 2 | R:- | A:- | S:-"
+				if tc.rebind {
+					entryText = existingEntry
+				}
+				args = map[string]any{
+					"path":          "sub/source.go",
+					"new_entry":     entryText,
+					"source_sha256": fp.SHA256,
+				}
+			}
+
+			codeBefore := volumeFileText(t, root, "aoci.code.txt")
+			blPath := filepath.Join(root, ".aoci", "baseline.json")
+			blBefore := volumeFileText(t, root, ".aoci/baseline.json")
+			blStatBefore, err := os.Stat(blPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recDir := filepath.Join(root, ".aoci", "recovery")
+			recBefore, _ := os.ReadDir(recDir)
+
+			altGitFile := buildAlternateSubmoduleGitFile(t)
+			armFile := ""
+			if tc.issued {
+				// Arm the wrapper only once the lock is held so pre-lock Assess
+				// succeeds and the lock-held AssessWithSnapshot hits the exact
+				// mid-inventory gitfile replacement window.
+				armFile = filepath.Join(t.TempDir(), "arm-replace")
+				prev := beforeVolumeBatchCommitLocked
+				t.Cleanup(func() { beforeVolumeBatchCommitLocked = prev })
+				beforeVolumeBatchCommitLocked = func(string) {
+					if err := os.WriteFile(armFile, []byte("1"), 0o644); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			installMidInventoryReplaceSubmoduleGitFileWrapper(t, filepath.Join(root, "sub"), altGitFile, armFile)
+
+			got := applyVolumeBatch(t, session, args)
+			if got.Status != autoStatusStopped || got.FormalWritesStarted || got.Applied != 0 {
+				t.Fatalf("%s expected zero-write stopped result when .git gitfile is replaced mid-inventory, got status=%s applied=%d formal=%t next=%q findings=%+v",
+					tc.name, got.Status, got.Applied, got.FormalWritesStarted, got.NextAction, got.Findings)
+			}
+			if volumeFileText(t, root, "aoci.code.txt") != codeBefore || volumeFileText(t, root, ".aoci/baseline.json") != blBefore {
+				t.Fatalf("%s modified aoci.code.txt or .aoci/baseline.json bytes", tc.name)
+			}
+			blStatAfter, err := os.Stat(blPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !os.SameFile(blStatBefore, blStatAfter) || !blStatAfter.ModTime().Equal(blStatBefore.ModTime()) || blStatAfter.Size() != blStatBefore.Size() {
+				t.Fatalf("%s touched .aoci/baseline.json stat: before=(%v,%d) after=(%v,%d)",
+					tc.name, blStatBefore.ModTime(), blStatBefore.Size(), blStatAfter.ModTime(), blStatAfter.Size())
+			}
+			recAfter, _ := os.ReadDir(recDir)
+			if len(recAfter) != len(recBefore) {
+				t.Fatalf("%s left unexpected recovery intents: before=%d after=%d", tc.name, len(recBefore), len(recAfter))
+			}
+			if !strings.Contains(got.NextAction, "aoci_maintain") {
+				t.Fatalf("%s expected next_action to guide aoci_maintain, got %q", tc.name, got.NextAction)
+			}
+			foundStale := false
+			for _, f := range got.Findings {
+				if strings.Contains(f.Message, "code_candidate_receipt_stale") || strings.Contains(f.RuleCode, "code_candidate_receipt_stale") {
+					foundStale = true
+					break
+				}
+			}
+			if !foundStale {
+				t.Fatalf("%s expected code_candidate_receipt_stale in findings, got %+v", tc.name, got.Findings)
+			}
+		})
+	}
+}
