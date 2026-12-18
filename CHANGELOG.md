@@ -87,25 +87,29 @@ All notable public changes to AOCI-CODE will be documented in this file.
   reflect pinned reader session settings (#266, #271) remain readable by 0.2.0.
 - Several conversations sharing one `aoci mcp` process no longer lock each
   other out of Overview. When one conversation declared `context_compaction`
-  while another was reading chunks, AOCI blamed the reader's chain as a Host
-  that had run out of room, answered every later reload with `capacity_stop`,
-  and never cleared the verdict. Now the verdict is withdrawn once the blamed
-  chain keeps reading in order past the chunk it was blamed at. A chain that
-  started before the compaction still cannot confirm or attest cognition; the
-  conversation gets a reliable receipt by reading a fresh ordinary Overview,
-  which takes over the open reload attempt. Only a full-scope proof from the
-  same Host session on that reload chain closes the open attempt, delivery
-  chain IDs are isolated per Host session so another session reading the same
-  body cannot overwrite them, and each Host session keeps its own capacity
-  reload state, verdict, and checkpoint receipt without affecting other
-  sessions on the same server; closed sessions release their state on exit
-  without leaking their reliable receipt to other sessions, and active online
-  sessions are never evicted by LRU (an overflow online session beyond the
-  concurrent tracking cap stops conservatively with
-  `fallback_reason=server_capacity_tracking_saturated` while still invalidating
-  pre-compaction proofs and keeping checkpoints source-bound). A Host that really runs out of
-  room is still stopped after a bounded number of tries. Ordinary `overview`
-  Ledger rows also record `refresh_event_id`.
+  while another was reading chunks, AOCI blamed the reader as a Host that had
+  run out of room, answered every later reload with `capacity_stop`, and never
+  cleared the verdict. Now each conversation keeps its own reload state,
+  verdict, and cognition receipt: what one conversation does no longer stops,
+  clears, or vouches for another, and a closed conversation's state is freed
+  without handing its receipt to anyone else. A blamed conversation that keeps
+  reading in order past the chunk it was blamed at gets the verdict withdrawn.
+  A chain that started before the compaction still cannot confirm or attest
+  cognition; reading a fresh ordinary Overview gives a reliable receipt. A Host
+  that really runs out of room is still stopped after a bounded number of
+  tries. Ordinary `overview` Ledger rows also record `refresh_event_id`.
+- One server tracks reload state for up to 64 conversations at once and never
+  drops a live one to make room. A further conversation that declares
+  `context_compaction` while all 64 are live gets a conservative stop with the
+  new reason `server_capacity_tracking_saturated` instead of
+  `host_context_capacity_exceeded`, and its task continues from source the same
+  way. Once a slot is free, that conversation's next compaction reload is
+  tracked normally, and a complete Overview it proves clears the stop. `aoci_rules`, the `aoci_overview` description, and the Codex
+  compaction hook now tell the two reasons apart. The `AGENTS.md` block and the
+  Codex compaction prompt that `aoci init` writes into repositories still
+  describe the stop only as running out of room; they are left unchanged so
+  installed blocks do not drift, and the instruction they give is the same for
+  both reasons.
 
 ## v0.2.0
 
