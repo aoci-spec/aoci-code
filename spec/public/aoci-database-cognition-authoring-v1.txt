@@ -132,6 +132,12 @@ Given reliable current Evidence, the formal Database Entry, and this binding:
 - source_disabled: the configured source is disabled. The source remains visible
   in status. It blocks governance only when a formal table Entry depends on it.
 
+A candidate receipt may list a target as cognition_stale while its assessment
+above is cognition_current. This happens only when the bound Entry breaks the
+repository's effective F, R, or S length limit and Maintain issues it for
+rewriting; the Evidence binding is unchanged, and an ordinary cognition_current
+target is never issued.
+
 Unavailable is never empty. Snapshot and Verify never refresh cognition
 bindings. Evidence Baseline acceptance never makes cognition current. A rename
 is old orphan plus new missing; no rename is inferred and assessment never
