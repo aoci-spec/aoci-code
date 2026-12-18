@@ -10,6 +10,16 @@ All notable public changes to AOCI-CODE will be documented in this file.
   role, using the assessment it already runs, so no extra inventory scan is
   added; otherwise it stops with zero writes and asks for a fresh
   `aoci_maintain`.
+- With `recurse_submodules` on, a single-Entry update that does not come from
+  an issued batch (`aoci_update_entry` with `path`, `new_entry`, and
+  `source_sha256`, or `aoci update-entry`) no longer writes a file whose
+  submodule lost its `.git`. It now makes the same check under the write lock
+  as an issued batch and stops with zero writes, asking for a fresh
+  `aoci_maintain`; an update that would only move the Baseline is refused
+  before the Baseline is touched. The inventory also checks, before it
+  returns, that each child repository's `.git` is still the same file it
+  expanded, so a `.git` that disappears or is swapped for another during the
+  scan stops the write instead of being trusted.
 - A Code batch that only creates new Entries (including create-only parallel
   sibling batches) no longer walks every child repository before taking the
   write lock; the inventory is deferred to the locked check that runs before
