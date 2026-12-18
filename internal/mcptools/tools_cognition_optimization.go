@@ -252,7 +252,7 @@ func optimizationMaintainResult(root, serviceVersion string, input maintainIn, l
 		result.Candidates = append(result.Candidates, item)
 	}
 	result.Sets.Write = candidateRefs(result.Candidates)
-	result.Sets.Review = reviewClosure(loaded.set, loaded.cfg, result.Candidates)
+	result.Sets.Review = reviewClosure(loaded.set, result.Candidates)
 	result.Batch = volumeAuthoringBatch{
 		LogicalPlan: orderedPlan.PlanID, BatchIdentity: orderedPlan.BatchID,
 		TotalTargets: checkpoint.ReviewedCount + len(checkpoint.RemainingObjectRefs),

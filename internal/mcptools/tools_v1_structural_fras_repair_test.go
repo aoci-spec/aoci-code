@@ -261,3 +261,96 @@ func TestV1StructuralFRASViolationBlocksTerminalProofAndRepairsViaMaintain(t *te
 		})
 	}
 }
+
+func TestV1StructuralFRASRepairPreservesReviewClosure(t *testing.T) {
+	cases := []struct {
+		name     string
+		mode     string
+		badEntry string
+	}{
+		{
+			name:     "F_200_enforce",
+			mode:     machinecontract.BudgetModeEnforce,
+			badEntry: "main.go[CD5T]: F:" + strings.Repeat("f", 200) + " | R:code:a_other.go | A:main | S:-",
+		},
+		{
+			name:     "R_400_enforce",
+			mode:     machinecontract.BudgetModeEnforce,
+			badEntry: "main.go[CD9T]: F:runs main entrypoint | R:code:a_other.go," + strings.Repeat("r", 390) + " | A:main | S:-",
+		},
+		{
+			name:     "C3_S_60_enforce",
+			mode:     machinecontract.BudgetModeEnforce,
+			badEntry: "main.go[CD3T]: F:runs main entrypoint | R:code:a_other.go | A:main | S:" + strings.Repeat("s", 60),
+		},
+		{
+			name:     "F_200_observe",
+			mode:     machinecontract.BudgetModeObserve,
+			badEntry: "main.go[CD5T]: F:" + strings.Repeat("f", 200) + " | R:code:a_other.go | A:main | S:-",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := setupV1StructuralRepairRepo(t, tc.badEntry)
+			// Add mutual R relation on a_other.go -> main.go and re-sync config/baseline.
+			codePath := filepath.Join(root, "aoci.code.txt")
+			codeText := cognition.CodeVolumeMarker + "\n\n===/<repository>/===\n" +
+				"a_other.go[CD5T]: F:helper function | R:code:main.go | A:helper | S:-\n" +
+				tc.badEntry + "\n"
+			if err := os.WriteFile(codePath, []byte(codeText), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v1 := cognitionbudget.DefaultV1Policy(tc.mode)
+			cfg.CognitionBudget = &v1
+			if err := config.Save(root, cfg); err != nil {
+				t.Fatal(err)
+			}
+			msState, err := managedstate.Load(root, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snap, err := managedscope.Snapshot(root, msState.Evaluation, managedscope.SnapshotOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			bl := baseline.NewBaseline(snap)
+			budgetID, err := cognitionbudget.Identity(v1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := cfg.EffectiveManagedScope()
+			bl.ManagedScope = &baseline.ManagedScopeState{
+				Version:                machinecontract.ManagedScopeBaselineV1,
+				PolicyIdentity:         msState.DesiredPolicyIdentity,
+				ObserveChangePolicy:    scope.ObserveChangePolicy,
+				BudgetPolicyIdentity:   budgetID,
+				BudgetPolicy:           &v1,
+				ApplyAuthorizationMode: machinecontract.ApplyAuthorizationAuto,
+			}
+			if err := baseline.Save(root, bl); err != nil {
+				t.Fatal(err)
+			}
+
+			client := connectMCPClient(t, root)
+			raw := callVolumeTool(t, client, "aoci_maintain", map[string]any{})
+			var maintain volumeMaintainResult
+			if err := json.Unmarshal([]byte(raw), &maintain); err != nil {
+				t.Fatalf("unmarshal maintain: %v\n%s", err, raw)
+			}
+			if maintain.Status != autoStatusRepairRequired || len(maintain.Candidates) != 1 || maintain.Candidates[0].Path != "main.go" {
+				t.Fatalf("expected structural repair batch for main.go: %s", raw)
+			}
+			if strings.Join(maintain.Sets.Write, ",") != "code:main.go" {
+				t.Fatalf("sets.write = %v, want [code:main.go]", maintain.Sets.Write)
+			}
+			if strings.Join(maintain.Sets.Review, ",") != "code:a_other.go,code:main.go" {
+				t.Fatalf("sets.review = %v, want [code:a_other.go code:main.go] (review closure lost)", maintain.Sets.Review)
+			}
+		})
+	}
+}

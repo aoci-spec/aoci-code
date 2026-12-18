@@ -60,7 +60,13 @@ func PreparePlanWithTargets(root string, assessment Assessment, set *cognition.S
 			actionable = append(actionable, item)
 		case machinecontract.DatabaseCognitionCurrent:
 			if extra[item.ObjectRef] && item.record != nil {
-				actionable = append(actionable, item)
+				// Map explicitly requested structural-repair targets from
+				// cognition_current to the actionable cognition_stale receipt
+				// state so validateReceipt keeps rejecting plain
+				// cognition_current targets unconditionally.
+				repair := item
+				repair.State = machinecontract.DatabaseCognitionStale
+				actionable = append(actionable, repair)
 			}
 		}
 	}

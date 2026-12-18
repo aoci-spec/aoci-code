@@ -129,6 +129,7 @@ func classifyFirstBuildSources(root string, cfg *config.Config, indexPaths []str
 	// A re-scan of a Legacy repository may find files that already carry an
 	// Entry; those are governed objects, not sources held out of authoring.
 	described := map[string]bool{}
+	structuralRepair := map[string]bool{}
 	var loadedSet *cognition.Set
 	if set, err := cognition.Load(root, cfg.IndexPath); err == nil && set != nil {
 		loadedSet = set
@@ -144,18 +145,27 @@ func classifyFirstBuildSources(root string, cfg *config.Config, indexPaths []str
 		}
 		for _, finding := range volumegovernance.AssessStructuralFRASFindings(cfg, set) {
 			if finding.Domain == cognition.ScopeCode {
-				delete(described, strings.TrimPrefix(finding.Target, "code:"))
+				structuralRepair[strings.TrimPrefix(finding.Target, "code:")] = true
 			}
 		}
 	}
 	paths := make([]string, 0, len(indexPaths))
+	repairPaths := make([]string, 0, len(structuralRepair))
 	for _, rel := range indexPaths {
-		if _, formal := cognition.FormalAssetOwner(rel); formal || rel == cfg.IndexPath || described[rel] {
+		if _, formal := cognition.FormalAssetOwner(rel); formal || rel == cfg.IndexPath {
+			continue
+		}
+		if structuralRepair[rel] {
+			repairPaths = append(repairPaths, rel)
+			continue
+		}
+		if described[rel] {
 			continue
 		}
 		paths = append(paths, rel)
 	}
 	sort.Strings(paths)
+	sort.Strings(repairPaths)
 	counts := scanSkippedSources{set: loadedSet}
 	classification, _, _, err := curation.BuildClassification(root, cfg, paths)
 	if err != nil {
@@ -173,7 +183,11 @@ func classifyFirstBuildSources(root string, cfg *config.Config, indexPaths []str
 		}
 	}
 	counts.CurationExcluded = len(classification.CurationExcluded)
-	counts.actionable = append([]string{}, classification.Actionable...)
+	actionable := make([]string, 0, len(classification.Actionable)+len(repairPaths))
+	actionable = append(actionable, classification.Actionable...)
+	actionable = append(actionable, repairPaths...)
+	sort.Strings(actionable)
+	counts.actionable = actionable
 	return counts
 }
 

@@ -327,6 +327,18 @@ func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope s
 		state = baseline.NewBaseline(nil)
 	}
 	assessment := dbcognition.Assess(root, loaded.cfg.DatabaseSources, loaded.set, state)
+	structuralFindings := volumegovernance.AssessStructuralFRASFindings(loaded.cfg, loaded.set)
+	dbStructuralFindings := []string{}
+	for _, finding := range structuralFindings {
+		if finding.Domain == cognition.ScopeDatabase && volumegovernance.IsStructuralFRASFinding(finding.Code) {
+			dbStructuralFindings = append(dbStructuralFindings, finding.Code+": "+finding.Target)
+		}
+	}
+	dbStructuralRepairRefs := volumegovernance.DatabaseStructuralFRASRefs(&volumegovernance.Facts{
+		DatabaseCognition: assessment,
+		Findings:          structuralFindings,
+	})
+	actionableCount := assessment.Summary.Missing + assessment.Summary.Stale + assessment.Summary.Unbaselined + len(dbStructuralRepairRefs)
 	result := databaseMaintainResult{
 		Version: 1, Status: autoStatusStopped, RequestedScope: requestedScope,
 		EffectiveScope: cognition.ScopeDatabase, Assessment: assessment, Receipt: receipt,
@@ -335,7 +347,7 @@ func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope s
 	budget := maintainTransportBudget(loaded.cfg)
 	var data []byte
 	switch {
-	case assessment.CognitionCurrent:
+	case assessment.CognitionCurrent && len(dbStructuralFindings) == 0:
 		result.Status = autoStatusApplied
 		result.Aligned = true
 	case assessment.DatabaseVolumeState == cognition.AssetAbsent:
@@ -362,22 +374,35 @@ func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope s
 				result.Findings = append(result.Findings, item.State+": "+item.ObjectRef)
 			}
 		}
+		result.Findings = append(result.Findings, dbStructuralFindings...)
 	case databaseWaitsForCodeSiblings(root, loaded):
 		result.Findings = append(result.Findings, "code_siblings_outstanding")
+		result.Findings = append(result.Findings, dbStructuralFindings...)
 		result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
+	case actionableCount == 0:
+		result.Findings = append(result.Findings, dbStructuralFindings...)
+		result.NextAction = machinecontract.DatabaseCognitionActionReviewFindings
 	default:
+		result.Findings = append(result.Findings, dbStructuralFindings...)
 		assembled, contractErr := buildAuthoringContract(loaded.cfg, loaded.set.Meta.Raw, []string{cognition.ScopeDatabase})
 		if contractErr != nil {
 			return failResult(&Fail{Code: errInternal, Msg: "database_authoring_contract_invalid"})
 		}
 		authoringContract := strings.Join(assembled.Instructions[1:], "\n\n")
 		objectLimit, evidenceLimit := loaded.cfg.DatabaseCognitionBatchLimits()
-		plan, planErr := dbcognition.PreparePlan(root, assessment, loaded.set, objectLimit, evidenceLimit)
+		plan, planErr := dbcognition.PreparePlanWithTargets(root, assessment, loaded.set, objectLimit, evidenceLimit, dbStructuralRepairRefs)
 		if planErr != nil {
 			result.Findings = append(result.Findings, planErr.Error())
 			break
 		}
-		result.Metrics.SemanticFiles = assessment.Summary.Missing + assessment.Summary.Stale + assessment.Summary.Unbaselined
+		if len(plan.Candidates) == 0 {
+			if len(result.Findings) == 0 {
+				result.Findings = append(result.Findings, "database_cognition_candidates_empty")
+			}
+			result.NextAction = machinecontract.DatabaseCognitionActionReviewFindings
+			break
+		}
+		result.Metrics.SemanticFiles = actionableCount
 		measure := func(candidate dbcognition.Plan) (databaseMaintainResult, []byte, bool, error) {
 			wire := result
 			wire.Status = autoStatusRepairRequired
@@ -397,7 +422,7 @@ func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope s
 			foundBest := false
 			for lo <= hi {
 				mid := lo + (hi-lo)/2
-				cutPlan, cutErr := dbcognition.PreparePlan(root, assessment, loaded.set, mid, evidenceLimit)
+				cutPlan, cutErr := dbcognition.PreparePlanWithTargets(root, assessment, loaded.set, mid, evidenceLimit, dbStructuralRepairRefs)
 				if cutErr != nil {
 					return errResult(errInternal, "database_maintain_result_invalid", "")
 				}
@@ -431,7 +456,7 @@ func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope s
 	}
 	if data == nil {
 		result.Metrics.DeterministicMs = elapsedMilliseconds(start)
-		result.Metrics.SemanticFiles = assessment.Summary.Missing + assessment.Summary.Stale + assessment.Summary.Unbaselined
+		result.Metrics.SemanticFiles = actionableCount
 		boundedResult, boundedData, fits, marshalErr := databaseMaintainPayload(result, budget)
 		if marshalErr != nil || !fits {
 			return errResult(errInternal, "database_maintain_result_invalid", "")

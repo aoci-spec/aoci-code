@@ -7,6 +7,36 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/index"
 )
 
+// ResolveReviewClosure computes the read-only transitive forward and reverse R
+// relation closure over the already-loaded CognitionSet for the given canonical
+// object references. Unlike ResolveImpactWithBudget, it never re-validates
+// already-loaded Entries as new write candidates, so structural FRAS or budget
+// repair targets preserve their complete Review closure while write validation
+// stays strict.
+func ResolveReviewClosure(set *Set, objectRefs []string) []string {
+	if set == nil || len(set.Errors) > 0 || len(objectRefs) == 0 {
+		return nil
+	}
+	if set.LayoutMode != LayoutVolumesV1 && set.LayoutMode != LayoutLegacyMonolithic {
+		return nil
+	}
+	current, findings := collectImpactObjects(set)
+	if len(findings) > 0 {
+		return nil
+	}
+	direct := map[string]map[string]bool{}
+	for _, ref := range objectRefs {
+		if _, ok := current[ref]; ok {
+			direct[ref] = map[string]bool{"direct_change": true}
+		}
+	}
+	if len(direct) == 0 {
+		return nil
+	}
+	graph := buildImpactGraph(current, current)
+	return sortedKeys(resolveImpactClosure(graph, direct))
+}
+
 // buildImpactGraph reads R only as a semantic annotation already in the text: when it matches a managed object
 // an edge is recorded to widen the Review surface, and when it does not, nothing happens.
 //

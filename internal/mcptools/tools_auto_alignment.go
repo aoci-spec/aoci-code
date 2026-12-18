@@ -287,7 +287,10 @@ func inspectCognitionVolumeAlignmentWithSemantic(
 		dbAssessment = dbcognition.Assess(root, loaded.cfg.DatabaseSources, loaded.set, state)
 	}
 	if dbInOutcome {
-		parallelRemaining += databaseAuthoringTargetCount(dbAssessment.Summary)
+		parallelRemaining += databaseAuthoringTargetCount(dbAssessment.Summary) + len(volumegovernance.DatabaseStructuralFRASRefs(&volumegovernance.Facts{
+			DatabaseCognition: dbAssessment,
+			Findings:          structuralFindings,
+		}))
 		for _, source := range dbAssessment.Sources {
 			// A declared-only source blocks nothing, as Maintain answers
 			// (audit G2-03).
