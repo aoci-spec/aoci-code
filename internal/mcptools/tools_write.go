@@ -167,12 +167,26 @@ func prepareUpdateEntry(
 	)
 	dictText := rc.dictionaryText(headerText)
 
-	quotaText := headerText
-	if rc.meta != "" {
-		quotaText = rc.meta
+	policy := rc.cfg.EffectiveCognitionBudget()
+	var sQuota *index.SQuotaThresholds
+	if policy.IsV2() {
+		if eff, effErr := cognitionbudget.EffectiveFieldLimits(policy, nil); effErr == nil {
+			byC := make(map[int]int, 9)
+			for c := 1; c <= 9; c++ {
+				if band, ok := cognitionbudget.LimitForFieldBand(eff.S, c); ok {
+					byC[c] = band.MaxRunes
+				}
+			}
+			sQuota = index.NewSQuotaThresholds(byC)
+		}
+	} else {
+		quotaText := headerText
+		if rc.meta != "" {
+			quotaText = rc.meta
+		}
+		sQuota = index.ExtractSQuotaThresholds(quotaText)
 	}
-	sQuota := index.ExtractSQuotaThresholds(quotaText)
-	if fail := entryBudgetFail(rel, "code:"+rel, cognition.ScopeCode, line, rc.cfg.EffectiveCognitionBudget(), sQuota); fail != nil {
+	if fail := entryBudgetFail(rel, "code:"+rel, cognition.ScopeCode, line, policy, sQuota); fail != nil {
 		return nil, "", fail
 	}
 

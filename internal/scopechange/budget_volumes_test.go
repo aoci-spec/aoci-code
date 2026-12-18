@@ -137,3 +137,127 @@ func TestScopeChangeV2EnforceRejectsOversizedAndObserveAllows(t *testing.T) {
 		t.Fatalf("v2 observe report must still surface the F violation for optimization")
 	}
 }
+
+// TestCrossVersionBudgetRelaxationWithCustomMetaQuotaRequiresApproval locks
+// Fix #1: when a v2 repository retains a custom Meta #S quota that is wider
+// than v2's S ceiling, switching v2 -> v1 actually relaxes S and must require
+// human approval instead of policy_bound_auto.
+func TestCrossVersionBudgetRelaxationWithCustomMetaQuotaRequiresApproval(t *testing.T) {
+	root := buildVolumesChangeFixture(t)
+	// Add a custom wide Meta S quota for C3-1 (150 runes > v2's custom 100 runes).
+	meta, err := os.ReadFile(filepath.Join(root, "aoci.meta.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeChangeFixture(t, root, "aoci.meta.txt", strings.TrimRight(string(meta), "\n")+"\n#S quota: C9-8≤600 C7-4≤200 C3-1≤150\n")
+	// Set active Baseline budget to v2 enforce with C3-1 S max_runes=100, max_bytes=400,
+	// under policy_bound_auto authorization.
+	v2Policy := cognitionbudget.Clone(cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce))
+	for i := range v2Policy.Fields.S {
+		if v2Policy.Fields.S[i].MinC == 1 && v2Policy.Fields.S[i].MaxC == 3 {
+			v2Policy.Fields.S[i].MaxRunes = 100
+			v2Policy.Fields.S[i].MaxBytes = 400
+		}
+	}
+	if err := config.MutateCognitionBudget(root, func(p *cognitionbudget.Policy) error {
+		*p = v2Policy
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setFixtureAuthorization(t, root, config.AutomationModeAuto, machinecontract.ScopeApprovalModeAuto)
+	v2Identity, err := cognitionbudget.Identity(v2Policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, ok, err := baseline.Load(root)
+	if err != nil || !ok || state.ManagedScope == nil {
+		t.Fatalf("load baseline: ok=%v err=%v", ok, err)
+	}
+	state.ManagedScope.BudgetPolicyIdentity = v2Identity
+	clonedV2 := cognitionbudget.Clone(v2Policy)
+	state.ManagedScope.BudgetPolicy = &clonedV2
+	state.ManagedScope.ApplyAuthorizationMode = machinecontract.ApplyAuthorizationAuto
+	if fp, err := baseline.HashFile(filepath.Join(root, "aoci.meta.txt")); err == nil {
+		state.Files["aoci.meta.txt"] = fp
+	}
+	if err := baseline.Save(root, state); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switch desired budget from v2 enforce to v1 enforce (with custom Meta C3-1<=150,
+	// v1 allows 150 runes / 452 bytes on C3 S — wider than v2's 100 / 400!).
+	if err := config.MutateCognitionBudget(root, func(p *cognitionbudget.Policy) error {
+		*p = cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeEnforce)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := Build(root, authorizationTestTime, emptyCandidateSet())
+	if err != nil {
+		t.Fatalf("build v2->v1 preview: %v", err)
+	}
+	if !preview.Plan.Risk.BudgetRelaxation {
+		t.Fatalf("v2->v1 with wider custom Meta S quota must set BudgetRelaxation=true: %+v", preview.Plan.Risk)
+	}
+	if !preview.Plan.InteractionRequired {
+		t.Fatalf("v2->v1 relaxation under auto must set InteractionRequired=true")
+	}
+	if _, err := Apply(root, preview, nil); err == nil || !strings.Contains(err.Error(), "managed_scope_human_approval_required") {
+		t.Fatalf("v2->v1 relaxation must require human approval instead of policy_bound_auto, got: %v", err)
+	}
+}
+
+// TestV1ObserveScopeChangePreservesV020ViolationRefusal locks Fix #4: under v1
+// observe + review mode, a Scope Change over existing budget violations must
+// still fail with cognition_budget_exceeded exactly as v0.2.0 did (the
+// observe-migration Preview path is restricted to cognition-budget-policy/v2).
+func TestV1ObserveScopeChangePreservesV020ViolationRefusal(t *testing.T) {
+	root := buildVolumesChangeFixture(t)
+	// Put an R-band violation into the existing C5 Entry (> 272 bytes for C5 R).
+	codePath := filepath.Join(root, "aoci.code.txt")
+	codeBytes, err := os.ReadFile(codePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	longR := "pkg/a.go,pkg/b.go,pkg/c.go,pkg/d.go," + strings.Repeat("r", 260)
+	updatedCode := strings.Replace(string(codeBytes), "R:-", "R:"+longR, 1)
+	if updatedCode == string(codeBytes) {
+		t.Fatalf("failed to inject R violation into fixture:\n%s", string(codeBytes))
+	}
+	writeChangeFixture(t, root, "aoci.code.txt", updatedCode)
+	state, ok, err := baseline.Load(root)
+	if err != nil || !ok {
+		t.Fatalf("load baseline: ok=%v err=%v", ok, err)
+	}
+	fp, err := baseline.HashFile(codePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Files["aoci.code.txt"] = fp
+	v1Obs := cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeObserve)
+	v1ObsID, err := cognitionbudget.Identity(v1Obs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.ManagedScope.BudgetPolicyIdentity = v1ObsID
+	clonedV1 := cognitionbudget.Clone(v1Obs)
+	state.ManagedScope.BudgetPolicy = &clonedV1
+	state.ManagedScope.ApplyAuthorizationMode = machinecontract.ApplyAuthorizationReview
+	if err := baseline.Save(root, state); err != nil {
+		t.Fatal(err)
+	}
+	setFixtureAuthorization(t, root, config.AutomationModeAuto, machinecontract.ScopeApprovalModeReview)
+	if err := config.MutateCognitionBudget(root, func(p *cognitionbudget.Policy) error {
+		v1Next := cognitionbudget.Clone(v1Obs)
+		v1Next.WholeIndex.TargetTokens = 190000
+		*p = v1Next
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(root, authorizationTestTime, emptyCandidateSet()); err == nil ||
+		!strings.Contains(err.Error(), "cognition_budget_exceeded") {
+		t.Fatalf("v1 observe+review Scope Change with budget violations must preserve v0.2.0 cognition_budget_exceeded refusal, got: %v", err)
+	}
+}

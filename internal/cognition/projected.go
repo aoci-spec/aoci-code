@@ -2,7 +2,6 @@ package cognition
 
 import (
 	"fmt"
-	"github.com/aoci-spec/aoci-code/internal/index"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -201,13 +200,13 @@ func BuildProjectedSet(repositoryRoot string, rootRaw []byte, volumeRaw map[stri
 	// commit runs, so a candidate legal under the repository's declaration at
 	// Load must not be refused here for lack of having read that declaration.
 	assetErrors := make([][]Finding, len(descriptors))
-	build := func(position int, descriptor Descriptor, sq *index.SQuotaThresholds) *Asset {
+	build := func(position int, descriptor Descriptor, fl frasValidationLimits) *Asset {
 		raw, present := volumeRaw[descriptor.ID]
 		asset := &Asset{Descriptor: descriptor, State: AssetInvalid}
 		if !present {
 			asset.Findings = append(asset.Findings, Finding{Code: "candidate_volume_missing", AssetID: descriptor.ID, Message: "candidate bytes are missing for a declared Volume"})
 		} else {
-			parseVolumeAssetBytes(repositoryRoot, asset, raw, sq)
+			parseVolumeAssetBytes(repositoryRoot, asset, raw, fl)
 		}
 		set.Volumes[descriptor.ID] = asset
 		assetErrors[position] = asset.Findings
@@ -216,13 +215,13 @@ func BuildProjectedSet(repositoryRoot string, rootRaw []byte, volumeRaw map[stri
 	for position, descriptor := range descriptors {
 		set.DeclaredOrder = append(set.DeclaredOrder, descriptor.ID)
 		if descriptor.ID == "meta" {
-			set.Meta = *build(position, descriptor, nil)
+			set.Meta = *build(position, descriptor, frasValidationLimits{forLoad: true})
 		}
 	}
-	quotas := index.ExtractSQuotaThresholds(string(set.Meta.Raw))
+	limits := resolveFRASLimits(repositoryRoot, set.Meta.Raw, true)
 	for position, descriptor := range descriptors {
 		if descriptor.ID != "meta" {
-			build(position, descriptor, quotas)
+			build(position, descriptor, limits)
 		}
 	}
 	for _, findings := range assetErrors {

@@ -215,3 +215,63 @@ func TestV2NormalizeRejectsInvalidConfigurations(t *testing.T) {
 		t.Fatal("v2 with S C9 overlap must fail Normalize")
 	}
 }
+
+func TestV2JSONDecodeStrictlyRejectsLegacyKeyPresence(t *testing.T) {
+	baseV2, err := json.Marshal(DefaultPolicy(machinecontract.BudgetModeEnforce))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var baseObj map[string]json.RawMessage
+	if err := json.Unmarshal(baseV2, &baseObj); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{"r_empty_array", "r", "[]"},
+		{"s_empty_array", "s", "[]"},
+		{"r_null", "r", "null"},
+		{"s_null", "s", "null"},
+		{"r_non_empty", "r", `[{"min_c":1,"max_c":9,"target_tokens":10,"max_tokens":20}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cloned := map[string]json.RawMessage{}
+			for k, v := range baseObj {
+				cloned[k] = v
+			}
+			cloned[tc.key] = json.RawMessage(tc.value)
+			payload, err := json.Marshal(cloned)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded Policy
+			if err := json.Unmarshal(payload, &decoded); err == nil || !strings.Contains(err.Error(), "cognition_budget_v2_legacy_bands_unsupported") {
+				t.Fatalf("json.Unmarshal must reject v2 with %s=%s, got: %v", tc.key, tc.value, err)
+			}
+			if _, err := DecodeStrictPolicy(payload); err == nil || !strings.Contains(err.Error(), "cognition_budget_v2_legacy_bands_unsupported") {
+				t.Fatalf("DecodeStrictPolicy must reject v2 with %s=%s, got: %v", tc.key, tc.value, err)
+			}
+		})
+	}
+
+	// v1 must also reject explicit "fields": null at decode time.
+	baseV1, err := json.Marshal(DefaultV1Policy(machinecontract.BudgetModeEnforce))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v1Obj map[string]json.RawMessage
+	if err := json.Unmarshal(baseV1, &v1Obj); err != nil {
+		t.Fatal(err)
+	}
+	v1Obj["fields"] = json.RawMessage("null")
+	v1Payload, err := json.Marshal(v1Obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedV1 Policy
+	if err := json.Unmarshal(v1Payload, &decodedV1); err == nil || !strings.Contains(err.Error(), "cognition_budget_v1_fields_unsupported") {
+		t.Fatalf("json.Unmarshal must reject v1 with fields=null, got: %v", err)
+	}
+}

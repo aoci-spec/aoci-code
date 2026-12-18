@@ -153,11 +153,11 @@ func loadVolumes(repositoryRoot, indexPath string, rootRaw []byte) (*Set, error)
 			asset.State = AssetAbsent
 			continue
 		}
-		loadVolumeAsset(repositoryRoot, asset, nil)
+		loadVolumeAsset(repositoryRoot, asset, frasValidationLimits{forLoad: true})
 		assetErrors[position] = asset.Findings
 		set.Meta = *asset
 	}
-	quotas := index.ExtractSQuotaThresholds(string(set.Meta.Raw))
+	limits := resolveFRASLimits(repositoryRoot, set.Meta.Raw, true)
 	for position, descriptor := range descriptors {
 		if descriptor.ID == "meta" {
 			continue
@@ -167,7 +167,7 @@ func loadVolumes(repositoryRoot, indexPath string, rootRaw []byte) (*Set, error)
 			asset.State = AssetAbsent
 			continue
 		}
-		loadVolumeAsset(repositoryRoot, asset, quotas)
+		loadVolumeAsset(repositoryRoot, asset, limits)
 		assetErrors[position] = asset.Findings
 	}
 	for _, findings := range assetErrors {
@@ -306,7 +306,7 @@ func validateDependencies(descriptors []Descriptor) []Finding {
 	return findings
 }
 
-func loadVolumeAsset(repositoryRoot string, asset *Asset, sq *index.SQuotaThresholds) {
+func loadVolumeAsset(repositoryRoot string, asset *Asset, fl frasValidationLimits) {
 	if asset.Descriptor.ID == "" {
 		return
 	}
@@ -329,7 +329,7 @@ func loadVolumeAsset(repositoryRoot string, asset *Asset, sq *index.SQuotaThresh
 		asset.Findings = append(asset.Findings, Finding{Code: "volume_read_failed", AssetID: asset.Descriptor.ID, Message: err.Error()})
 		return
 	}
-	parseVolumeAssetBytes(repositoryRoot, asset, raw, sq)
+	parseVolumeAssetBytes(repositoryRoot, asset, raw, fl)
 }
 
 // ValidateProjectedCodeVolume validates an in-memory replacement for the
@@ -354,7 +354,7 @@ func ValidateProjectedObjectVolume(set *Set, volumeID string, raw []byte) []Find
 		return []Finding{{Code: "projected_volume_absent", AssetID: volumeID, Message: "projected validation requires an existing valid object Volume"}}
 	}
 	projectedAsset := &Asset{Descriptor: current.Descriptor, State: AssetInvalid}
-	parseVolumeAssetBytes(set.RepositoryRoot, projectedAsset, raw, index.ExtractSQuotaThresholds(string(set.Meta.Raw)))
+	parseVolumeAssetBytes(set.RepositoryRoot, projectedAsset, raw, resolveFRASLimits(set.RepositoryRoot, set.Meta.Raw, true))
 
 	projectedSet := *set
 	projectedSet.Volumes = make(map[string]*Asset, len(set.Volumes))
@@ -369,7 +369,7 @@ func ValidateProjectedObjectVolume(set *Set, volumeID string, raw []byte) []Find
 	return findings
 }
 
-func parseVolumeAssetBytes(repositoryRoot string, asset *Asset, raw []byte, sq *index.SQuotaThresholds) {
+func parseVolumeAssetBytes(repositoryRoot string, asset *Asset, raw []byte, fl frasValidationLimits) {
 	asset.Raw = raw
 	asset.SHA256 = digestBytes(raw)
 	if !utf8.Valid(raw) {
@@ -388,13 +388,13 @@ func parseVolumeAssetBytes(repositoryRoot string, asset *Asset, raw []byte, sq *
 	case "meta":
 		asset.Findings = append(asset.Findings, validateMeta(raw)...)
 	case "code":
-		document, objects, findings := parseCodeVolume(repositoryRoot, raw, sq)
+		document, objects, findings := parseCodeVolume(repositoryRoot, raw, fl)
 		asset.Document = document
 		asset.Objects = objects
 		asset.Findings = append(asset.Findings, findings...)
 		asset.Findings = append(asset.Findings, validateObjectVolumeBoundary(raw, "code")...)
 	case "database":
-		objects, findings := parseDatabaseVolume(raw, sq)
+		objects, findings := parseDatabaseVolume(raw, fl)
 		asset.Objects = objects
 		asset.Findings = append(asset.Findings, findings...)
 		asset.Findings = append(asset.Findings, validateObjectVolumeBoundary(raw, "database")...)

@@ -1098,7 +1098,7 @@
   "scope.flag.pattern": "Repository-relative file, directory, or glob pattern",
   "scope.flag.add_pattern": "Repository-relative file, directory, or glob pattern (repeat for directory exclusions before the first scan)",
   "scope.flag.pattern_kind": "Pattern kind: file, directory, or glob",
-  "scope.flag.policy_file": "UTF-8 JSON cognition-budget-policy/v1 file",
+  "scope.flag.policy_file": "UTF-8 JSON cognition-budget-policy/v2 (or v1) file",
   "scope.flag.prepared_at": "Deterministic RFC3339 UTC timestamp for Plan replay",
   "scope.flag.preview_file": "Path to a managed-scope-change-preview/v2 JSON artifact",
   "scope.flag.reason": "Required project reason for the rule",

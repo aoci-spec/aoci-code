@@ -125,16 +125,45 @@ func newScopeBudgetSetCmd() *cobra.Command {
 				if readErr != nil {
 					return readErr
 				}
-				var parsed cognitionbudget.Policy
-				decoder := json.NewDecoder(strings.NewReader(string(data)))
-				decoder.DisallowUnknownFields()
-				if decodeErr := decoder.Decode(&parsed); decodeErr != nil {
-					return fmt.Errorf("cognition_budget_policy_invalid: %w", decodeErr)
+				parsed, decodeErr := cognitionbudget.DecodeStrictPolicy(data)
+				if decodeErr != nil {
+					return decodeErr
 				}
-				if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-					return errors.New("cognition_budget_policy_invalid: trailing data after policy JSON")
+				// Preserve v0.2.0 compatibility for partial v1 policy files
+				// (for example {"mode":"observe"}) when staying on the same
+				// version, while replacing cleanly on cross-version switches so
+				// legacy v1 r/s bands never leak into v2 or vice versa.
+				var raw map[string]json.RawMessage
+				_ = json.Unmarshal(data, &raw)
+				hasKey := func(name string) bool {
+					for k := range raw {
+						if strings.EqualFold(k, name) {
+							return true
+						}
+					}
+					return false
 				}
-				*policy = parsed
+				sameVersion := (!hasKey("version") && !(policy.IsV2() && (hasKey("r") || hasKey("s")))) ||
+					(hasKey("version") && parsed.Version == policy.Version)
+				if sameVersion {
+					if hasKey("mode") {
+						policy.Mode = parsed.Mode
+					}
+					if hasKey("whole_index") {
+						policy.WholeIndex = parsed.WholeIndex
+					}
+					if hasKey("r") {
+						policy.R = parsed.R
+					}
+					if hasKey("s") {
+						policy.S = parsed.S
+					}
+					if hasKey("fields") {
+						policy.Fields = parsed.Fields
+					}
+				} else {
+					*policy = parsed
+				}
 				return nil
 			}
 			if mode != "" {

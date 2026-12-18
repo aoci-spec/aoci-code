@@ -460,8 +460,20 @@ func Build(repositoryRoot, preparedAt string, candidates CandidateSet) (*Preview
 		projection.ProjectedWholeIndexTokens = cognitionbudget.EstimateTokensOfSize(wholeBytes - len(indexBytes) + len(projectedBytes))
 		projection.BatchDeltaTokens = projection.ProjectedWholeIndexTokens - projection.CurrentTokens
 	}
-	if !projection.Allowed {
-		return nil, fmt.Errorf("cognition_budget_exceeded: current=%d projected=%d target=%d warning=%d max=%d delta=%d violations=%d suggested=%v; switch budget mode to observe (aoci scope budget set --mode observe && aoci scope activate), compress oversized entries via cognition_optimization, then re-enable enforce",
+	budgetBlocked := len(projection.Violations) > 0
+	if budgetPolicy.IsV2() {
+		// Under v2, observe mode allows activating a policy over existing
+		// violations so the operator can compress them via cognition_optimization
+		// before switching to enforce. v1 preserves its exact v0.2.0 refusal.
+		budgetBlocked = !projection.Allowed
+	}
+	if budgetBlocked {
+		if budgetPolicy.IsV2() {
+			return nil, fmt.Errorf("cognition_budget_exceeded: current=%d projected=%d target=%d warning=%d max=%d delta=%d violations=%d suggested=%v; switch budget mode to observe (aoci scope budget set --mode observe && aoci scope activate), compress oversized entries via cognition_optimization, then re-enable enforce",
+				projection.CurrentTokens, projection.ProjectedWholeIndexTokens, projection.TargetTokens,
+				projection.WarningTokens, projection.MaxTokens, projection.BatchDeltaTokens, len(projection.Violations), projection.SuggestedCompression)
+		}
+		return nil, fmt.Errorf("cognition_budget_exceeded: current=%d projected=%d target=%d warning=%d max=%d delta=%d violations=%d suggested=%v",
 			projection.CurrentTokens, projection.ProjectedWholeIndexTokens, projection.TargetTokens,
 			projection.WarningTokens, projection.MaxTokens, projection.BatchDeltaTokens, len(projection.Violations), projection.SuggestedCompression)
 	}
@@ -511,7 +523,8 @@ func Build(repositoryRoot, preparedAt string, candidates CandidateSet) (*Preview
 		return nil, fmt.Errorf("managed_scope_baseline_postimage_invalid: %w", err)
 	}
 	plan.BaselineAdded, plan.BaselineRemoved, plan.ObserveFingerprintAdded, plan.ObserveFingerprintRemoved = baselineDeltas(oldBaseline.Files, postBaseline.Files)
-	plan.Risk = buildRisk(plan, cfg, oldBaseline)
+	oldQuota, newQuota := effectiveScopeSQuotas(root, cfg, indexBytes, projectedBytes)
+	plan.Risk = buildRisk(plan, cfg, oldBaseline, oldQuota, newQuota)
 	// The auto branch answers from the same blocker set Apply and authorize
 	// consult, so the Preview those blockers read is assembled here; its Plan
 	// copy is refreshed below once InteractionRequired and the identities exist.
@@ -1321,7 +1334,17 @@ func coverageAuthoringState(path string, entries map[string]*index.Entry, old *b
 	return "current"
 }
 
-func buildRisk(plan Plan, cfg *config.Config, old *baseline.Baseline) Risk {
+func effectiveScopeSQuotas(root string, cfg *config.Config, beforeIndex, afterIndex []byte) (*index.SQuotaThresholds, *index.SQuotaThresholds) {
+	if _, _, volumes := BudgetMeasure(root, cfg, beforeIndex); volumes {
+		if set, err := cognition.Load(root, cfg.IndexPath); err == nil && set != nil {
+			quota := index.ExtractSQuotaThresholds(string(set.Meta.Raw))
+			return quota, quota
+		}
+	}
+	return index.ExtractSQuotaThresholds(string(beforeIndex)), index.ExtractSQuotaThresholds(string(afterIndex))
+}
+
+func buildRisk(plan Plan, cfg *config.Config, old *baseline.Baseline, oldQuota, newQuota *index.SQuotaThresholds) Risk {
 	thresholds := cfg.EffectiveManagedScope().ApprovalThresholds
 	largeByPercent := plan.WholeIndexBefore.EntryCount > 0 &&
 		len(plan.EntryRemoves)*100 >= plan.WholeIndexBefore.EntryCount*thresholds.EntryRemovalPercent
@@ -1350,7 +1373,7 @@ func buildRisk(plan Plan, cfg *config.Config, old *baseline.Baseline) Risk {
 		legacy := cognitionbudget.LegacyPolicy()
 		legacyIdentity, _ := cognitionbudget.Identity(legacy)
 		risk.BudgetPolicyChange = legacyIdentity != plan.NewBudgetPolicyIdentity
-		risk.BudgetRelaxation = budgetRelaxed(legacy, cfg.EffectiveCognitionBudget())
+		risk.BudgetRelaxation = budgetRelaxedWithQuotas(legacy, cfg.EffectiveCognitionBudget(), oldQuota, newQuota)
 	} else if old != nil && old.ManagedScope != nil && old.ManagedScope.BudgetPolicyIdentity != plan.NewBudgetPolicyIdentity {
 		risk.BudgetPolicyChange = true
 		if old.ManagedScope.BudgetPolicy == nil {
@@ -1359,7 +1382,7 @@ func buildRisk(plan Plan, cfg *config.Config, old *baseline.Baseline) Risk {
 			// full applied policy.
 			risk.BudgetRelaxation = true
 		} else {
-			risk.BudgetRelaxation = budgetRelaxed(*old.ManagedScope.BudgetPolicy, cfg.EffectiveCognitionBudget())
+			risk.BudgetRelaxation = budgetRelaxedWithQuotas(*old.ManagedScope.BudgetPolicy, cfg.EffectiveCognitionBudget(), oldQuota, newQuota)
 		}
 	}
 	risk.ApprovalPolicyRelaxation = approvalRelaxed(old, plan.AuthorizationPolicy.EffectiveMode)
@@ -1416,6 +1439,10 @@ func approvalRelaxed(old *baseline.Baseline, effectiveMode string) bool {
 }
 
 func budgetRelaxed(oldPolicy, newPolicy cognitionbudget.Policy) bool {
+	return budgetRelaxedWithQuotas(oldPolicy, newPolicy, nil, nil)
+}
+
+func budgetRelaxedWithQuotas(oldPolicy, newPolicy cognitionbudget.Policy, oldQuota, newQuota *index.SQuotaThresholds) bool {
 	if oldPolicy.Mode == machinecontract.BudgetModeEnforce && newPolicy.Mode == machinecontract.BudgetModeObserve {
 		return true
 	}
@@ -1436,8 +1463,11 @@ func budgetRelaxed(oldPolicy, newPolicy cognitionbudget.Policy) bool {
 		}
 		return false
 	}
-	oldEff, oldErr := cognitionbudget.EffectiveFieldLimits(oldPolicy, nil)
-	newEff, newErr := cognitionbudget.EffectiveFieldLimits(newPolicy, nil)
+	// Cross-version comparisons (v1 <-> v2) must compare each version's actual
+	// effective limits: v1 honors the repository's Meta #S quota while v2
+	// ignores it (handled inside EffectiveFieldLimits).
+	oldEff, oldErr := cognitionbudget.EffectiveFieldLimits(oldPolicy, oldQuota)
+	newEff, newErr := cognitionbudget.EffectiveFieldLimits(newPolicy, newQuota)
 	if oldErr != nil || newErr != nil {
 		return true
 	}

@@ -1,14 +1,18 @@
 package mcptools
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/cognitionoptimization"
+	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/internal/scopechange"
 )
 
 func TestV2BudgetEnforcesCBandedFAndUTF8Bytes(t *testing.T) {
@@ -106,5 +110,275 @@ func TestV2LoaderKeepsOldLongC3FAndOptimizationPrioritizesIt(t *testing.T) {
 	}
 	if len(sel.Batch) != 2 || sel.Batch[0].Path != "main.go" || sel.Batch[0].MaxPressureBasisPoint == 0 {
 		t.Fatalf("expected F-violating C3 entry ranked first with positive max pressure, got: %+v", sel.Batch)
+	}
+}
+
+// TestV2ObserveMigrationEndToEndViaPublicMCPAndScopeChange locks Fix #2 (and
+// Small #2) through the real public entry points:
+//  1. v1 enforce repo (auto auth) with existing C3 F=140 entry,
+//  2. switching to v2 enforce fails with cognition_budget_exceeded + observe/optimization guidance,
+//  3. switching to v2 observe produces a ratifiable Preview (InteractionRequired=true,
+//     NOT unratifiable cognition_budget_exceeded) and activates with human approval,
+//  4. real MCP aoci_maintain(intent="cognition_optimization") succeeds under observe
+//     and emits selection_reason="c_band_max_overage" for the F-overrun entry,
+//  5. real MCP aoci_update_entry compresses the entry to F<=80,
+//  6. switching back to v2 enforce auto-authorizes (policy_bound_auto) cleanly,
+//  7. under v2 enforce, a budget violation still causes cognition_optimization to
+//     fail with cognition_optimization_requires_budget_repair_first.
+func TestV2ObserveMigrationEndToEndViaPublicMCPAndScopeChange(t *testing.T) {
+	root := buildSingleCodeWriteRepo(t, false)
+	cfg, err := config.LoadBase(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Automation = &config.AutomationConfig{Mode: config.AutomationModeAuto}
+	ms := cfg.EffectiveManagedScope()
+	ms.ApprovalMode = machinecontract.ScopeApprovalModeAuto
+	cfg.ManagedScope = &ms
+	if err := config.Save(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	activateEnforceBudgetPolicy(t, root, cognitionbudget.DefaultV1Policy(machinecontract.BudgetModeEnforce))
+	state, ok, err := baseline.Load(root)
+	if err != nil || !ok || state.ManagedScope == nil {
+		t.Fatalf("load baseline: ok=%v err=%v", ok, err)
+	}
+	state.ManagedScope.ApplyAuthorizationMode = machinecontract.ApplyAuthorizationAuto
+	if err := baseline.Save(root, state); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write C3 F=140 (valid under v1 enforce, oversized under v2 C4-1<=80).
+	session := connectMCPClient(t, root)
+	longF := strings.Repeat("a", 140)
+	res := decodeAutoResult(t, handleMCPUpdateBatch(root, "test-version", []updateEntryItemIn{{
+		Path: "main.go", SourceSHA256: sourceSHA256(t, root, "main.go"),
+		NewEntry: "main.go[CD3S]: F:" + longF + " | R:- | A:main | S:-",
+	}}))
+	if res.Status != autoStatusApplied || !res.Aligned {
+		t.Fatalf("v1 enforce must accept C3 F=140 and align: %+v", res)
+	}
+
+	// Step 1: v2 enforce refused with observe + cognition_optimization hint.
+	if err := config.MutateCognitionBudget(root, func(p *cognitionbudget.Policy) error {
+		*p = cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scopechange.Build(root, "2026-12-18T00:00:00Z", scopechange.CandidateSet{Version: machinecontract.ManagedScopeCandidateSetV1}); err == nil ||
+		!strings.Contains(err.Error(), "cognition_budget_exceeded") {
+		t.Fatalf("v2 enforce with C3 F=140 must fail cognition_budget_exceeded, got: %v", err)
+	}
+
+	// Step 2: v2 observe produces a ratifiable Preview (enforce->observe relaxation
+	// requires human approval, NOT blocked by unratifiable cognition_budget_exceeded).
+	if err := config.MutateCognitionBudget(root, func(p *cognitionbudget.Policy) error {
+		*p = cognitionbudget.DefaultPolicy(machinecontract.BudgetModeObserve)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	obsPreview, err := scopechange.Build(root, "2026-12-18T00:00:00Z", scopechange.CandidateSet{Version: machinecontract.ManagedScopeCandidateSetV1})
+	if err != nil {
+		t.Fatalf("v2 observe Build must succeed: %v", err)
+	}
+	if !obsPreview.Plan.InteractionRequired {
+		t.Fatalf("enforce->v2 observe must require human approval via Preview (InteractionRequired=true), got false; risk=%+v", obsPreview.Plan.Risk)
+	}
+	if _, err := scopechange.Apply(root, obsPreview, nil); err == nil || !strings.Contains(err.Error(), "managed_scope_human_approval_required") {
+		t.Fatalf("v2 observe Apply without approval must ask for human approval, got: %v", err)
+	}
+	approval, err := scopechange.NewApproval(obsPreview, "operator", "2026-12-18T00:01:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scopechange.Apply(root, obsPreview, approval); err != nil {
+		t.Fatalf("approved v2 observe Apply failed: %v", err)
+	}
+
+	// Step 3: real MCP aoci_maintain(intent="cognition_optimization") must succeed
+	// under v2 observe and report selection_reason=c_band_max_overage.
+	rawOpt := callVolumeTool(t, session, "aoci_maintain", map[string]any{"intent": "cognition_optimization"})
+	var optMaintain volumeMaintainResult
+	if err := json.Unmarshal([]byte(rawOpt), &optMaintain); err != nil {
+		t.Fatalf("decode cognition_optimization maintain: %v\n%s", err, rawOpt)
+	}
+	if optMaintain.NextAction != "review_complete_cognition_optimization_batch" || optMaintain.CodePlan == nil || len(optMaintain.Candidates) == 0 {
+		t.Fatalf("expected cognition_optimization candidate batch under v2 observe, got: %s", rawOpt)
+	}
+	if optMaintain.Candidates[0].Path != "main.go" || optMaintain.Candidates[0].SelectionReason != "c_band_max_overage" {
+		t.Fatalf("expected main.go with selection_reason=c_band_max_overage, got: %+v", optMaintain.Candidates[0])
+	}
+
+	// Step 4: compress C3 F=140 -> F=50 via real MCP aoci_update_entry.
+	cand := optMaintain.Candidates[0]
+	compressed := "main.go[CD3S]: F:" + strings.Repeat("a", 50) + " | R:- | A:main | S:-"
+	rawApply := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+		"code_batch_id": optMaintain.CodePlan.BatchID,
+		"entries": []map[string]any{{
+			"path":          cand.Path,
+			"new_entry":     compressed,
+			"source_sha256": cand.SourceSHA256,
+			"candidate_id":  cand.CandidateID,
+		}},
+	})
+	var optApply autoResult
+	if err := json.Unmarshal([]byte(rawApply), &optApply); err != nil {
+		t.Fatalf("decode optimization apply: %v\n%s", err, rawApply)
+	}
+	if optApply.Status != autoStatusApplied || !optApply.Aligned {
+		t.Fatalf("compressed entry apply under v2 observe failed: %+v\n%s", optApply, rawApply)
+	}
+
+	// Step 5: switch back to v2 enforce -> auto-authorizes cleanly via policy_bound_auto!
+	if err := config.MutateCognitionBudget(root, func(p *cognitionbudget.Policy) error {
+		*p = cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	enfPreview, err := scopechange.Build(root, "2026-12-18T00:02:00Z", scopechange.CandidateSet{Version: machinecontract.ManagedScopeCandidateSetV1})
+	if err != nil {
+		t.Fatalf("v2 enforce Build after compression failed: %v", err)
+	}
+	if enfPreview.Plan.InteractionRequired {
+		t.Fatalf("v2 observe->v2 enforce tightening after compression must auto-authorize, got InteractionRequired=true")
+	}
+	autoApproval, err := scopechange.NewPolicyBoundApproval(root, enfPreview, "2026-12-18T00:02:01Z")
+	if err != nil {
+		t.Fatalf("NewPolicyBoundApproval: %v", err)
+	}
+	if _, err := scopechange.ApplyAuthorized(root, enfPreview, nil, autoApproval); err != nil {
+		t.Fatalf("v2 enforce ApplyAuthorized failed: %v", err)
+	}
+
+	// Step 6: under v2 enforce, if a violation is present, cognition_optimization
+	// MUST still refuse with cognition_optimization_requires_budget_repair_first.
+	codeText := volumeFileText(t, root, "aoci.code.txt")
+	writeVolumeTestFile(t, root, "aoci.code.txt", strings.Replace(codeText, strings.Repeat("a", 50), longF, 1))
+	state, ok, err = baseline.Load(root)
+	if err != nil || !ok {
+		t.Fatalf("load baseline: ok=%v err=%v", ok, err)
+	}
+	if fp, err := baseline.HashFile(root + "/aoci.code.txt"); err == nil {
+		state.Files["aoci.code.txt"] = fp
+	}
+	if err := baseline.Save(root, state); err != nil {
+		t.Fatal(err)
+	}
+	rawBlocked := callVolumeTool(t, session, "aoci_maintain", map[string]any{"intent": "cognition_optimization"})
+	if !strings.Contains(rawBlocked, "cognition_optimization_requires_ordinary_alignment") &&
+		!strings.Contains(rawBlocked, "cognition_optimization_requires_budget_repair_first") {
+		t.Fatalf("cognition_optimization under v2 enforce with violations must refuse, got: %s", rawBlocked)
+	}
+}
+
+// TestV2BudgetIsSoleAuthorityOverMetaSQuota locks Fix #3: two v2 repositories
+// with identical cognition_budget policy (and identical budget_policy_identity)
+// must produce identical write and load outcomes regardless of whether
+// aoci.meta.txt carries no #S quota line or a wider legacy #S quota line.
+func TestV2BudgetIsSoleAuthorityOverMetaSQuota(t *testing.T) {
+	setupV2Repo := func(t *testing.T, policy cognitionbudget.Policy, metaSQuotaLine string) (string, string) {
+		t.Helper()
+		root := buildSingleCodeWriteRepo(t, false)
+		metaLines := strings.Split(volumeFileText(t, root, "aoci.meta.txt"), "\n")
+		kept := make([]string, 0, len(metaLines))
+		for _, l := range metaLines {
+			if strings.HasPrefix(strings.TrimSpace(l), "#S quota:") || strings.HasPrefix(strings.TrimSpace(l), "#S配额:") {
+				continue
+			}
+			kept = append(kept, l)
+		}
+		meta := strings.TrimRight(strings.Join(kept, "\n"), "\n") + "\n"
+		if metaSQuotaLine != "" {
+			meta += metaSQuotaLine + "\n"
+		}
+		writeVolumeTestFile(t, root, "aoci.meta.txt", meta)
+		activateEnforceBudgetPolicy(t, root, policy)
+		id, err := cognitionbudget.Identity(policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return root, id
+	}
+
+	// Custom v2 policy widening C3-1 S to 100 runes / 200 bytes.
+	wideV2 := cognitionbudget.Clone(cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce))
+	for i := range wideV2.Fields.S {
+		if wideV2.Fields.S[i].MinC == 1 && wideV2.Fields.S[i].MaxC == 3 {
+			wideV2.Fields.S[i].MaxRunes = 100
+			wideV2.Fields.S[i].MaxBytes = 200
+		}
+	}
+	rootNoQuota, id1 := setupV2Repo(t, wideV2, "")
+	rootWideMeta, id2 := setupV2Repo(t, wideV2, "#S quota: C9-8≤600 C7-4≤200 C3-1≤150")
+	if id1 != id2 {
+		t.Fatalf("identical v2 policies must have identical budget identity: %s != %s", id1, id2)
+	}
+
+	// S=60 runes on C3 MUST apply identically in BOTH repos (Meta quota absent vs wider).
+	s60 := strings.Repeat("s", 60)
+	s101 := strings.Repeat("s", 101)
+	for label, root := range map[string]string{"no_meta_quota": rootNoQuota, "wide_meta_quota": rootWideMeta} {
+		session := connectMCPClient(t, root)
+		applyS := func(sVal string) autoResult {
+			t.Helper()
+			raw := callVolumeTool(t, session, "aoci_update_entry", map[string]any{
+				"entries": []map[string]any{{
+					"path":          "main.go",
+					"source_sha256": sourceSHA256(t, root, "main.go"),
+					"new_entry":     "main.go[CD3S]: F:run the fixture | R:- | A:main | S:" + sVal,
+				}},
+			})
+			var out autoResult
+			if err := json.Unmarshal([]byte(raw), &out); err != nil {
+				t.Fatalf("%s decode: %v\n%s", label, err, raw)
+			}
+			return out
+		}
+		if res := applyS(s60); res.Status != autoStatusApplied || res.Applied != 1 {
+			t.Fatalf("%s: v2 C3 S=60 (within v2 100/200) must apply regardless of Meta quota, got: %+v", label, res)
+		}
+		if set, err := cognition.Load(root, "aoci.txt"); err != nil || set == nil {
+			t.Fatalf("%s: cognition.Load after writing v2-allowed C3 S=60 failed: %v", label, err)
+		}
+		if res := applyS(s101); res.Status != autoStatusRepairRequired || res.FormalWritesStarted {
+			t.Fatalf("%s: v2 C3 S=101 (over v2 100/200) must be rejected zero-write, got: %+v", label, res)
+		}
+	}
+
+	// Default v2 policy (C3 S max=50/100) with a WIDER Meta #S quota (C3-1<=150):
+	// Meta quota MUST NOT loosen v2 write enforcement!
+	rootDefaultWithWideMeta, _ := setupV2Repo(t, cognitionbudget.DefaultPolicy(machinecontract.BudgetModeEnforce), "#S quota: C9-8≤600 C7-4≤200 C3-1≤150")
+	sessionDef := connectMCPClient(t, rootDefaultWithWideMeta)
+	rawRefused := callVolumeTool(t, sessionDef, "aoci_update_entry", map[string]any{
+		"entries": []map[string]any{{
+			"path":          "main.go",
+			"source_sha256": sourceSHA256(t, rootDefaultWithWideMeta, "main.go"),
+			"new_entry":     "main.go[CD3S]: F:run the fixture | R:- | A:main | S:" + s60,
+		}},
+	})
+	var refused autoResult
+	if err := json.Unmarshal([]byte(rawRefused), &refused); err != nil {
+		t.Fatalf("decode refused: %v\n%s", err, rawRefused)
+	}
+	if refused.Status != autoStatusRepairRequired || refused.FormalWritesStarted {
+		t.Fatalf("v2 default (C3 S<=50) must ignore wider Meta #S quota and refuse S=60: %+v", refused)
+	}
+
+	// Load compatibility: an existing index with historical C3 F=140 & S=150
+	// (no Meta #S quota) MUST still load cleanly under v2 default policy.
+	code := volumeFileText(t, rootDefaultWithWideMeta, "aoci.code.txt")
+	histLine := "main.go[CD3S]: F:" + strings.Repeat("f", 140) + " | R:- | A:main | S:" + strings.Repeat("s", 150)
+	lines := strings.Split(code, "\n")
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "main.go[") {
+			lines[i] = histLine
+		}
+	}
+	writeVolumeTestFile(t, rootDefaultWithWideMeta, "aoci.code.txt", strings.Join(lines, "\n"))
+	if set, err := cognition.Load(rootDefaultWithWideMeta, "aoci.txt"); err != nil || set == nil {
+		t.Fatalf("cognition.Load under v2 must never reject historical C3 F=140/S=150 entry: %v", err)
 	}
 }

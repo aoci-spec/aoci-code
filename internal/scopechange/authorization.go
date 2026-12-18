@@ -345,7 +345,16 @@ func autoAuthorizationBlockers(preview *Preview, cfg *config.Config) []string {
 			break
 		}
 	}
-	if len(preview.Plan.WholeIndexAfter.Violations) != 0 {
+	targetBudget := cfg.EffectiveCognitionBudget()
+	if preview.Baseline.ManagedScope != nil && preview.Baseline.ManagedScope.BudgetPolicy != nil {
+		targetBudget = *preview.Baseline.ManagedScope.BudgetPolicy
+	}
+	// Under cognition-budget-policy/v2 in observe mode, existing band violations
+	// are observed for migration (observe -> cognition_optimization -> enforce)
+	// rather than blocking Preview generation; relaxations (such as enforce ->
+	// observe) still raise budget_policy_relaxation for human approval.
+	v2ObserveMigration := targetBudget.IsV2() && preview.Plan.WholeIndexAfter.Mode == machinecontract.BudgetModeObserve
+	if len(preview.Plan.WholeIndexAfter.Violations) != 0 && !v2ObserveMigration {
 		reasons = append(reasons, autoBlockerCognitionBudgetExceeded)
 	}
 	if preview.Plan.RecoveryDirection == "" {

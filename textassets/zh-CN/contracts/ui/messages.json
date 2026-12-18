@@ -1098,7 +1098,7 @@
   "scope.flag.pattern": "仓库相对文件、目录或glob模式",
   "scope.flag.add_pattern": "仓库相对文件、目录或 glob 模式（首次 scan 前可重复指定要排除的目录）",
   "scope.flag.pattern_kind": "模式类型：file、directory或glob",
-  "scope.flag.policy_file": "UTF-8 JSON cognition-budget-policy/v1文件",
+  "scope.flag.policy_file": "UTF-8 JSON cognition-budget-policy/v2（或v1）文件",
   "scope.flag.prepared_at": "用于Plan重放的确定性RFC3339 UTC时间",
   "scope.flag.preview_file": "managed-scope-change-preview/v2 JSON Artifact路径",
   "scope.flag.reason": "规则所需的项目理由",

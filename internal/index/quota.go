@@ -57,6 +57,18 @@ type SQuotaThresholds struct {
 	unrecognizedName string
 }
 
+// NewSQuotaThresholds builds an explicit per-C S rune threshold table (used
+// when cognition-budget-policy/v2 is the sole authority instead of a Meta line).
+func NewSQuotaThresholds(quotas map[int]int) *SQuotaThresholds {
+	copied := make(map[int]int, len(quotas))
+	for c, limit := range quotas {
+		if c >= 1 && c <= 9 && limit > 0 {
+			copied[c] = limit
+		}
+	}
+	return &SQuotaThresholds{quotas: copied, sawLine: len(copied) > 0}
+}
+
 // UnrecognizedName returns the S quota dimension spelling this parser rejected,
 // exactly as the operator wrote it, or the empty string. A rejected spelling is
 // otherwise indistinguishable from no declaration at all, which is how an

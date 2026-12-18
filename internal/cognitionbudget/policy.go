@@ -4,11 +4,15 @@
 package cognitionbudget
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
+	"strings"
 
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
@@ -60,6 +64,72 @@ type Policy struct {
 // IsV2 reports whether the policy uses the unified v2 C-banded rune/byte table.
 func (p Policy) IsV2() bool {
 	return p.Version == machinecontract.CognitionBudgetPolicyV2
+}
+
+// UnmarshalJSON enforces strict version/key isolation at decode time while
+// preserving unknown-key passthrough for forward-compatible config.json loads:
+//   - cognition-budget-policy/v2 rejects any presence of legacy top-level "r"
+//     or "s" keys (including empty arrays [] and null),
+//   - cognition-budget-policy/v1 (or omitted version) rejects any presence of
+//     "fields" (including null).
+func (p *Policy) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		*p = Policy{}
+		return nil
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return err
+	}
+	type policyAlias Policy
+	var decoded policyAlias
+	if err := json.Unmarshal(trimmed, &decoded); err != nil {
+		return err
+	}
+	hasR, hasS, hasFields := false, false, false
+	for key := range raw {
+		switch strings.ToLower(key) {
+		case "r":
+			hasR = true
+		case "s":
+			hasS = true
+		case "fields":
+			hasFields = true
+		}
+	}
+	switch decoded.Version {
+	case machinecontract.CognitionBudgetPolicyV2:
+		if hasR || hasS {
+			return fmt.Errorf("cognition_budget_v2_legacy_bands_unsupported")
+		}
+	case "", machinecontract.CognitionBudgetPolicyV1:
+		if hasFields {
+			return fmt.Errorf("cognition_budget_v1_fields_unsupported")
+		}
+	}
+	*p = Policy(decoded)
+	return nil
+}
+
+// DecodeStrictPolicy decodes a single JSON Policy document rejecting unknown
+// fields, trailing data, and cross-version keys (used by --policy-file).
+func DecodeStrictPolicy(data []byte) (Policy, error) {
+	type policyAlias Policy
+	var strict policyAlias
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&strict); err != nil {
+		return Policy{}, fmt.Errorf("cognition_budget_policy_invalid: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return Policy{}, errors.New("cognition_budget_policy_invalid: trailing data after policy JSON")
+	}
+	var parsed Policy
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return Policy{}, fmt.Errorf("cognition_budget_policy_invalid: %w", err)
+	}
+	return parsed, nil
 }
 
 // Clone deep-copies a Policy, including v1 R/S slices and v2 Fields bands.

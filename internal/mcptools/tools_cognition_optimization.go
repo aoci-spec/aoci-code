@@ -22,6 +22,7 @@ import (
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/index"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 )
 
@@ -77,7 +78,7 @@ func handleCognitionOptimizationMaintain(
 	if !facts.Code.Enabled || loaded.set.Volumes[cognition.ScopeCode] == nil {
 		return failResult(&Fail{Code: errCandidateInvalid, Msg: "cognition_optimization_code_volume_absent"})
 	}
-	if len(facts.Budget.Violations) != 0 {
+	if facts.Budget.Mode == machinecontract.BudgetModeEnforce && len(facts.Budget.Violations) != 0 {
 		return failResult(&Fail{Code: errCandidateInvalid, Msg: "cognition_optimization_requires_budget_repair_first"})
 	}
 
@@ -471,6 +472,9 @@ func optimizationMaintainCandidate(measured cognitionoptimization.Candidate, iss
 	}
 	if measured.TargetOverageTokens > 0 {
 		reason = "c_band_target_overage"
+	}
+	if measured.MaxOverageTokens > 0 {
+		reason = "c_band_max_overage"
 	}
 	if explicit {
 		reason = "explicit_object_ref"
