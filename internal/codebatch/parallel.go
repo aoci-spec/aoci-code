@@ -512,6 +512,10 @@ func LoadApplied(root string, plan *ParallelPlan) ([]AppliedReceipt, error) {
 		if err := decoder.Decode(&receipt); err != nil {
 			return nil, err
 		}
+		var trailing any
+		if err := decoder.Decode(&trailing); err != io.EOF {
+			return nil, fmt.Errorf("code_parallel_applied_trailing_json")
+		}
 		if err := validateApplied(receipt); err != nil || receipt.LogicalPlan != plan.LogicalPlan || receipt.BatchID != batchID {
 			return nil, fmt.Errorf("code_parallel_applied_invalid")
 		}

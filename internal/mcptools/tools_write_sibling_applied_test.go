@@ -894,6 +894,36 @@ func TestParallelSiblingRecoveryRejectsCorruptOrMismatchedAppliedReceipt(t *test
 				}
 			},
 		},
+		{
+			name:         "trailing_invalid_json_after_valid_receipt",
+			failAtLedger: true,
+			wantCode:     "code_parallel_applied_unreadable",
+			corruptExisting: func(t *testing.T, appliedPath string) {
+				t.Helper()
+				raw, err := os.ReadFile(appliedPath)
+				if err != nil {
+					t.Fatalf("read %s: %v", appliedPath, err)
+				}
+				if err := os.WriteFile(appliedPath, append(raw, []byte("{trailing invalid json")...), 0o644); err != nil {
+					t.Fatalf("write trailing invalid json %s: %v", appliedPath, err)
+				}
+			},
+		},
+		{
+			name:         "trailing_second_json_document_after_valid_receipt",
+			failAtLedger: true,
+			wantCode:     "code_parallel_applied_unreadable",
+			corruptExisting: func(t *testing.T, appliedPath string) {
+				t.Helper()
+				raw, err := os.ReadFile(appliedPath)
+				if err != nil {
+					t.Fatalf("read %s: %v", appliedPath, err)
+				}
+				if err := os.WriteFile(appliedPath, append(raw, []byte("\n{\"extra_document\":true}\n")...), 0o644); err != nil {
+					t.Fatalf("write trailing second document %s: %v", appliedPath, err)
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {
