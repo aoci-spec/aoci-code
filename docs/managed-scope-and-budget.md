@@ -500,17 +500,34 @@ keeps the original 120000 / 180000 / 240000 permanently, because that policy's
 identity is stamped in its Baseline and moving it would force a Scope Change
 the repository did not earn.
 
-The R and S limits are the budget gates that remain: in enforce mode an Entry
-whose R exceeds its C band, or whose S exceeds its hard limit (the band floored
-by the S quota, below), comes back to the model to re-author. A
-repository that wants a smaller index can spend the reduction levers — Scope
-roles that keep non-cognition files out of Index, tighter S under the C-driven
-quotas, and an explicit `cognition_optimization` review pass. Splitting the Code
-Volume itself into partitions is deliberately not supported in v1.
+The field limits are the budget gates that remain. New repositories initialize
+with `cognition-budget-policy/v2` (a single C-banded Unicode rune and UTF-8
+byte table in `.aoci/config.json`):
 
-The thresholds change through the budget command. The R and S bands change
-through a complete `cognition-budget-policy/v1` file: save what `aoci scope
-budget show` prints, raise the band's `max_tokens` in it, and pass it back:
+- **F**: `C9-8` ≤ 160 runes / 320 bytes, `C7-5` ≤ 120 / 240, `C4-1` ≤ 80 / 160
+- **R** (≤ 8 items): `C9` ≤ 360 / 542, `C8` ≤ 360 / 422, `C7-5` ≤ 272 / 272, `C4-1` ≤ 152 / 152
+- **S**: `C9-8` ≤ 600 / 1200, `C7-4` ≤ 200 / 400, `C3-1` ≤ 50 / 100
+- **A**: ≤ 400 runes / 6 items (fixed structural limit)
+
+Existing v1 repositories keep `cognition-budget-policy/v1` (or `LegacyPolicy`
+when no `cognition_budget` block is present) with identical `budget_policy_identity`
+and behavior: in enforce mode an Entry whose R exceeds its C band, or whose S
+exceeds its hard limit (the band floored by the S quota, below), comes back to
+the model to re-author. Loading an existing index (`cognition.Load`) never
+rejects older entries for v2 per-C tightening; only writes and budget
+assessments enforce it. A repository that wants a smaller index can spend the
+reduction levers — Scope roles that keep non-cognition files out of Index,
+tighter field bands, and an explicit `cognition_optimization` review pass.
+Splitting the Code Volume itself into partitions is deliberately not supported
+in v1.
+
+The thresholds change through the budget command. Field bands change through a
+complete `cognition-budget-policy/v2` (or v1) file: save what `aoci scope
+budget show` prints, edit the band limits in it, and pass it back. If an older
+repository switches to `v2` in `enforce` mode while existing entries exceed the
+tighter bands, `scope activate` refuses and guides you to activate `observe`
+first, run `cognition_optimization` to compress oversized entries, and then
+re-enable `enforce`:
 
 ```
 aoci scope budget set --max-tokens <n> --warning-tokens <n> --target-tokens <n>
@@ -624,7 +641,13 @@ model cannot assimilate in a single delivery, so role reduction is the answer.
 
 ### The S band and the S quota
 
-Two declarations describe how long an S may be: the Meta's `#S quota` line in
+Under `cognition-budget-policy/v2` (new repositories), `.aoci/config.json`'s
+`cognition_budget.fields` is the single authority for F, R, and S ceilings in
+both Unicode runes and UTF-8 bytes; starter Meta templates omit `#S quota:`,
+and any legacy `#S quota:` line is ignored by v2 budget enforcement.
+
+Under `cognition-budget-policy/v1` (existing repositories), two declarations
+describe how long an S may be: the Meta's `#S quota` line in
 runes, which the authoring contract quotes to the model, and the budget
 policy's per-C S band in tokens (UTF-8 bytes / 3). One CJK character is three
 bytes, so a band below the quota would refuse what the contract permitted: a

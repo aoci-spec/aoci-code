@@ -443,15 +443,14 @@ Meta 随后以约束每一条 Entry 的规则开头：
 #FRAS-Discipline: 2
 #FRAS-v2-Limits-Authority: machine-contract
 #S-Admission: non-inferable-and-error-preventing
-#S配额: C9-8≤600 C7-4≤200 C3-1≤50
 #Object-Kinds: code=file database=table
 ```
 
-其中最吃劲的是 `#FRAS-v2-Limits-Authority: machine-contract`：字段上限归二进制所有，而不归这段文本，所以项目无法靠改自己的 Meta 把上限放宽。`#S-Admission` 与 `#S配额` 专门约束 S 字段 —— 什么才允许写进去，以及每个重要度档位能花多少字符。标签字典紧跟在这些行之后，完整内容在下文展示。
+其中最吃劲的是 `#FRAS-v2-Limits-Authority: machine-contract`：字段结构硬上限归二进制所有，按 C 分档的 F/R/S 字符数与 UTF-8 字节数上限归 `.aoci/config.json` 中的 `cognition_budget` 策略（新仓库为 `cognition-budget-policy/v2`），而不归这段文本，所以项目无法靠改自己的 Meta 把上限放宽。`#S-Admission` 约束 S 字段什么才允许写进去（老 v1 仓库仍保留既有 `#S配额:` 行与 v1 预算）。标签字典紧跟在这些行之后，完整内容在下文展示。
 
 Code Volume 只以一行 `#AOCI-CODE-VOLUME: 1` 开头，其后全是目录段与 Entry。
 
-这些是新项目的起始值，不是固定的协议常量。此后以每个仓库自己的 Root 和 Meta 为准：老项目可能带着自定义标签字典，而用 `--locale en-US` 初始化的项目会写 `#Locale: en-US`，配额那一行的键名也随之变成英文的 `#S quota:`。
+这些是新项目的起始值，不是固定的协议常量。此后以每个仓库自己的 Root 和 Meta 为准：老项目可能带着自定义标签字典（或 v1 `#S配额:` 行），而用 `--locale en-US` 初始化的项目会写 `#Locale: en-US` 并使用对应英文起始 Meta。
 
 ### 📐 索引规则定义什么？
 

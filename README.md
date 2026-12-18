@@ -456,15 +456,14 @@ Meta then opens with the rules that govern every entry:
 #FRAS-Discipline: 2
 #FRAS-v2-Limits-Authority: machine-contract
 #S-Admission: non-inferable-and-error-preventing
-#S quota: C9-8≤600 C7-4≤200 C3-1≤50
 #Object-Kinds: code=file database=table
 ```
 
-`#FRAS-v2-Limits-Authority: machine-contract` is the load-bearing line: the field limits belong to the binary, not to this text, so a project cannot widen them by editing its own Meta. `#S-Admission` and `#S quota` govern the S field specifically: what may be recorded there at all, and how many characters each importance band may spend. The tag dictionary follows immediately after these lines; it is shown in full further below.
+`#FRAS-v2-Limits-Authority: machine-contract` is the load-bearing line: the structural field limits belong to the binary and `.aoci/config.json`'s `cognition_budget` policy (`cognition-budget-policy/v2` for new repositories), not to this text, so a project cannot widen them by editing its own Meta. `#S-Admission` governs what may be recorded in S at all, while per-C F/R/S rune and UTF-8 byte ceilings live in `cognition_budget` (older v1 repositories keep their persisted `#S quota:` line and v1 budget). The tag dictionary follows immediately after these lines; it is shown in full further below.
 
 The Code Volume opens with a single line, `#AOCI-CODE-VOLUME: 1`, and everything after it is directory sections and entries.
 
-These are the values a new project starts from, not fixed protocol constants. Each repository's own Root and Meta are authoritative afterwards: an older project may carry a custom tag dictionary, and a project initialized with `--locale zh-CN` writes `#Locale: zh-CN` and localizes the `#S quota:` key accordingly.
+These are the values a new project starts from, not fixed protocol constants. Each repository's own Root and Meta are authoritative afterwards: an older project may carry a custom tag dictionary (or a v1 `#S quota:` line), and a project initialized with `--locale zh-CN` writes `#Locale: zh-CN` and localizes the starter Meta accordingly.
 
 ### What the index rules define
 
