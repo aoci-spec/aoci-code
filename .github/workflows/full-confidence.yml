@@ -335,8 +335,17 @@ jobs:
           port="$(docker port "aoci-pg-${GITHUB_RUN_ID}" 5432/tcp | head -n1 | sed 's/.*://')"
           test -n "$port"
           echo "AOCI_TEST_POSTGRES_ADMIN_ADDR=127.0.0.1:${port}" >> "$GITHUB_ENV"
-          for attempt in $(seq 1 30); do docker exec "aoci-pg-${GITHUB_RUN_ID}" pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
-          docker exec "aoci-pg-${GITHUB_RUN_ID}" pg_isready -U postgres >/dev/null
+          # Wait for the post-initdb server over TCP (-h 127.0.0.1): the image's
+          # temporary initdb instance listens on the Unix socket only, so a bare
+          # pg_isready can succeed before the entrypoint restarts into the real
+          # server (seen on postgres:18 in run 50329398328).
+          for attempt in $(seq 1 60); do
+            if docker exec -e PGPASSWORD="${password}" "aoci-pg-${GITHUB_RUN_ID}" psql -h 127.0.0.1 -U postgres -d postgres -c 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec -e PGPASSWORD="${password}" "aoci-pg-${GITHUB_RUN_ID}" psql -h 127.0.0.1 -U postgres -d postgres -c 'SELECT 1' >/dev/null
       - name: PostgreSQL read-only Evidence integration
         run: go test -v -tags=integration -count=1 -run TestPostgreSQLRealCatalogCollectionAndDrift ./internal/dbevidence
       - name: stop isolated PostgreSQL

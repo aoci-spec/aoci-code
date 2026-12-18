@@ -138,9 +138,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": "~/.cache/aoci-code-review/axis-full-1211/axis.log: python3 scripts/blackbox/mcp_upgrade.py with the rc16 fix set (7c572fd) over all 40 published versions: RESULT 3200 passed, 0 failed"
+    "version": "v0.2.0-82-g7aa8c34",
+    "date": "2026-12-19",
+    "evidence": "~/.cache/aoci-code-review/axis-full-1219.log: AOCI_BIN=build/aoci (7aa8c34) python3 scripts/blackbox/mcp_upgrade.py over all 42 published versions (v0.1.0-rc1..v0.2.0): RESULT 3360 passed, 0 failed"
    }
   },
   {
@@ -337,9 +337,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-rc11",
-    "date": "2026-12-04",
-    "evidence": "CI full-confidence 47217181134 at 766960b: native-lifecycle macos-15, macos-15-intel, windows-latest all success (now including internal/config, internal/jsonstrict and the guard CLI cases)"
+    "version": "v0.2.0-82-g7aa8c34",
+    "date": "2026-12-19",
+    "evidence": "CI full-confidence 50329398328 at 7aa8c34: native-lifecycle macos-15 (5m6s), macos-15-intel (11m4s), windows-latest (14m18s) all success"
    }
   },
   {
