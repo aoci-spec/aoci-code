@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-18T17:48:03Z",
+  "updated_at": "2026-12-18T19:05:31Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -65,9 +65,9 @@
     },
     "CHANGELOG.md": {
       "role": "index",
-      "sha256": "b32ff4a7eed8b44dbeb04616c1a5da3eadb84f66f23820117c1a558f3821a7ef",
-      "size": 309494,
-      "normalized_sha256": "b32ff4a7eed8b44dbeb04616c1a5da3eadb84f66f23820117c1a558f3821a7ef"
+      "sha256": "5fe2dbcfaf1ef08ff2c74770db299a059498dc7567a78d88e95d50c352e6578d",
+      "size": 309922,
+      "normalized_sha256": "5fe2dbcfaf1ef08ff2c74770db299a059498dc7567a78d88e95d50c352e6578d"
     },
     "CODE_OF_CONDUCT.md": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "1b76cad2fbbd3427f2e76484142e4a4ab1802ad17426089c0274e5b2856a9d9e",
-      "size": 254738,
-      "normalized_sha256": "1b76cad2fbbd3427f2e76484142e4a4ab1802ad17426089c0274e5b2856a9d9e"
+      "sha256": "5ba069f44337cdf48268807e441d890d27e542e67f3450cdb96c4a15d7222694",
+      "size": 254783,
+      "normalized_sha256": "5ba069f44337cdf48268807e441d890d27e542e67f3450cdb96c4a15d7222694"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -4432,10 +4432,10 @@
     },
     "internal/fs/git_ignore.go": {
       "role": "index",
-      "sha256": "17538631cdd1151d724104da4a6e8bc98902976aaec21c9a44d547188eecd518",
-      "size": 4971,
-      "normalized_sha256": "17538631cdd1151d724104da4a6e8bc98902976aaec21c9a44d547188eecd518",
-      "format_sha256": "17538631cdd1151d724104da4a6e8bc98902976aaec21c9a44d547188eecd518",
+      "sha256": "e8634290e12c78d76873d0329927332a18e32b7e583ddbea906876ce26aa9b85",
+      "size": 4943,
+      "normalized_sha256": "e8634290e12c78d76873d0329927332a18e32b7e583ddbea906876ce26aa9b85",
+      "format_sha256": "e8634290e12c78d76873d0329927332a18e32b7e583ddbea906876ce26aa9b85",
       "format_kind": "gofmt"
     },
     "internal/fs/git_ignore_test.go": {
@@ -4616,10 +4616,10 @@
     },
     "internal/fs/safe_inventory.go": {
       "role": "index",
-      "sha256": "3b51e90bd49143a7bf696a9d238a7ad5e8a66fc5b617adae5438538da27dff29",
-      "size": 53940,
-      "normalized_sha256": "3b51e90bd49143a7bf696a9d238a7ad5e8a66fc5b617adae5438538da27dff29",
-      "format_sha256": "3b51e90bd49143a7bf696a9d238a7ad5e8a66fc5b617adae5438538da27dff29",
+      "sha256": "ab87e27e9480e9690ee8682f61f835082dde6a4ed1bea0409b9b19965e88ff7b",
+      "size": 55189,
+      "normalized_sha256": "ab87e27e9480e9690ee8682f61f835082dde6a4ed1bea0409b9b19965e88ff7b",
+      "format_sha256": "ab87e27e9480e9690ee8682f61f835082dde6a4ed1bea0409b9b19965e88ff7b",
       "format_kind": "gofmt"
     },
     "internal/fs/safe_inventory_platform_other.go": {
@@ -4640,10 +4640,10 @@
     },
     "internal/fs/safe_inventory_submodule_recurse_test.go": {
       "role": "observe",
-      "sha256": "f45c61986aa2ef562b9e7696d8785d64b90a8c891e1a4e76514c252f4ffe4b0c",
-      "size": 25520,
-      "normalized_sha256": "f45c61986aa2ef562b9e7696d8785d64b90a8c891e1a4e76514c252f4ffe4b0c",
-      "format_sha256": "f45c61986aa2ef562b9e7696d8785d64b90a8c891e1a4e76514c252f4ffe4b0c",
+      "sha256": "251c201b56972655d41501c5a96491649cc403c3a11f07db6b7c7aa1f9109d03",
+      "size": 27345,
+      "normalized_sha256": "251c201b56972655d41501c5a96491649cc403c3a11f07db6b7c7aa1f9109d03",
+      "format_sha256": "251c201b56972655d41501c5a96491649cc403c3a11f07db6b7c7aa1f9109d03",
       "format_kind": "gofmt"
     },
     "internal/fs/safe_inventory_submodule_test.go": {
@@ -4656,10 +4656,10 @@
     },
     "internal/fs/safe_inventory_test.go": {
       "role": "observe",
-      "sha256": "32c9253637ec63919bf9588ae8871aa23ab75714150b55c2a0b28ad10ba49e8b",
-      "size": 45326,
-      "normalized_sha256": "32c9253637ec63919bf9588ae8871aa23ab75714150b55c2a0b28ad10ba49e8b",
-      "format_sha256": "32c9253637ec63919bf9588ae8871aa23ab75714150b55c2a0b28ad10ba49e8b",
+      "sha256": "5eaf0439878805682d781c86a14c059cf2625b0e543ba0889c540cb4703e9d92",
+      "size": 45369,
+      "normalized_sha256": "5eaf0439878805682d781c86a14c059cf2625b0e543ba0889c540cb4703e9d92",
+      "format_sha256": "5eaf0439878805682d781c86a14c059cf2625b0e543ba0889c540cb4703e9d92",
       "format_kind": "gofmt"
     },
     "internal/fs/safe_inventory_windows_test.go": {
@@ -8712,9 +8712,9 @@
     },
     "spec/public/aoci-safe-inventory-and-scope-refresh-v1.txt": {
       "role": "index",
-      "sha256": "265ae5e9bab4ed986aac5781b04845cc7c2afe39da853adc4e647f289b1e6f41",
-      "size": 13309,
-      "normalized_sha256": "265ae5e9bab4ed986aac5781b04845cc7c2afe39da853adc4e647f289b1e6f41"
+      "sha256": "a5d4013aa1e56bb732c538ebea5ec08b6797c32aa53dff85c8feb3127bc972eb",
+      "size": 13655,
+      "normalized_sha256": "a5d4013aa1e56bb732c538ebea5ec08b6797c32aa53dff85c8feb3127bc972eb"
     },
     "spec/public/aoci-system-cognition-runtime-v1.txt": {
       "role": "index",
