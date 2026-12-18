@@ -533,10 +533,124 @@ func TestDeltaBaseAndProbeBelongToOneHostSession(t *testing.T) {
 	generation := session.generation
 	session.anchorDeltaBase(second, session.deltaBases[first])
 	session.noteProbePass(first, identity, generation)
+	if got := session.deltaFallbackReason(second, identity, identity, generation); got != machinecontract.OverviewFallbackDeltaBaseUnreliable {
+		t.Fatalf("another session's reliable receipt counted for an unestablished session: %q", got)
+	}
+	firstReceipt, _ := session.lastReceiptFor(first)
+	session.setOwnerReceiptLocked(second, firstReceipt)
 	if got := session.deltaFallbackReason(second, identity, identity, generation); got != machinecontract.OverviewFallbackDeltaProbeRequired {
 		t.Fatalf("another session's probe pass counted: %q", got)
 	}
 	if got := session.deltaFallbackReason(first, identity, identity, generation); got != "" {
 		t.Fatalf("the session's own base and probe pass must serve a delta: %q", got)
 	}
+}
+
+func connectMultiDeltaClients(t *testing.T, root string) (*mcp.ClientSession, *mcp.ClientSession) {
+	t.Helper()
+	server, err := NewServer(root, "delta-owner-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := func(name string) *mcp.ClientSession {
+		t.Helper()
+		ct, st := mcp.NewInMemoryTransports()
+		ss, err := server.Connect(context.Background(), st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: name, Version: "0.0.1"}, nil)
+		cs, err := client.Connect(context.Background(), ct, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cs.Close()
+			_ = ss.Close()
+		})
+		return cs
+	}
+	return connect("delta-host-a"), connect("delta-host-b")
+}
+
+// Locks: delta eligibility checks the calling Host session's own receipt
+// (lastReceiptFor(owner)), never the process-wide lastReceipt. Another
+// session's failed Attestation must not strip a proven session of delta
+// delivery, and another session's passing Attestation must not grant delta
+// delivery to an unreliable session.
+func TestDeltaReceiptIsolationAcrossHostSessions(t *testing.T) {
+	revised := func(path string) string {
+		base := filepath.Base(path)
+		return fmt.Sprintf("%s[CD5T]: F:Provides the revised fixture unit %s | R:- | A:- | S:-", base, strings.TrimSuffix(base, ".go"))
+	}
+
+	t.Run("unreliable_other_session_does_not_block_delta", func(t *testing.T) {
+		root, _ := deltaVolumesFixture(t, 10)
+		clientA, clientB := connectMultiDeltaClients(t, root)
+
+		fullA := callVolumeTool(t, clientA, "aoci_overview", map[string]any{})
+		baseA := overviewMetadataValue(t, fullA, "index_sha256")
+		if proofA := attestDelivered(t, clientA, root, fullA, false); !strings.Contains(proofA, "model_attestation: pass") || !strings.Contains(proofA, "model_full_cognition_reliable: true") {
+			t.Fatalf("session A complete Attestation did not pass: %s", proofA[:400])
+		}
+
+		reviseSources(t, clientA, root, revised, "pkg/mod000/file000.go")
+
+		// Session B fails an Attestation, overwriting the process-wide lastReceipt
+		// with an unreliable receipt while leaving session A's owner receipt intact.
+		fullB := callVolumeTool(t, clientB, "aoci_overview", map[string]any{})
+		if proofB := attestDelivered(t, clientB, root, fullB, true); !strings.Contains(proofB, "model_attestation: partial") && !strings.Contains(proofB, "model_attestation: fail") {
+			t.Fatalf("session B wrong answers must not pass: %s", proofB[:400])
+		}
+
+		passProbe(t, clientA, root)
+		deltaA := callVolumeTool(t, clientA, "aoci_overview", map[string]any{"delta_since": baseA})
+		if overviewMetadataValue(t, deltaA, "delivery_mode") != overviewDeliveryDelta ||
+			overviewMetadataValue(t, deltaA, "delta_object_count") != "1" {
+			t.Fatalf("session B's unreliable receipt blocked session A's delta: mode=%s fallback=%s\n%s",
+				overviewMetadataValue(t, deltaA, "delivery_mode"),
+				overviewMetadataValue(t, deltaA, "fallback_reason"),
+				deltaA[:min(len(deltaA), 500)])
+		}
+		if proofDelta := attestDelivered(t, clientA, root, deltaA, false); !strings.Contains(proofDelta, "model_attestation: pass") || !strings.Contains(proofDelta, "model_full_cognition_reliable: true") {
+			t.Fatalf("session A delta Attestation did not pass: %s", proofDelta[:400])
+		}
+	})
+
+	t.Run("reliable_other_session_does_not_enable_unreliable_owner_delta", func(t *testing.T) {
+		root, _ := deltaVolumesFixture(t, 10)
+		clientA, clientB := connectMultiDeltaClients(t, root)
+
+		// Session B establishes a delta base first, then fails a subsequent full
+		// Attestation so its own receipt becomes unreliable while its old base stays.
+		fullB1 := callVolumeTool(t, clientB, "aoci_overview", map[string]any{})
+		baseB := overviewMetadataValue(t, fullB1, "index_sha256")
+		if proofB1 := attestDelivered(t, clientB, root, fullB1, false); !strings.Contains(proofB1, "model_attestation: pass") {
+			t.Fatalf("session B initial Attestation did not pass: %s", proofB1[:400])
+		}
+
+		reviseSources(t, clientB, root, revised, "pkg/mod000/file000.go")
+
+		fullB2 := callVolumeTool(t, clientB, "aoci_overview", map[string]any{})
+		if proofB2 := attestDelivered(t, clientB, root, fullB2, true); !strings.Contains(proofB2, "model_attestation: partial") && !strings.Contains(proofB2, "model_attestation: fail") {
+			t.Fatalf("session B wrong answers must not pass: %s", proofB2[:400])
+		}
+
+		// Session A now passes a full Attestation, making the process-wide
+		// lastReceipt reliable while session B's own owner receipt stays unreliable.
+		fullA := callVolumeTool(t, clientA, "aoci_overview", map[string]any{})
+		if proofA := attestDelivered(t, clientA, root, fullA, false); !strings.Contains(proofA, "model_attestation: pass") {
+			t.Fatalf("session A Attestation did not pass: %s", proofA[:400])
+		}
+
+		passProbe(t, clientB, root)
+		fallbackB := callVolumeTool(t, clientB, "aoci_overview", map[string]any{"delta_since": baseB})
+		if overviewMetadataValue(t, fallbackB, "delivery_mode") != overviewDeliveryFull ||
+			overviewMetadataValue(t, fallbackB, "fallback_reason") != machinecontract.OverviewFallbackDeltaBaseUnreliable {
+			t.Fatalf("session A's reliable receipt let unreliable session B take a delta: mode=%s fallback=%s\n%s",
+				overviewMetadataValue(t, fallbackB, "delivery_mode"),
+				overviewMetadataValue(t, fallbackB, "fallback_reason"),
+				fallbackB[:min(len(fallbackB), 500)])
+		}
+	})
 }

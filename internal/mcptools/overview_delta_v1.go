@@ -282,10 +282,11 @@ func (session *cognitionRefreshSession) noteProbePass(owner volumeDeliveryOwner,
 func (session *cognitionRefreshSession) deltaFallbackReason(owner volumeDeliveryOwner, since, identity string, generation int) string {
 	base := session.deltaBases[owner]
 	passed, probed := session.probePasses[owner]
+	lastReceipt, ownerEstablished := session.lastReceiptFor(owner)
 	switch {
 	case base == nil || base.ScopeIdentity != since:
 		return machinecontract.OverviewFallbackDeltaBaseUnknown
-	case !session.established || !receiptReliable(session.lastReceipt):
+	case !ownerEstablished || !receiptReliable(lastReceipt):
 		return machinecontract.OverviewFallbackDeltaBaseUnreliable
 	case session.compactionPendingFor(owner):
 		return machinecontract.OverviewFallbackDeltaCompactionPending
