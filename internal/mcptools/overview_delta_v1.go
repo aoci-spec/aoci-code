@@ -38,12 +38,16 @@ type deltaObjectDigest struct {
 }
 
 // overviewDeltaBase is what an incremental delivery is computed from.
+// Reliable tracks whether the Host session's complete all-scope Attestation
+// for this base still stands: a confirmed, aligned, non-passing all-scope
+// Attestation clears it, and a passing scoped Attestation cannot restore it.
 type overviewDeltaBase struct {
 	ScopeIdentity     string
 	CompositeIdentity string
 	RootSHA256        string
 	MetaSHA256        string
 	Generation        int
+	Reliable          bool
 	Objects           []deltaObjectDigest
 }
 
@@ -286,7 +290,7 @@ func (session *cognitionRefreshSession) deltaFallbackReason(owner volumeDelivery
 	switch {
 	case base == nil || base.ScopeIdentity != since:
 		return machinecontract.OverviewFallbackDeltaBaseUnknown
-	case !ownerEstablished || !receiptReliable(lastReceipt):
+	case !base.Reliable || !ownerEstablished || !receiptReliable(lastReceipt):
 		return machinecontract.OverviewFallbackDeltaBaseUnreliable
 	case session.compactionPendingFor(owner):
 		return machinecontract.OverviewFallbackDeltaCompactionPending
@@ -305,6 +309,7 @@ func (session *cognitionRefreshSession) anchorDeltaBase(owner volumeDeliveryOwne
 	anchored := *current
 	anchored.Objects = append([]deltaObjectDigest{}, current.Objects...)
 	anchored.Generation = session.generation
+	anchored.Reliable = true
 	if session.deltaBases == nil || (len(session.deltaBases) >= deltaOwnerMax && session.deltaBases[owner] == nil) {
 		session.deltaBases = map[volumeDeliveryOwner]*overviewDeltaBase{}
 	}
@@ -330,8 +335,14 @@ func (session *cognitionRefreshSession) settleDeltaBase(ctx overviewRenderContex
 		}
 		return
 	}
-	if pass && ctx.EffectiveScope == cognition.ScopeAll {
-		session.anchorDeltaBase(ctx.Owner, ctx.Anchor)
+	if ctx.EffectiveScope == cognition.ScopeAll {
+		if pass {
+			session.anchorDeltaBase(ctx.Owner, ctx.Anchor)
+		} else if ctx.Assessment.Semantic.GovernanceAligned && attestation.ModelAttestation != modelAttestationPass {
+			if base := session.deltaBases[ctx.Owner]; base != nil {
+				base.Reliable = false
+			}
+		}
 	}
 }
 
