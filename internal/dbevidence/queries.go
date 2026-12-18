@@ -76,7 +76,8 @@ SELECT n.nspname, t.relname, i.relname, x.indisunique, x.indisprimary,
        p.position > x.indnkeyatts, COALESCE(pg_catalog.pg_get_expr(x.indpred, x.indrelid, true), ''),
        COALESCE(pg_catalog.pg_index_column_has_property(i.oid, p.position, 'desc'), false),
        COALESCE((pg_catalog.to_jsonb(x)->>'indnullsnotdistinct')::boolean, false),
-       pg_catalog.pg_index_column_has_property(i.oid, p.position, 'nulls_first')
+       pg_catalog.pg_index_column_has_property(i.oid, p.position, 'nulls_first'),
+       x.indisvalid, x.indisready, x.indislive
 FROM pg_catalog.pg_index AS x
 JOIN pg_catalog.pg_class AS t ON t.oid = x.indrelid
 JOIN pg_catalog.pg_namespace AS n ON n.oid = t.relnamespace

@@ -13,11 +13,11 @@ func TestPostgreSQLCollectorPreservesIndexDirections(t *testing.T) {
 	activeMockCatalogState = &mockCatalogState{
 		engine: EnginePostgreSQL,
 		postgresIndexRows: [][]driver.Value{
-			{"public", "users", "mixed", false, false, "btree", int64(2), "email", nil, false, "", true, false, true},
-			{"public", "users", "mixed", false, false, "btree", int64(1), "id", nil, false, "", false, false, false},
-			{"public", "users", "mixed", false, false, "btree", int64(3), "name", nil, true, "", false, false, nil},
-			{"public", "users", "expression", false, false, "btree", int64(1), nil, "lower(email)", false, "", true, false, true},
-			{"public", "users", "unordered", false, false, "hash", int64(1), "id", nil, false, "", false, false, false},
+			{"public", "users", "mixed", false, false, "btree", int64(2), "email", nil, false, "", true, false, true, true, true, true},
+			{"public", "users", "mixed", false, false, "btree", int64(1), "id", nil, false, "", false, false, false, true, true, true},
+			{"public", "users", "mixed", false, false, "btree", int64(3), "name", nil, true, "", false, false, nil, true, true, true},
+			{"public", "users", "expression", false, false, "btree", int64(1), nil, "lower(email)", false, "", true, false, true, true, true, true},
+			{"public", "users", "unordered", false, false, "hash", int64(1), "id", nil, false, "", false, false, false, true, true, true},
 		},
 	}
 	database, err := sql.Open("aoci_mock_catalog", "test-only")
@@ -62,8 +62,8 @@ func TestPostgreSQLCollectorIgnoresNullsNotDistinctOnNonUniqueIndex(t *testing.T
 	activeMockCatalogState = &mockCatalogState{
 		engine: EnginePostgreSQL,
 		postgresIndexRows: [][]driver.Value{
-			{"public", "users", "plain", false, false, "btree", int64(1), "email", nil, false, "", false, true, false},
-			{"public", "users", "uk", true, false, "btree", int64(1), "email", nil, false, "", false, true, false},
+			{"public", "users", "plain", false, false, "btree", int64(1), "email", nil, false, "", false, true, false, true, true, true},
+			{"public", "users", "uk", true, false, "btree", int64(1), "email", nil, false, "", false, true, false, true, true, true},
 		},
 	}
 	database, err := sql.Open("aoci_mock_catalog", "test-only")
@@ -98,13 +98,13 @@ func TestPostgreSQLCollectorNullsNotDistinctAndNullsFirstRoundTrip(t *testing.T)
 	activeMockCatalogState = &mockCatalogState{
 		engine: EnginePostgreSQL,
 		postgresIndexRows: [][]driver.Value{
-			{"public", "users", "custom_uk", true, false, "btree", int64(1), "email", nil, false, "", false, true, true},
-			{"public", "users", "custom_uk", true, false, "btree", int64(2), "id", nil, false, "", true, true, false},
-			{"public", "users", "custom_uk", true, false, "btree", int64(3), "name", nil, true, "", false, true, nil},
-			{"public", "users", "expr_desc_last", false, false, "btree", int64(1), nil, "lower(email)", false, "", true, false, false},
-			{"public", "users", "defaults", false, false, "btree", int64(1), "id", nil, false, "", false, false, false},
-			{"public", "users", "defaults", false, false, "btree", int64(2), "email", nil, false, "", true, false, true},
-			{"public", "users", "hash_idx", false, false, "hash", int64(1), "id", nil, false, "", false, false, false},
+			{"public", "users", "custom_uk", true, false, "btree", int64(1), "email", nil, false, "", false, true, true, true, true, true},
+			{"public", "users", "custom_uk", true, false, "btree", int64(2), "id", nil, false, "", true, true, false, true, true, true},
+			{"public", "users", "custom_uk", true, false, "btree", int64(3), "name", nil, true, "", false, true, nil, true, true, true},
+			{"public", "users", "expr_desc_last", false, false, "btree", int64(1), nil, "lower(email)", false, "", true, false, false, true, true, true},
+			{"public", "users", "defaults", false, false, "btree", int64(1), "id", nil, false, "", false, false, false, true, true, true},
+			{"public", "users", "defaults", false, false, "btree", int64(2), "email", nil, false, "", true, false, true, true, true, true},
+			{"public", "users", "hash_idx", false, false, "hash", int64(1), "id", nil, false, "", false, false, false, true, true, true},
 		},
 	}
 	database, err := sql.Open("aoci_mock_catalog", "test-only")

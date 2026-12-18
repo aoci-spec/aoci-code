@@ -70,6 +70,14 @@ All notable public changes to AOCI-CODE will be documented in this file.
   from the default for its direction (#269, thanks @dayebishouji for both).
   Both fields are optional and omitted in the default case, so Evidence without
   them keeps its digest; Evidence v1 keeps its version.
+- PostgreSQL `database snapshot` and `database verify` now stop when an index
+  on a selected table is invalid, not yet ready, or being dropped, instead of
+  saving it as if it were a working index. This happens while a concurrent
+  `CREATE`, `REINDEX`, or `DROP INDEX` is running, after one of them fails, or
+  while a partitioned index is missing partition attachments. The command
+  reports `database_unsupported_catalog_feature`, keeps the saved snapshot and
+  baseline unchanged, and the human `database verify` output names the table
+  and index and says how to clear it (#270, thanks @dayebishouji).
 - A 0.2.0 binary rejects newly saved Evidence that carries SQLite index names
   with leading or trailing spaces (#267), newly preserved CRLF in PostgreSQL,
   openGauss, or MySQL expressions (#262, #264), or PostgreSQL's

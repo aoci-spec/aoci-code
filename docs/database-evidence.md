@@ -273,6 +273,15 @@ Queries use `information_schema` and the necessary `pg_catalog` functions and
 tables. `information_schema`, `pg_catalog`, `pg_toast*`, and `pg_temp_*` are
 always excluded as object namespaces.
 
+If an index on a selected table is invalid, unready, or no longer live,
+`database snapshot` and `database verify` stop with
+`database_unsupported_catalog_feature`, leaving the saved snapshot and
+accepted baseline in place. The human-readable `database verify` output
+identifies the table and index. A concurrent index build can leave an invalid index when it fails.
+A partitioned index stays invalid until all required partition indexes are
+attached. Retry collection after the build or attachment finishes, or after
+the failed index is repaired.
+
 The collector sets transaction-local `search_path` (`pg_catalog`),
 `TimeZone` (`UTC`), `DateStyle` (`ISO, MDY`), `IntervalStyle` (`postgres`),
 `bytea_output` (`hex`), `extra_float_digits` (`1`),
