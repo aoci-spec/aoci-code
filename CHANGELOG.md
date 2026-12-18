@@ -75,7 +75,10 @@ All notable public changes to AOCI-CODE will be documented in this file.
   chain keeps reading in order past the chunk it was blamed at. A chain that
   started before the compaction still cannot confirm or attest cognition; the
   conversation gets a reliable receipt by reading a fresh ordinary Overview,
-  which takes over the open reload attempt. A Host that really runs out of
+  which takes over the open reload attempt. Only a full-scope proof from the
+  same Host session on that reload chain closes the open attempt, and delivery
+  chain IDs are isolated per Host session so another session reading the same
+  body cannot overwrite them. A Host that really runs out of
   room is still stopped after a bounded number of tries. Ordinary `overview`
   Ledger rows also record `refresh_event_id`.
 

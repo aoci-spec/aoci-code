@@ -76,6 +76,11 @@ type compactionEventKey struct {
 	id    string
 }
 
+type deliveryChainKey struct {
+	owner      volumeDeliveryOwner
+	bodySHA256 string
+}
+
 func (session *cognitionRefreshSession) newCompactionEvent(owner volumeDeliveryOwner, reasons []string, eventID string) bool {
 	return eventID != "" && containsString(reasons, machinecontract.RefreshReasonContextCompaction) &&
 		!session.compactionEvents[compactionEventKey{owner, eventID}]
@@ -256,7 +261,7 @@ func (session *cognitionRefreshSession) noteContinuationRejectionLocked(owner vo
 	if entry.ctx.Prepared != nil {
 		bodySHA := entry.ctx.Prepared.body.Receipt.BodySHA256
 		if session.chains != nil {
-			chainID = session.chains[bodySHA]
+			chainID = session.chains[deliveryChainKey{owner: owner, bodySHA256: bodySHA}]
 		}
 		chunkCount = len(entry.ctx.Prepared.spans)
 	}
@@ -410,7 +415,10 @@ func (session *cognitionRefreshSession) clearCapacityVerdict(owner volumeDeliver
 // instead of asking again. The caller holds session.mu.
 func (session *cognitionRefreshSession) consumeCapacityStop(owner volumeDeliveryOwner, current cognitionReceipt, eventID string) cognitionReceipt {
 	receipt := receiptWithState(session.deliveredReceipt(current, eventID), cognitionStateUncertain, false)
-	session.markDeliveryAttempt(receipt)
+	if session.compactionAttempt != nil && session.compactionAttempt.Owner == owner {
+		session.compactionAttempt = nil
+	}
+	session.recordDeliveryAttempt(receipt)
 	session.lastCapacityStop = &consumedCapacityStop{owner: owner, receipt: receipt}
 	return receipt
 }
@@ -429,7 +437,7 @@ func (session *cognitionRefreshSession) capacityStopMatches(owner volumeDelivery
 // for its body closes it, since the Host then held every chunk.
 // The caller holds session.mu.
 func (session *cognitionRefreshSession) noteDeliveryChain(owner volumeDeliveryOwner, delivery *overviewRendered, bodySHA256 string, fresh, fullScope, transportAdvanced bool, reasons []string, estimatedTokens int) {
-	chainID := session.deliveryChainID(bodySHA256, fresh)
+	chainID := session.deliveryChainID(owner, bodySHA256, fresh)
 	delivery.Facts.ChainID = chainID
 	delivery.Facts.RefreshReasons = append([]string(nil), reasons...)
 	if delivery.Facts.DeliveryMode == overviewDeliveryAttestation {
@@ -450,7 +458,10 @@ func (session *cognitionRefreshSession) noteDeliveryChain(owner volumeDeliveryOw
 		if fullScope && delivery.Attestation.DeliveryIntegrity == deliveryIntegrityConfirmed {
 			session.clearCapacityVerdict(owner, estimatedTokens)
 		}
-		if attempt := session.compactionAttempt; fullScope && attempt != nil && attempt.Owner == owner && attempt.ScopeIdentity == delivery.Facts.IndexSHA256 {
+		if attempt := session.compactionAttempt; fullScope && attempt != nil &&
+			attempt.Owner == owner &&
+			attempt.ScopeIdentity == delivery.Facts.IndexSHA256 &&
+			attempt.ChainID == chainID {
 			session.compactionAttempt = nil
 			if provenComplete && !session.smallerThanCapacityVerdict(owner, estimatedTokens) {
 				delete(session.faultExemptionsUsed, owner)
@@ -478,23 +489,26 @@ func (session *cognitionRefreshSession) noteDeliveryChain(owner volumeDeliveryOw
 var deliveryChainSequence atomic.Uint64
 
 // deliveryChainID names one delivery chain for the Ledger. A fresh complete
-// delivery mints the ID; its continuations and proof calls inherit it by body
-// identity. A continuation this session never started (a v1 cursor carried
-// across a server restart) gets an ID of its own. The caller holds session.mu.
-func (session *cognitionRefreshSession) deliveryChainID(bodySHA256 string, fresh bool) string {
+// delivery mints the ID; its continuations and proof calls inherit it by Host
+// session and body identity so another session reading the same body cannot
+// overwrite this session's chain ID. A continuation this session never started
+// (a v1 cursor carried across a server restart) gets an ID of its own. The
+// caller holds session.mu.
+func (session *cognitionRefreshSession) deliveryChainID(owner volumeDeliveryOwner, bodySHA256 string, fresh bool) string {
 	if session.chains == nil {
-		session.chains = map[string]string{}
+		session.chains = map[deliveryChainKey]string{}
 	}
+	key := deliveryChainKey{owner: owner, bodySHA256: bodySHA256}
 	if !fresh {
-		if id := session.chains[bodySHA256]; id != "" {
+		if id := session.chains[key]; id != "" {
 			return id
 		}
 	}
 	id := newDeliveryChainID()
-	if _, exists := session.chains[bodySHA256]; !exists {
-		session.chainOrder = append(session.chainOrder, bodySHA256)
+	if _, exists := session.chains[key]; !exists {
+		session.chainOrder = append(session.chainOrder, key)
 	}
-	session.chains[bodySHA256] = id
+	session.chains[key] = id
 	for len(session.chainOrder) > 64 {
 		delete(session.chains, session.chainOrder[0])
 		session.chainOrder = session.chainOrder[1:]

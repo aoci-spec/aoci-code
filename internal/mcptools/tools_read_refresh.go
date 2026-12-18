@@ -64,8 +64,8 @@ type cognitionRefreshSession struct {
 	faultExemptionsUsed map[volumeDeliveryOwner]bool
 	capacity            *hostCapacityVerdict
 	lastCapacityStop    *consumedCapacityStop
-	chains              map[string]string
-	chainOrder          []string
+	chains              map[deliveryChainKey]string
+	chainOrder          []deliveryChainKey
 	// authoringContracts remembers, by contract digest, the refresh
 	// generation in which this process last sent the complete authoring
 	// contract on a Maintain response (maintain_contract.go).
@@ -1047,15 +1047,17 @@ func (session *cognitionRefreshSession) recordAttestedDelivery(
 	if session.capacityStopMatches(owner, delivered) {
 		session.lastCapacityStop = nil
 	}
-	session.markDeliveryAttempt(receiptWithState(delivered, state, reliable))
+	session.recordDeliveryAttempt(receiptWithState(delivered, state, reliable))
 }
 
-func (session *cognitionRefreshSession) markDeliveryAttempt(receipt cognitionReceipt) {
+// recordDeliveryAttempt consumes pending refresh events and advances the
+// session's delivery receipt without closing an open compaction reload
+// attempt. Closing an open attempt belongs to the matching Host session's
+// full-scope delivery chain (noteDeliveryChain) or its own compaction stop.
+func (session *cognitionRefreshSession) recordDeliveryAttempt(receipt cognitionReceipt) {
 	for eventID := range session.pendingEvents {
 		session.consumeEvent(eventID)
 	}
-	// The pending compaction events are consumed, so no reload is open.
-	session.compactionAttempt = nil
 	session.established = true
 	// A chain started earlier can finish after a newer one: its frozen
 	// receipt carries an older generation, which must not move the session
@@ -1066,6 +1068,12 @@ func (session *cognitionRefreshSession) markDeliveryAttempt(receipt cognitionRec
 	}
 	session.pendingReasons = map[string]bool{}
 	session.pendingEvents = map[string]bool{}
+}
+
+func (session *cognitionRefreshSession) markDeliveryAttempt(receipt cognitionReceipt) {
+	// The pending compaction events are consumed, so no reload is open.
+	session.compactionAttempt = nil
+	session.recordDeliveryAttempt(receipt)
 }
 
 // HeldSibling and HoldSibling keep the sibling batch a no-argument Maintain

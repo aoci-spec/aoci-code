@@ -999,6 +999,70 @@ def group_b():
                "index-changed ordinary reread takes over armed attempt; host confirmation closes it and unblocks next compaction"
                if not a14_failed else f"failed={a14_failed} confirm={a14_confirm_text[:80]} next={a14_next_text[:100]}")
 
+        # A15: on the governance-aligned fixture fx (so recordAttestedDelivery is
+        # eligible), a scoped proof (scope=meta with host_delivery_confirmation
+        # and model_cognition_attestation) must NOT close an armed full-scope
+        # compaction attempt kept open after in-order continuation retracted a
+        # false verdict; the next full compaction must still capacity_stop on
+        # the original chain at chunk 2.
+        cli(fx, "config", "set", "overview_delivery.chunk_tokens", "4000")
+        s15 = Session(fx)
+        a15_ch1_text, a15_ch1_err = text_of(s15.call("aoci_overview", {"refresh_reasons": ["context_compaction"], "refresh_event_id": "a15-ev1"}))
+        a15_ch1, _ = meta_and_body(a15_ch1_text)
+        a15_stop1_text, a15_stop1_err = text_of(s15.call("aoci_overview", {"refresh_reasons": ["context_compaction"], "refresh_event_id": "a15-ev2"}))
+        a15_stop1 = parse_kv(a15_stop1_text)
+        a15_chain_id = a15_stop1.get("interrupted_delivery_chain_id") or ""
+        a15_ch2_text, a15_ch2_err = text_of(s15.call("aoci_overview", {"cursor": (a15_ch1 or {}).get("next_cursor") or ""}))
+        a15_ch2, _ = meta_and_body(a15_ch2_text)
+        a15_meta_text, a15_meta_err = text_of(s15.call("aoci_overview", {"scope": "meta"}))
+        a15_meta = parse_kv(a15_meta_text)
+        a15_meta_proof_text, a15_meta_proof_err = text_of(s15.call("aoci_overview", {
+            "scope": "meta",
+            "host_delivery_confirmation": {
+                "version": "overview-delivery-receipt/v1",
+                "body_sha256": a15_meta.get("body_sha256", ""),
+                "body_bytes": int(a15_meta.get("body_utf8_bytes") or 0),
+                "end_marker_observed": True,
+            },
+            "model_cognition_attestation": {
+                "version": "model-cognition-attestation/v1",
+                "index_sha256": a15_meta.get("challenge_index_sha256") or a15_meta.get("index_sha256", ""),
+                "entry_sequence_sha256": a15_meta.get("challenge_entry_sequence_sha256", ""),
+                "entry_count": int(a15_meta.get("entry_count") or 0),
+                "challenge_digest": a15_meta.get("challenge_digest", ""),
+                "reported_entry_count": int(a15_meta.get("entry_count") or 0),
+                "reported_estimated_tokens": int(a15_meta.get("estimated_tokens") or 0),
+                "coverage_percent": 100,
+                "system_mastery_percent": 50,
+                "confidence_percent": 50,
+                "truncation_detected": False,
+                "unseen_sections": [],
+                "uncertainty_reasons": [],
+                "challenge_answers": [],
+            },
+        }))
+        a15_meta_proof = parse_kv(a15_meta_proof_text)
+        a15_stop2_text, a15_stop2_err = text_of(s15.call("aoci_overview", {"refresh_reasons": ["context_compaction"], "refresh_event_id": "a15-ev3"}))
+        a15_stop2 = parse_kv(a15_stop2_text)
+        s15.close()
+        cli(fx, "config", "set", "overview_delivery.chunk_tokens", "8000")
+        a15_checks = {
+            "ch1_and_stop1": not a15_ch1_err and not a15_stop1_err and (a15_ch1 or {}).get("chunk_index") == 1
+                             and a15_stop1.get("delivery_mode") == "capacity_stop" and bool(a15_chain_id),
+            "ch2_served": not a15_ch2_err and (a15_ch2 or {}).get("chunk_index") == 2,
+            "meta_delivered_and_confirmed": not a15_meta_err and not a15_meta_proof_err
+                                            and a15_meta_proof.get("governance_aligned") is True
+                                            and a15_meta_proof.get("host_delivery_status") == "host_delivery_confirmed"
+                                            and a15_meta_proof.get("model_attestation") == "fail",
+            "next_compaction_still_stops": not a15_stop2_err and a15_stop2.get("delivery_mode") == "capacity_stop"
+                                           and a15_stop2.get("interrupted_delivery_chain_id") == a15_chain_id
+                                           and a15_stop2.get("interrupted_chunks_served") == 2,
+        }
+        a15_failed = [name for name, ok in a15_checks.items() if not ok]
+        record("A", "A15.scoped-proof-does-not-close-armed-full-compaction-attempt", "PASS" if not a15_failed else "FAIL",
+               "scoped meta confirmation+attestation on aligned fixture leaves armed full compaction attempt open so next compaction stops at chunk 2"
+               if not a15_failed else f"failed={a15_failed} meta_proof={a15_meta_proof} stop2={a15_stop2_text[:120]}")
+
     # B2: stale entry refresh with preserved semantics
     with open(os.path.join(fx, "pkg", "f001.go"), "a") as f:
         f.write("\nfunc F001b() int { return 1001 }\n")
