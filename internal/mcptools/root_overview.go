@@ -498,7 +498,7 @@ func completeRootOverviewLocked(root, source string, resuming bool) (progress ro
 // handleRootOverviewUpdate answers aoci_update_entry root_overview: the write,
 // then the same terminal_proof a final Apply carries, since the Root's bytes
 // moved and the Baseline record with them.
-func handleRootOverviewUpdate(root, mcpServiceVersion string, in rootOverviewIn, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
+func handleRootOverviewUpdate(root, mcpServiceVersion string, in rootOverviewIn, refreshSession *cognitionRefreshSession, owner volumeDeliveryOwner) *mcp.CallToolResult {
 	start := time.Now()
 	written, recovered, fail := applyRootOverview(root, ledger.SourceAgent, in)
 	metrics := autoMetrics{DeterministicMs: elapsedMilliseconds(start), AOCIToolCalls: 1}
@@ -539,7 +539,7 @@ func handleRootOverviewUpdate(root, mcpServiceVersion string, in rootOverviewIn,
 		Metrics: metrics, Findings: machineFindings{}, RetryScope: []string{}, NextAction: "none",
 		TerminalProof: proof, RootOverviewResult: written,
 	}
-	applyAutoRefreshOutcome(&result, refreshSession, hasPendingSemantic, hasCollectableDatabaseEvidence(facts))
+	applyAutoRefreshOutcome(&result, refreshSession, owner, hasPendingSemantic, hasCollectableDatabaseEvidence(facts))
 	return rootOverviewProgressFields(textResult(renderAutoResult(result)), recovered)
 }
 

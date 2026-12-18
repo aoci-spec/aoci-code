@@ -289,8 +289,8 @@ func registerReadTools(
 					if deliveryFail := pendingCognitionDeliveryFail(root, loaded.set); deliveryFail != nil {
 						return textResult(renderOverviewBlocked(root, "recovery_pending", cognitionStateV2Requested(input)))
 					}
-					deliveredReceipt, markDelivered := refreshSession.explicitDeliveryReceipt(
-						currentReceipt, assessment, eventID, true,
+					deliveredReceipt, markDelivered := refreshSession.explicitDeliveryReceiptFor(
+						owner, currentReceipt, assessment, eventID, true,
 					)
 					sectionCount, entryCount := countOverviewDimensions(repository.doc)
 					sequence, sequenceErr := legacyOverviewSequence(repository.doc, repository.text)
@@ -386,11 +386,12 @@ func registerReadTools(
 		) {
 			return guard(
 				func() *mcp.CallToolResult {
-					return handleGetEntries(
+					return handleGetEntriesFor(
 						root,
 						mcpServiceVersion,
 						input,
 						refreshSession,
+						volumeOwner(request),
 					)
 				},
 			), nil, nil
@@ -415,11 +416,12 @@ func registerReadTools(
 		) {
 			return guard(
 				func() *mcp.CallToolResult {
-					return handleSearch(
+					return handleSearchFor(
 						root,
 						mcpServiceVersion,
 						input,
 						refreshSession,
+						volumeOwner(request),
 					)
 				},
 			), nil, nil
@@ -431,6 +433,15 @@ func handleGetEntries(
 	root, mcpServiceVersion string,
 	input getEntriesIn,
 	refreshSession *cognitionRefreshSession,
+) *mcp.CallToolResult {
+	return handleGetEntriesFor(root, mcpServiceVersion, input, refreshSession, volumeDeliveryOwner{})
+}
+
+func handleGetEntriesFor(
+	root, mcpServiceVersion string,
+	input getEntriesIn,
+	refreshSession *cognitionRefreshSession,
+	owner volumeDeliveryOwner,
 ) *mcp.CallToolResult {
 	start := time.Now()
 
@@ -452,7 +463,7 @@ func handleGetEntries(
 		return failResult(deliveryFail)
 	}
 	if loaded.set.LayoutMode == cognition.LayoutVolumesV1 {
-		return handleVolumeGetEntries(root, mcpServiceVersion, input, loaded, refreshSession, start)
+		return handleVolumeGetEntries(root, mcpServiceVersion, input, loaded, refreshSession, owner, start)
 	}
 	repository := loaded.legacyRepo()
 
@@ -616,7 +627,7 @@ func handleGetEntries(
 	return textResult(mcpMessage("mcp.entries.summary", count) + builder.String())
 }
 
-func handleVolumeGetEntries(root, mcpServiceVersion string, input getEntriesIn, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, start time.Time) *mcp.CallToolResult {
+func handleVolumeGetEntries(root, mcpServiceVersion string, input getEntriesIn, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, owner volumeDeliveryOwner, start time.Time) *mcp.CallToolResult {
 	volumeID := strings.ToLower(strings.TrimSpace(input.VolumeID))
 	if volumeID == "" && (len(input.Paths) > 0 || input.Dir != "") {
 		volumeID = "code"
@@ -694,7 +705,7 @@ func handleVolumeGetEntries(root, mcpServiceVersion string, input getEntriesIn, 
 	}
 	ledger.Append(root, loaded.cfg.LedgerEnabled, ledger.Event{Op: "get_entries", PathsCount: count, DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceAgent, AOCIToolCalls: 1, LocalRecalls: count})
 	return textResult(mcpMessage("mcp.entries.summary", count) + builder.String() +
-		sessionCognitionSuffix(root, mcpServiceVersion, loaded.set, refreshSession))
+		sessionCognitionSuffixFor(root, mcpServiceVersion, loaded.set, refreshSession, owner))
 }
 
 // codeEntryRef resolves a requested Code path to the identity it names. The

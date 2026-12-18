@@ -81,6 +81,115 @@ type deliveryChainKey struct {
 	bodySHA256 string
 }
 
+// capacityOwnerMax bounds per-Host-session capacity lifecycle state so a
+// long-running server serving many transient sessions never grows without
+// bound. Least-recently-used owners are evicted past this cap.
+const capacityOwnerMax = 64
+
+// hostCapacityState holds the complete compaction-reload and capacity-verdict
+// lifecycle for one Host session (volumeDeliveryOwner). Keeping these fields
+// per owner ensures two independent Host sessions sharing one MCP server never
+// overwrite each other's attempts, verdicts, exemptions, pending compaction
+// flags, or consumed capacity stops.
+type hostCapacityState struct {
+	compactionPending  bool
+	compactionEvents   map[string]bool
+	attempt            *compactionDeliveryAttempt
+	verdict            *hostCapacityVerdict
+	faultExemptionUsed bool
+	lastCapacityStop   *consumedCapacityStop
+}
+
+func (session *cognitionRefreshSession) ownerCapacityState(owner volumeDeliveryOwner, create bool) *hostCapacityState {
+	if session == nil {
+		return nil
+	}
+	if st := session.capacityStates[owner]; st != nil {
+		session.touchCapacityOwner(owner)
+		return st
+	}
+	if !create {
+		return nil
+	}
+	if session.capacityStates == nil {
+		session.capacityStates = map[volumeDeliveryOwner]*hostCapacityState{}
+	}
+	st := &hostCapacityState{}
+	session.capacityStates[owner] = st
+	session.capacityOrder = append(session.capacityOrder, owner)
+	for len(session.capacityOrder) > capacityOwnerMax {
+		evict := session.capacityOrder[0]
+		session.capacityOrder = session.capacityOrder[1:]
+		delete(session.capacityStates, evict)
+	}
+	return st
+}
+
+func (session *cognitionRefreshSession) touchCapacityOwner(owner volumeDeliveryOwner) {
+	n := len(session.capacityOrder)
+	if n > 0 && session.capacityOrder[n-1] == owner {
+		return
+	}
+	for i, existing := range session.capacityOrder {
+		if existing == owner {
+			session.capacityOrder = append(session.capacityOrder[:i], session.capacityOrder[i+1:]...)
+			session.capacityOrder = append(session.capacityOrder, owner)
+			return
+		}
+	}
+	session.capacityOrder = append(session.capacityOrder, owner)
+}
+
+func (session *cognitionRefreshSession) pruneOwnerCapacityState(owner volumeDeliveryOwner) {
+	st := session.capacityStates[owner]
+	if st == nil {
+		return
+	}
+	if st.compactionPending || len(st.compactionEvents) > 0 || st.attempt != nil ||
+		st.verdict != nil || st.faultExemptionUsed || st.lastCapacityStop != nil {
+		return
+	}
+	delete(session.capacityStates, owner)
+	for i, existing := range session.capacityOrder {
+		if existing == owner {
+			session.capacityOrder = append(session.capacityOrder[:i], session.capacityOrder[i+1:]...)
+			return
+		}
+	}
+}
+
+func (session *cognitionRefreshSession) capacityFor(owner volumeDeliveryOwner) *hostCapacityVerdict {
+	if st := session.capacityStates[owner]; st != nil {
+		return st.verdict
+	}
+	return nil
+}
+
+func (session *cognitionRefreshSession) compactionAttemptFor(owner volumeDeliveryOwner) *compactionDeliveryAttempt {
+	if st := session.capacityStates[owner]; st != nil {
+		return st.attempt
+	}
+	return nil
+}
+
+func (session *cognitionRefreshSession) anyCapacityVerdict() *hostCapacityVerdict {
+	for i := len(session.capacityOrder) - 1; i >= 0; i-- {
+		if st := session.capacityStates[session.capacityOrder[i]]; st != nil && st.verdict != nil {
+			return st.verdict
+		}
+	}
+	return nil
+}
+
+func (session *cognitionRefreshSession) anyCompactionAttempt() *compactionDeliveryAttempt {
+	for i := len(session.capacityOrder) - 1; i >= 0; i-- {
+		if st := session.capacityStates[session.capacityOrder[i]]; st != nil && st.attempt != nil {
+			return st.attempt
+		}
+	}
+	return nil
+}
+
 func (session *cognitionRefreshSession) newCompactionEvent(owner volumeDeliveryOwner, reasons []string, eventID string) bool {
 	return eventID != "" && containsString(reasons, machinecontract.RefreshReasonContextCompaction) &&
 		!session.compactionEvents[compactionEventKey{owner, eventID}]
@@ -173,16 +282,14 @@ func planOverviewDelivery(framed framedOverviewBody, sequence []overviewChalleng
 // Host still terminates at capacity_stop after at most one extra reload.
 // The caller holds session.mu.
 func (session *cognitionRefreshSession) noteCompactionDeclaration(owner volumeDeliveryOwner, hostReasons []string, eventID string) *hostCapacityInterruption {
-	attempt := session.compactionAttempt
-	if attempt == nil || attempt.Owner != owner || !session.newCompactionEvent(owner, hostReasons, eventID) {
+	st := session.ownerCapacityState(owner, false)
+	if st == nil || st.attempt == nil || !session.newCompactionEvent(owner, hostReasons, eventID) {
 		return nil
 	}
-	if attempt.NonCapacityFault != "" && !session.faultExemptionsUsed[owner] {
-		if session.faultExemptionsUsed == nil {
-			session.faultExemptionsUsed = map[volumeDeliveryOwner]bool{}
-		}
-		session.faultExemptionsUsed[owner] = true
-		session.compactionAttempt = nil
+	attempt := st.attempt
+	if attempt.NonCapacityFault != "" && !st.faultExemptionUsed {
+		st.faultExemptionUsed = true
+		st.attempt = nil
 		return &hostCapacityInterruption{
 			ChainID: attempt.ChainID, EstimatedTokens: attempt.EstimatedTokens,
 			ChunksServed: attempt.ChunksServed, ChunkCount: attempt.ChunkCount,
@@ -192,7 +299,7 @@ func (session *cognitionRefreshSession) noteCompactionDeclaration(owner volumeDe
 	var prev *hostCapacityVerdict
 	failedTokens := attempt.EstimatedTokens
 	interruptions := 1
-	if existing := session.capacity; existing != nil && existing.Owner == owner {
+	if existing := st.verdict; existing != nil {
 		copied := *existing
 		prev = &copied
 		if existing.FailedEstimatedTokens > 0 && existing.FailedEstimatedTokens < failedTokens {
@@ -200,7 +307,7 @@ func (session *cognitionRefreshSession) noteCompactionDeclaration(owner volumeDe
 		}
 		interruptions = existing.Interruptions + 1
 	}
-	session.capacity = &hostCapacityVerdict{
+	st.verdict = &hostCapacityVerdict{
 		Owner:                 owner,
 		FailedEstimatedTokens: failedTokens,
 		Interruptions:         interruptions,
@@ -212,7 +319,7 @@ func (session *cognitionRefreshSession) noteCompactionDeclaration(owner volumeDe
 	}
 	// The interrupted attempt is over: the new declaration either stops or
 	// opens an attempt of its own.
-	session.compactionAttempt = nil
+	st.attempt = nil
 	return &hostCapacityInterruption{
 		ChainID: attempt.ChainID, EstimatedTokens: attempt.EstimatedTokens,
 		ChunksServed: attempt.ChunksServed, ChunkCount: attempt.ChunkCount,
@@ -267,8 +374,8 @@ func (session *cognitionRefreshSession) noteContinuationRejectionLocked(owner vo
 	}
 	if current := session.currentDeliveries[deliveryScope{owner: owner, scope: entry.ctx.RequestedScope}]; current != nil && current.delivery == entry.id {
 		chunkIndex = current.sent
-	} else if attempt := session.compactionAttempt; attempt != nil && attempt.Owner == owner && chainID != "" && attempt.ChainID == chainID {
-		chunkIndex = attempt.ChunksServed
+	} else if st := session.ownerCapacityState(owner, false); st != nil && st.attempt != nil && chainID != "" && st.attempt.ChainID == chainID {
+		chunkIndex = st.attempt.ChunksServed
 	}
 	return chainID, chunkIndex, chunkCount
 }
@@ -283,27 +390,40 @@ func (session *cognitionRefreshSession) noteContinuationFaultLocked(owner volume
 	if session == nil || !isNonCapacityContinuationFault(fault) {
 		return
 	}
-	attempt := session.compactionAttempt
-	if attempt == nil || attempt.Owner != owner {
+	st := session.ownerCapacityState(owner, false)
+	if st == nil || st.attempt == nil {
 		return
 	}
-	if attempt.NonCapacityFault == "" {
-		attempt.NonCapacityFault = fault
+	if st.attempt.NonCapacityFault == "" {
+		st.attempt.NonCapacityFault = fault
 	}
 }
 
-// compactionPending reports whether a declared context_compaction refresh is
-// still waiting for its delivery. The caller holds session.mu.
+// compactionPending reports whether any Host session has a declared
+// context_compaction refresh still waiting for delivery.
 func (session *cognitionRefreshSession) compactionPending() bool {
-	return session.pendingReasons[machinecontract.RefreshReasonContextCompaction]
+	if session.pendingReasons[machinecontract.RefreshReasonContextCompaction] {
+		return true
+	}
+	for _, st := range session.capacityStates {
+		if st != nil && st.compactionPending {
+			return true
+		}
+	}
+	return false
 }
 
+// compactionPendingFor reports whether a declared context_compaction refresh
+// for owner is still waiting for its delivery. The caller holds session.mu.
 func (session *cognitionRefreshSession) compactionPendingFor(owner volumeDeliveryOwner) bool {
-	return session.compactionPending() && session.compactionOwner == owner
+	if st := session.ownerCapacityState(owner, false); st != nil && st.compactionPending {
+		return true
+	}
+	return owner == (volumeDeliveryOwner{}) && session.pendingReasons[machinecontract.RefreshReasonContextCompaction]
 }
 
 func (session *cognitionRefreshSession) canFinishCompaction(owner volumeDeliveryOwner, fullScope bool) bool {
-	return !session.compactionPending() || (fullScope && session.compactionPendingFor(owner))
+	return !session.compactionPendingFor(owner) || fullScope
 }
 
 // noteFreshDelivery records the delivery chain a fresh complete request just
@@ -314,11 +434,13 @@ func (session *cognitionRefreshSession) canFinishCompaction(owner volumeDelivery
 // so later progress, interruptions, and proofs bind to the live chain.
 // The caller holds session.mu.
 func (session *cognitionRefreshSession) noteFreshDelivery(owner volumeDeliveryOwner, chainID string, plan overviewDeliveryPlan, chunkIndex int) {
-	openForOwner := session.compactionAttempt != nil && session.compactionAttempt.Owner == owner
+	st := session.ownerCapacityState(owner, false)
+	openForOwner := st != nil && st.attempt != nil
 	if !session.compactionPendingFor(owner) && !openForOwner {
 		return
 	}
-	session.compactionAttempt = &compactionDeliveryAttempt{
+	st = session.ownerCapacityState(owner, true)
+	st.attempt = &compactionDeliveryAttempt{
 		Owner:           owner,
 		ChainID:         chainID,
 		ScopeIdentity:   plan.ScopeIdentity,
@@ -341,21 +463,26 @@ func (session *cognitionRefreshSession) noteFreshDelivery(owner volumeDeliveryOw
 // post-compaction proof closes it, so an unproved chain cannot restart
 // compaction reloads in a loop. The caller holds session.mu.
 func (session *cognitionRefreshSession) noteChunkServed(owner volumeDeliveryOwner, chainID string, chunkIndex int) {
-	if attempt := session.compactionAttempt; attempt != nil && attempt.Owner == owner && attempt.ChainID == chainID && chunkIndex > attempt.ChunksServed {
+	st := session.ownerCapacityState(owner, false)
+	if st == nil {
+		return
+	}
+	if attempt := st.attempt; attempt != nil && attempt.ChainID == chainID && chunkIndex > attempt.ChunksServed {
 		attempt.ChunksServed = chunkIndex
 		attempt.NonCapacityFault = ""
 		return
 	}
-	if verdict := session.capacity; verdict != nil && verdict.Owner == owner &&
+	if verdict := st.verdict; verdict != nil &&
 		verdict.InterruptedChainID != "" && verdict.InterruptedChainID == chainID &&
 		chunkIndex > verdict.InterruptedChunks {
 		restored := verdict.interruptedAttempt
-		session.capacity = verdict.previous
+		st.verdict = verdict.previous
 		if restored.ChainID != "" {
 			restored.ChunksServed = chunkIndex
 			restored.NonCapacityFault = ""
-			session.compactionAttempt = &restored
+			st.attempt = &restored
 		}
+		session.pruneOwnerCapacityState(owner)
 	}
 }
 
@@ -363,18 +490,20 @@ func (session *cognitionRefreshSession) noteChunkServed(owner volumeDeliveryOwne
 // compaction refresh is pending and the verdict covers a scope this large.
 // The caller holds session.mu.
 func (session *cognitionRefreshSession) capacityStopApplies(owner volumeDeliveryOwner, estimatedTokens int) bool {
-	return session.capacity != nil && session.capacity.Owner == owner && session.compactionPendingFor(owner) &&
-		estimatedTokens >= session.capacity.FailedEstimatedTokens
+	st := session.ownerCapacityState(owner, false)
+	return st != nil && st.verdict != nil && session.compactionPendingFor(owner) &&
+		estimatedTokens >= st.verdict.FailedEstimatedTokens
 }
 
 // capacityFacts reports the verdict and what a compaction reload of a scope
 // this large would get. The caller holds session.mu.
 func (session *cognitionRefreshSession) capacityFacts(owner volumeDeliveryOwner, estimatedTokens int) *hostCapacityFacts {
 	facts := &hostCapacityFacts{CompactionReload: machinecontract.OverviewCompactionReloadDeliver}
-	verdict := session.capacity
-	if verdict == nil || verdict.Owner != owner {
+	st := session.ownerCapacityState(owner, false)
+	if st == nil || st.verdict == nil {
 		return facts
 	}
+	verdict := st.verdict
 	facts.Verdict = true
 	facts.FailedEstimatedTokens = verdict.FailedEstimatedTokens
 	facts.Interruptions = verdict.Interruptions
@@ -388,7 +517,8 @@ func (session *cognitionRefreshSession) capacityFacts(owner volumeDeliveryOwner,
 }
 
 func (session *cognitionRefreshSession) smallerThanCapacityVerdict(owner volumeDeliveryOwner, estimatedTokens int) bool {
-	return session.capacity != nil && session.capacity.Owner == owner && estimatedTokens < session.capacity.FailedEstimatedTokens
+	st := session.ownerCapacityState(owner, false)
+	return st != nil && st.verdict != nil && estimatedTokens < st.verdict.FailedEstimatedTokens
 }
 
 // clearCapacityVerdict forgets the verdict once the Host has confirmed holding
@@ -400,13 +530,18 @@ func (session *cognitionRefreshSession) smallerThanCapacityVerdict(owner volumeD
 // exists, a confirmed complete delivery resets any spent exemption as well.
 // The caller holds session.mu.
 func (session *cognitionRefreshSession) clearCapacityVerdict(owner volumeDeliveryOwner, estimatedTokens int) {
-	if session.capacity != nil && session.capacity.Owner == owner {
-		if estimatedTokens < session.capacity.FailedEstimatedTokens {
+	st := session.ownerCapacityState(owner, false)
+	if st == nil {
+		return
+	}
+	if st.verdict != nil {
+		if estimatedTokens < st.verdict.FailedEstimatedTokens {
 			return
 		}
-		session.capacity = nil
+		st.verdict = nil
 	}
-	delete(session.faultExemptionsUsed, owner)
+	st.faultExemptionUsed = false
+	session.pruneOwnerCapacityState(owner)
 }
 
 // consumeCapacityStop answers the pending compaction refresh with the stop:
@@ -414,18 +549,18 @@ func (session *cognitionRefreshSession) clearCapacityVerdict(owner volumeDeliver
 // transport whose Attestation fell short, so the Host continues source-bound
 // instead of asking again. The caller holds session.mu.
 func (session *cognitionRefreshSession) consumeCapacityStop(owner volumeDeliveryOwner, current cognitionReceipt, eventID string) cognitionReceipt {
-	receipt := receiptWithState(session.deliveredReceipt(current, eventID), cognitionStateUncertain, false)
-	if session.compactionAttempt != nil && session.compactionAttempt.Owner == owner {
-		session.compactionAttempt = nil
-	}
-	session.recordDeliveryAttempt(receipt)
-	session.lastCapacityStop = &consumedCapacityStop{owner: owner, receipt: receipt}
+	receipt := receiptWithState(session.deliveredReceiptFor(owner, current, eventID), cognitionStateUncertain, false)
+	session.clearOwnerPendingCompaction(owner)
+	st := session.ownerCapacityState(owner, true)
+	st.attempt = nil
+	st.lastCapacityStop = &consumedCapacityStop{owner: owner, receipt: receipt}
+	session.recordDeliveryAttemptFor(owner, receipt)
 	return receipt
 }
 
 func (session *cognitionRefreshSession) capacityStopMatches(owner volumeDeliveryOwner, current cognitionReceipt) bool {
-	stop := session.lastCapacityStop
-	return stop != nil && stop.owner == owner && receiptIdentityMatches(stop.receipt, current)
+	st := session.ownerCapacityState(owner, false)
+	return st != nil && st.lastCapacityStop != nil && receiptIdentityMatches(st.lastCapacityStop.receipt, current)
 }
 
 // noteDeliveryChain stamps a rendered response with its chain ID and the
@@ -458,14 +593,14 @@ func (session *cognitionRefreshSession) noteDeliveryChain(owner volumeDeliveryOw
 		if fullScope && delivery.Attestation.DeliveryIntegrity == deliveryIntegrityConfirmed {
 			session.clearCapacityVerdict(owner, estimatedTokens)
 		}
-		if attempt := session.compactionAttempt; fullScope && attempt != nil &&
-			attempt.Owner == owner &&
-			attempt.ScopeIdentity == delivery.Facts.IndexSHA256 &&
-			attempt.ChainID == chainID {
-			session.compactionAttempt = nil
+		if st := session.ownerCapacityState(owner, false); fullScope && st != nil && st.attempt != nil &&
+			st.attempt.ScopeIdentity == delivery.Facts.IndexSHA256 &&
+			st.attempt.ChainID == chainID {
+			st.attempt = nil
 			if provenComplete && !session.smallerThanCapacityVerdict(owner, estimatedTokens) {
-				delete(session.faultExemptionsUsed, owner)
+				st.faultExemptionUsed = false
 			}
+			session.pruneOwnerCapacityState(owner)
 		}
 		return
 	}

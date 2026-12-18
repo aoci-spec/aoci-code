@@ -194,8 +194,8 @@ func handleVolumeOverview(
 		return textResult(renderOverviewBlocked(root, "recovery_pending", cognitionStateV2Requested(input)))
 	}
 	if !view.Available {
-		delivered, _ := refreshSession.explicitDeliveryReceipt(
-			current, assessment, eventID, false,
+		delivered, _ := refreshSession.explicitDeliveryReceiptFor(
+			owner, current, assessment, eventID, false,
 		)
 		output := renderAbsentVolumeOverview(
 			root, loaded.set, view, delivered, assessment,
@@ -304,8 +304,8 @@ func handleVolumeOverview(
 		assessment.Semantic.GovernanceAligned = false
 		assessment.Semantic.GovernanceBlockerCount++
 	}
-	delivered, markDelivered := refreshSession.explicitDeliveryReceipt(
-		current, assessment, eventID, true,
+	delivered, markDelivered := refreshSession.explicitDeliveryReceiptFor(
+		owner, current, assessment, eventID, true,
 	)
 	delivered = receiptWithDeliveredVolumes(delivered, view)
 	sectionCount, sectionRoot := volumeSectionMetadata(view)

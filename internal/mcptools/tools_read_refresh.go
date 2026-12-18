@@ -55,17 +55,14 @@ type cognitionRefreshSession struct {
 	// currentOrder is its eviction order, oldest first.
 	currentDeliveries map[deliveryScope]*currentDelivery
 	currentOrder      []deliveryScope
-	// compactionAttempt, capacity, chains, and chainOrder belong to the
-	// Host-capacity loop breaker and the delivery chain IDs the Ledger
-	// carries (overview_capacity.go).
-	compactionAttempt   *compactionDeliveryAttempt
-	compactionOwner     volumeDeliveryOwner
-	compactionEvents    map[compactionEventKey]bool
-	faultExemptionsUsed map[volumeDeliveryOwner]bool
-	capacity            *hostCapacityVerdict
-	lastCapacityStop    *consumedCapacityStop
-	chains              map[deliveryChainKey]string
-	chainOrder          []deliveryChainKey
+	// capacityStates, capacityOrder, compactionEvents, chains, and chainOrder
+	// belong to the per-Host-session capacity loop breaker and the delivery
+	// chain IDs the Ledger carries (overview_capacity.go).
+	capacityStates   map[volumeDeliveryOwner]*hostCapacityState
+	capacityOrder    []volumeDeliveryOwner
+	compactionEvents map[compactionEventKey]bool
+	chains           map[deliveryChainKey]string
+	chainOrder       []deliveryChainKey
 	// authoringContracts remembers, by contract digest, the refresh
 	// generation in which this process last sent the complete authoring
 	// contract on a Maintain response (maintain_contract.go).
@@ -468,13 +465,17 @@ func (session *cognitionRefreshSession) RecordAlignedIdentity(identity string, a
 // each step blocking the abuse of the next. The normal output is refresh_not_required, which is
 // the licence that "no recall is needed".
 func (session *cognitionRefreshSession) cognitionStatusLine(current cognitionReceipt) string {
+	return session.cognitionStatusLineFor(volumeDeliveryOwner{}, current)
+}
+
+func (session *cognitionRefreshSession) cognitionStatusLineFor(owner volumeDeliveryOwner, current cognitionReceipt) string {
 	if session == nil {
 		return ""
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	generation := session.generation
-	pending := session.pendingReasonList()
+	pending := session.pendingReasonListFor(owner)
 	identityMatches := session.established && receiptReliable(session.lastReceipt) &&
 		receiptIdentityMatches(session.lastReceipt, current)
 	const checkpointHint = "; next: call aoci_overview with check_only=true for the exact checkpoint"
@@ -505,21 +506,33 @@ func (session *cognitionRefreshSession) cognitionStatusLine(current cognitionRec
 // sessionCognitionSuffix produces the session cognition line suffix for Volumes v1 read tool responses.
 // The Legacy layout, or a missing session, returns an empty string and the read tool outputs as it is.
 func sessionCognitionSuffix(root, serviceVersion string, set *cognition.Set, session *cognitionRefreshSession) string {
+	return sessionCognitionSuffixFor(root, serviceVersion, set, session, volumeDeliveryOwner{})
+}
+
+func sessionCognitionSuffixFor(root, serviceVersion string, set *cognition.Set, session *cognitionRefreshSession, owner volumeDeliveryOwner) string {
 	if session == nil || set == nil || set.LayoutMode != cognition.LayoutVolumesV1 {
 		return ""
 	}
-	return session.cognitionStatusLine(newVolumeCognitionReceipt(root, serviceVersion, set, mustVolumeScope(set)))
+	return session.cognitionStatusLineFor(owner, newVolumeCognitionReceipt(root, serviceVersion, set, mustVolumeScope(set)))
 }
 
-func (session *cognitionRefreshSession) pendingReasonList() []string {
-	reasons := make([]string, 0, len(session.pendingReasons))
+func (session *cognitionRefreshSession) pendingReasonListFor(owner volumeDeliveryOwner) []string {
+	reasons := make([]string, 0, len(session.pendingReasons)+1)
+	hasCompaction := false
 	for reason := range session.pendingReasons {
+		if reason == machinecontract.RefreshReasonContextCompaction {
+			hasCompaction = true
+		}
 		reasons = append(reasons, reason)
+	}
+	if !hasCompaction && session.compactionPendingFor(owner) {
+		reasons = append(reasons, machinecontract.RefreshReasonContextCompaction)
 	}
 	return orderedRefreshReasons(reasons)
 }
 
 func (session *cognitionRefreshSession) addHostReasons(owner volumeDeliveryOwner, reasons []string, eventID string) {
+	hasCompaction := containsString(reasons, machinecontract.RefreshReasonContextCompaction)
 	compaction := session.newCompactionEvent(owner, reasons, eventID)
 	if len(reasons) == 0 || (session.consumedEvents[eventID] && !compaction) {
 		return
@@ -528,16 +541,30 @@ func (session *cognitionRefreshSession) addHostReasons(owner volumeDeliveryOwner
 		session.rememberCompactionEvent(owner, eventID)
 		session.invalidateCompactionProof(owner)
 	}
+	if hasCompaction {
+		st := session.ownerCapacityState(owner, true)
+		st.compactionPending = true
+		if eventID != "" {
+			if st.compactionEvents == nil {
+				st.compactionEvents = map[string]bool{}
+			}
+			st.compactionEvents[eventID] = true
+		}
+	}
 	for _, reason := range reasons {
+		if reason == machinecontract.RefreshReasonContextCompaction {
+			continue
+		}
 		session.pendingReasons[reason] = true
 	}
-	session.pendingEvents[eventID] = true
+	if !hasCompaction && eventID != "" {
+		session.pendingEvents[eventID] = true
+	}
 }
 
 // Keep old cursor bodies transportable, but withdraw their authority to
 // establish cognition. A fresh delivery replaces the record for its scope.
 func (session *cognitionRefreshSession) invalidateCompactionProof(owner volumeDeliveryOwner) {
-	session.compactionOwner = owner
 	for scope, delivery := range session.currentDeliveries {
 		if scope.owner == owner {
 			delivery.beforeCompaction = true
@@ -589,7 +616,7 @@ func (session *cognitionRefreshSession) evaluateRefresh(
 	// interruption the Host-capacity verdict records.
 	interruption := session.noteCompactionDeclaration(owner, hostReasons, eventID)
 	initial := !session.established
-	hadPending := len(session.pendingReasons) > 0
+	hadPending := len(session.pendingReasons) > 0 || session.compactionPendingFor(owner)
 
 	// A phase transition with no semantic change is acknowledged but does not
 	// create a full-refresh obligation. When combined with another reason it is
@@ -608,15 +635,7 @@ func (session *cognitionRefreshSession) evaluateRefresh(
 	// The expensive evaluation has already computed the alignment fact; cache it for the cheap read-tool line to reuse (the caller holds the lock).
 	session.noteAlignedIdentity(current.ScopeIdentity, facts.GovernanceAligned && facts.Count == 0)
 
-	reasons := session.pendingReasonList()
-	if input.CheckOnly && session.compactionPending() && !session.compactionPendingFor(owner) {
-		for i, reason := range reasons {
-			if reason == machinecontract.RefreshReasonContextCompaction {
-				reasons = append(reasons[:i], reasons[i+1:]...)
-				break
-			}
-		}
-	}
+	reasons := session.pendingReasonListFor(owner)
 	stable := input.StableCheckpoint != nil && *input.StableCheckpoint
 	status := machinecontract.RefreshStatusNotRequired
 	identityMatches := receiptIdentityMatches(session.lastReceipt, current)
@@ -740,8 +759,16 @@ func (session *cognitionRefreshSession) deliveredReceipt(
 	current cognitionReceipt,
 	eventID string,
 ) cognitionReceipt {
+	return session.deliveredReceiptFor(volumeDeliveryOwner{}, current, eventID)
+}
+
+func (session *cognitionRefreshSession) deliveredReceiptFor(
+	owner volumeDeliveryOwner,
+	current cognitionReceipt,
+	eventID string,
+) cognitionReceipt {
 	if eventID == "" {
-		eventID = session.pendingEventReceiptID()
+		eventID = session.pendingEventReceiptIDFor(owner)
 	}
 	return receiptWithRefresh(
 		receiptWithState(current, cognitionStateValid, true),
@@ -751,17 +778,18 @@ func (session *cognitionRefreshSession) deliveredReceipt(
 	)
 }
 
-// explicitDeliveryReceipt separates delivery completeness from currency. A
+// explicitDeliveryReceiptFor separates delivery completeness from currency. A
 // complete formal body can be returned while source governance is dirty, but
 // that body must not establish or clear a reliable model receipt.
-func (session *cognitionRefreshSession) explicitDeliveryReceipt(
+func (session *cognitionRefreshSession) explicitDeliveryReceiptFor(
+	owner volumeDeliveryOwner,
 	current cognitionReceipt,
 	assessment cognitionRefreshAssessment,
 	eventID string,
 	complete bool,
 ) (cognitionReceipt, bool) {
 	if complete && assessment.Semantic.GovernanceAligned {
-		return session.deliveredReceipt(current, eventID), true
+		return session.deliveredReceiptFor(owner, current, eventID), true
 	}
 	state := cognitionStateUncertain
 	if !assessment.Semantic.GovernanceAligned {
@@ -777,8 +805,21 @@ func (session *cognitionRefreshSession) explicitDeliveryReceipt(
 }
 
 func (session *cognitionRefreshSession) pendingEventReceiptID() string {
-	events := make([]string, 0, len(session.pendingEvents))
+	return session.pendingEventReceiptIDFor(volumeDeliveryOwner{})
+}
+
+func (session *cognitionRefreshSession) pendingEventReceiptIDFor(owner volumeDeliveryOwner) string {
+	seen := map[string]bool{}
 	for eventID := range session.pendingEvents {
+		seen[eventID] = true
+	}
+	if st := session.ownerCapacityState(owner, false); st != nil {
+		for eventID := range st.compactionEvents {
+			seen[eventID] = true
+		}
+	}
+	events := make([]string, 0, len(seen))
+	for eventID := range seen {
 		events = append(events, eventID)
 	}
 	sort.Strings(events)
@@ -1045,16 +1086,35 @@ func (session *cognitionRefreshSession) recordAttestedDelivery(
 		state = cognitionStateValid
 	}
 	if session.capacityStopMatches(owner, delivered) {
-		session.lastCapacityStop = nil
+		if st := session.ownerCapacityState(owner, false); st != nil {
+			st.lastCapacityStop = nil
+			session.pruneOwnerCapacityState(owner)
+		}
 	}
-	session.recordDeliveryAttempt(receiptWithState(delivered, state, reliable))
+	if fullScope {
+		session.clearOwnerPendingCompaction(owner)
+	}
+	session.recordDeliveryAttemptFor(owner, receiptWithState(delivered, state, reliable))
 }
 
-// recordDeliveryAttempt consumes pending refresh events and advances the
-// session's delivery receipt without closing an open compaction reload
-// attempt. Closing an open attempt belongs to the matching Host session's
-// full-scope delivery chain (noteDeliveryChain) or its own compaction stop.
-func (session *cognitionRefreshSession) recordDeliveryAttempt(receipt cognitionReceipt) {
+func (session *cognitionRefreshSession) clearOwnerPendingCompaction(owner volumeDeliveryOwner) {
+	if st := session.ownerCapacityState(owner, false); st != nil {
+		for eventID := range st.compactionEvents {
+			session.consumeEvent(eventID)
+		}
+		st.compactionPending = false
+		st.compactionEvents = nil
+		session.pruneOwnerCapacityState(owner)
+	}
+	if owner == (volumeDeliveryOwner{}) {
+		delete(session.pendingReasons, machinecontract.RefreshReasonContextCompaction)
+	}
+}
+
+// recordDeliveryAttemptFor consumes shared non-compaction pending refresh
+// events and advances the session's delivery receipt without closing any
+// owner's open compaction reload attempt or another owner's pending compaction.
+func (session *cognitionRefreshSession) recordDeliveryAttemptFor(_ volumeDeliveryOwner, receipt cognitionReceipt) {
 	for eventID := range session.pendingEvents {
 		session.consumeEvent(eventID)
 	}
@@ -1071,9 +1131,18 @@ func (session *cognitionRefreshSession) recordDeliveryAttempt(receipt cognitionR
 }
 
 func (session *cognitionRefreshSession) markDeliveryAttempt(receipt cognitionReceipt) {
-	// The pending compaction events are consumed, so no reload is open.
-	session.compactionAttempt = nil
-	session.recordDeliveryAttempt(receipt)
+	// Direct unit-test callers simulate consuming the session's reload events
+	// and closing any open compaction reload attempt.
+	for owner, st := range session.capacityStates {
+		for eventID := range st.compactionEvents {
+			session.consumeEvent(eventID)
+		}
+		st.compactionPending = false
+		st.compactionEvents = nil
+		st.attempt = nil
+		session.pruneOwnerCapacityState(owner)
+	}
+	session.recordDeliveryAttemptFor(volumeDeliveryOwner{}, receipt)
 }
 
 // HeldSibling and HoldSibling keep the sibling batch a no-argument Maintain

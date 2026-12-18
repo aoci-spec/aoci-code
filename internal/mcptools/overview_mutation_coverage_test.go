@@ -96,8 +96,8 @@ func TestMutationCoverageN01bN01cOutOfOrderAndChunkTokensChanged(t *testing.T) {
 			}
 
 			ev2, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev2")))
-			if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.capacity != nil {
-				t.Fatalf("%s: ev2 must be exempted after %s: ev2=%+v cap=%+v", tc.name, tc.wantFailCode, ev2, session.capacity)
+			if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.anyCapacityVerdict() != nil {
+				t.Fatalf("%s: ev2 must be exempted after %s: ev2=%+v cap=%+v", tc.name, tc.wantFailCode, ev2, session.anyCapacityVerdict())
 			}
 		})
 	}
@@ -135,8 +135,8 @@ func TestMutationCoverageN04ReplayOfServedChunkDoesNotClearFault(t *testing.T) {
 
 	// The fault must still stand, so ev2 is exempted rather than capacity_stop.
 	ev2, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev2")))
-	if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.capacity != nil {
-		t.Fatalf("N04: replaying an already-served chunk cleared NonCapacityFault: ev2=%+v cap=%+v", ev2, session.capacity)
+	if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.anyCapacityVerdict() != nil {
+		t.Fatalf("N04: replaying an already-served chunk cleared NonCapacityFault: ev2=%+v cap=%+v", ev2, session.anyCapacityVerdict())
 	}
 	found := false
 	for _, ev := range readLedgerOps(t, root) {
@@ -295,8 +295,8 @@ func TestMutationCoverageN16N17LivePathSnapshotRejectionsMarkAndLog(t *testing.T
 				t.Fatal(err)
 			}
 			ev2, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev2")))
-			if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.capacity != nil {
-				t.Fatalf("%s: ev2 must be exempted after live snapshot rejection: ev2=%+v cap=%+v", tc.name, ev2, session.capacity)
+			if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.anyCapacityVerdict() != nil {
+				t.Fatalf("%s: ev2 must be exempted after live snapshot rejection: ev2=%+v cap=%+v", tc.name, ev2, session.anyCapacityVerdict())
 			}
 		})
 	}
@@ -349,8 +349,8 @@ func TestMutationCoverageN14ReplacedWhileFallingBackMarksAndLogs(t *testing.T) {
 	}
 
 	ev2, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev2")))
-	if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.capacity != nil {
-		t.Fatalf("N14: ev2 must be exempted after fallback replacement: ev2=%+v cap=%+v", ev2, session.capacity)
+	if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.anyCapacityVerdict() != nil {
+		t.Fatalf("N14: ev2 must be exempted after fallback replacement: ev2=%+v cap=%+v", ev2, session.anyCapacityVerdict())
 	}
 }
 
@@ -395,8 +395,8 @@ func TestMutationCoverageN18DeliveryGoneWhileWaitingMarksAndLogs(t *testing.T) {
 	}
 
 	ev2, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev2")))
-	if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.capacity != nil {
-		t.Fatalf("N18: ev2 must be exempted after delivery-gone-while-waiting: ev2=%+v cap=%+v", ev2, session.capacity)
+	if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.anyCapacityVerdict() != nil {
+		t.Fatalf("N18: ev2 must be exempted after delivery-gone-while-waiting: ev2=%+v cap=%+v", ev2, session.anyCapacityVerdict())
 	}
 }
 
