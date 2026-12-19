@@ -155,6 +155,43 @@ func resolveBatchRecovery(root string, set *cognition.Set, ordered []normalizedA
 	return newestArchived, recovery, err
 }
 
+func resolveNextEntriesBatchGeneration(root, baseKey string, participants []cognitionVolumeWriteTarget) (string, *atomicBatchRecovery, error) {
+	for generation := 1; ; generation++ {
+		digest := sha256.Sum256([]byte("cognition-volume-entries-generation/v1\x00" + baseKey + "\x00" + strconv.Itoa(generation)))
+		key := hex.EncodeToString(digest[:])
+		active, err := loadAtomicBatchRecovery(root, key)
+		if err == nil {
+			return key, active, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", nil, err
+		}
+		archived, err := loadEntriesRecoveryIncludingArchive(root, key)
+		if os.IsNotExist(err) {
+			return key, nil, nil
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if recoveryMatchesAllParticipantsPostimage(participants, archived) {
+			return key, archived, nil
+		}
+	}
+}
+
+func recoveryMatchesAllParticipantsPostimage(participants []cognitionVolumeWriteTarget, recovery *atomicBatchRecovery) bool {
+	if recovery == nil || len(recovery.Assets) == 0 {
+		return false
+	}
+	for _, recoveryAsset := range recovery.Assets {
+		participant := targetByPath(participants, recoveryAsset.Path)
+		if participant == nil || participant.CurrentSHA != recoveryAsset.PostSHA256 {
+			return false
+		}
+	}
+	return true
+}
+
 func atomicBatchRecoveryPath(root, batchKey string) string {
 	return filepath.Join(root, ".aoci", "transactions", "entries-"+batchKey+".json")
 }

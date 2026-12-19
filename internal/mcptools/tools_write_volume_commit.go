@@ -758,20 +758,18 @@ func planCognitionVolumeUpdatesMode(
 	}
 	if recovery != nil && recovery.archived {
 		// An archived receipt under history/ only proves idempotent replay when
-		// every participant already holds its postimage. If a revert returned a
-		// volume to PreSHA256, do not mistake the archived record for an active
-		// in-flight transaction (which would skip pending guards, delete-only
-		// settlement, and persisting an active recovery receipt).
-		allAtPost := len(recovery.Assets) > 0
-		for _, recoveryAsset := range recovery.Assets {
-			participant := targetByPath(participants, recoveryAsset.Path)
-			if participant == nil || participant.CurrentSHA != recoveryAsset.PostSHA256 {
-				allAtPost = false
-				break
+		// every participant already holds its postimage. If a revert or prior
+		// remove+recreate returned a volume away from PostSHA256, walk entry
+		// batch generations so we neither mistake an archived record for an
+		// active in-flight recovery nor collide with the earlier immutable
+		// archive under history/ when archiving the new commit.
+		if !recoveryMatchesAllParticipantsPostimage(participants, recovery) {
+			nextKey, nextRecovery, genErr := resolveNextEntriesBatchGeneration(root, batchKey, participants)
+			if genErr != nil {
+				return nil, &Fail{Code: errInternal, Msg: mcpMessage("entries.recovery_receipt.invalid", localeSafeWriteDetail(genErr.Error()))}
 			}
-		}
-		if !allAtPost {
-			recovery = nil
+			batchKey = nextKey
+			recovery = nextRecovery
 		}
 	}
 	if recovery != nil {

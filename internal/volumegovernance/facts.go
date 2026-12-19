@@ -1416,23 +1416,19 @@ func restoreCommand(root string, paths []string) string {
 	return command
 }
 
-var powerShellSingleQuotes = strings.NewReplacer(
-	"'", "''",
-	"\u2018", "\u2018\u2018",
-	"\u2019", "\u2019\u2019",
-	"\u201a", "\u201a\u201a",
-	"\u201b", "\u201b\u201b",
-)
-
-// quoteShellArgument quotes one argument for the Host's shell: PowerShell
-// single-quoted verbatim string on Windows (blocking $() expansion and backtick
-// escapes), POSIX single quotes elsewhere.
+// quoteShellArgument quotes one argument for the Host's shell: double quotes
+// on Windows (compatible with both cmd.exe and PowerShell while rejecting any
+// metacharacter that either shell interprets inside double quotes), POSIX
+// single quotes elsewhere.
 func quoteShellArgument(argument string) (string, bool) {
 	if strings.ContainsAny(argument, "\x00\r\n") {
 		return "", false
 	}
 	if runtime.GOOS == "windows" {
-		return "'" + powerShellSingleQuotes.Replace(argument) + "'", true
+		if strings.ContainsAny(argument, "\"`$%!") {
+			return "", false
+		}
+		return `"` + argument + `"`, true
 	}
 	return "'" + strings.ReplaceAll(argument, "'", `'"'"'`) + "'", true
 }
