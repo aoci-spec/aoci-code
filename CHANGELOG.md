@@ -4,6 +4,14 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- Added additive Overview chunk-receipt ergonomics without changing formal body
+  bytes or `overview-chunk-receipt/v1`: the final Chunk (`completed=true`) now
+  repeats `body_sha256`, `body_utf8_bytes`, `entry_count`, and
+  `estimated_tokens` alongside the Challenge metadata so Hosts need not scroll
+  back to Chunk 1 before confirming and attesting, and full-delivery Chunks now
+  carry optional bounded `section_ordinals` (`section`, `first_ordinal`,
+  `last_ordinal`, up to 64 sections per Chunk, omitted on deltas) derived from
+  the exact formal Entry sequence.
 - Added a single-parse `index.BatchEditor` for Code batch planning, parallel
   sibling reprojection, and parallel replay (`codebatch.Replay`), replacing
   per-entry full-document re-parses and re-joins with one parse and one

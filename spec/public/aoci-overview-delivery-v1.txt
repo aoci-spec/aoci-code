@@ -89,8 +89,16 @@ Every Chunk uses the existing `overview-chunk-receipt/v1`. Its proof includes
 the Index SHA-256, Chunk index and count, first and last Entry ordinals, Chunk
 body byte and estimated-token counts, Chunk SHA-256, `next_cursor`, and
 completion state. The first Chunk also carries the full-body receipt; middle
-Chunks carry only the minimal Receipt and body. v1 is sufficient and no v2 is
-introduced.
+Chunks carry only the minimal Receipt and body; the final Chunk repeats
+`body_sha256`, `body_utf8_bytes`, `entry_count`, and `estimated_tokens`
+alongside the Challenge so the Host has every confirmation and attestation
+input in the final response without scrolling back to Chunk 1. On full
+deliveries (not deltas), each Chunk may also include optional additive
+`section_ordinals` (`[{"section","first_ordinal","last_ordinal"}]`, omitted
+when a Chunk spans more than 64 sections) listing the contiguous formal-ordinal
+ranges of each directory or database namespace inside that Chunk; it carries
+section names only (never object identities, Tags, or F) and never alters
+formal body bytes or `body_sha256`. v1 is sufficient and no v2 is introduced.
 
 Legacy Whole-Index uses one `formal_entry_ordinal`: the 1-based position in the
 formal Entry sequence, with valid range `1..entry_count`. Header content,
