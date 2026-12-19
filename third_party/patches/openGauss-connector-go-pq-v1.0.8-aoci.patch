@@ -1,9 +1,9 @@
 diff --git a/AOCI-PATCHES.md b/AOCI-PATCHES.md
 new file mode 100644
-index 0000000..945fdb0
+index 0000000..7201498
 --- /dev/null
 +++ b/AOCI-PATCHES.md
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,37 @@
 +# AOCI connector patch set
 +
 +This module is based on the official
@@ -28,8 +28,14 @@ index 0000000..945fdb0
 +  PBKDF2 iteration counts outside `1..1,000,000` before parsing or computation;
 +  and
 +- refuse a backend message whose length is below its own header or above the
-+  server's 1 GiB allocation limit as a driver error, instead of panicking on
-+  a negative slice bound or allocating whatever the frame names;
++  server's 1 GiB allocation limit as a driver error, and read large frames
++  incrementally instead of eagerly pre-allocating up to 1 GiB from a 5-byte
++  header;
++- convert `runtime.Error` wire-decoding panics in `errRecover` into driver
++  errors on a bad connection rather than crashing the host process;
++- bound the main socket deadline on query cancellation even when the cancel
++  socket itself completes, and redact query-string, `opengauss://`, spaced, and
++  escaped-quote password forms in `redactPW`/`redactURL`;
 +- refuse a connection string whose quoted value ends in a backslash instead of
 +  stepping past the end of the input, which panicked in every parser entry
 +  point (found by fuzzing `ParseConfigStrict`).
@@ -37,10 +43,10 @@ index 0000000..945fdb0
 +The upstream `LICENSE.md` remains authoritative for this vendored module.
 diff --git a/aoci_security_patch_test.go b/aoci_security_patch_test.go
 new file mode 100644
-index 0000000..f2c0bdc
+index 0000000..32f8b88
 --- /dev/null
 +++ b/aoci_security_patch_test.go
-@@ -0,0 +1,501 @@
+@@ -0,0 +1,568 @@
 +package pq
 +
 +import (
@@ -48,6 +54,7 @@ index 0000000..f2c0bdc
 +	"bytes"
 +	"context"
 +	"crypto/tls"
++	"database/sql/driver"
 +	"encoding/binary"
 +	"errors"
 +	"io"
@@ -542,6 +549,72 @@ index 0000000..f2c0bdc
 +		}
 +	}
 +}
++
++func TestAOCIRedactPWCoversAllForms(t *testing.T) {
++	cases := []struct {
++		in     string
++		secret string
++	}{
++		{"postgres://u@127.0.0.1:5432/db?password=QuerySecret123&sslmode=disable", "QuerySecret123"},
++		{"opengauss://u:UrlSecret456@127.0.0.1:5432/db?sslmode=disable", "UrlSecret456"},
++		{"host=127.0.0.1 password = SpacedSecret789 user=u", "SpacedSecret789"},
++		{`host=127.0.0.1 password='esc\'QuoteSecret' user=u`, "QuoteSecret"},
++	}
++	for _, tc := range cases {
++		got := redactPW(tc.in)
++		if strings.Contains(got, tc.secret) {
++			t.Fatalf("redactPW(%q) leaked secret %q: %q", tc.in, tc.secret, got)
++		}
++	}
++}
++
++func TestAOCIErrRecoverConvertsRuntimeError(t *testing.T) {
++	cn := &conn{}
++	var err error
++	func() {
++		defer cn.errRecover(&err)
++		var b []byte
++		_ = b[1]
++	}()
++	if err == nil || !strings.Contains(err.Error(), "protocol runtime error") {
++		t.Fatalf("expected protocol runtime error, got %v", err)
++	}
++	if cn.err.get() != driver.ErrBadConn {
++		t.Fatalf("expected connection marked bad, got %v", cn.err.get())
++	}
++}
++
++func TestAOCIRecvMessageLargeTruncatedHeaderDoesNotOOM(t *testing.T) {
++	// 5-byte header claiming 512 MiB followed immediately by EOF must fail
++	// cleanly with io.ErrUnexpectedEOF without pre-allocating 512 MiB.
++	frame := []byte{'D', 0x20, 0x00, 0x00, 0x04}
++	cn := &conn{buf: bufio.NewReader(bytes.NewReader(frame)), scratch: make([]byte, 512)}
++	var r readBuf
++	_, err := cn.recvMessage(&r)
++	if !errors.Is(err, io.ErrUnexpectedEOF) {
++		t.Fatalf("expected ErrUnexpectedEOF, got %v", err)
++	}
++}
++
++type deadlineRecorderConn struct {
++	net.Conn
++	deadline time.Time
++}
++
++func (d *deadlineRecorderConn) SetDeadline(t time.Time) error {
++	d.deadline = t
++	return nil
++}
++
++func TestAOCIUnblockAfterCancelSetsGraceDeadlineOnNilError(t *testing.T) {
++	rec := &deadlineRecorderConn{}
++	cn := &conn{c: rec}
++	before := time.Now()
++	cn.unblockAfterFailedCancel(nil)
++	if rec.deadline.IsZero() || rec.deadline.Before(before) || rec.deadline.After(before.Add(watchCancelDialContextTimeout+time.Second)) {
++		t.Fatalf("expected bounded grace deadline, got %v (before=%v)", rec.deadline, before)
++	}
++}
 diff --git a/config.go b/config.go
 index 0911176..38e66fc 100644
 --- a/config.go
@@ -729,10 +802,18 @@ index 0911176..38e66fc 100644
  			}
  			if end == len(s) {
 diff --git a/conn.go b/conn.go
-index 7185409..8926701 100644
+index 7185409..6465a0a 100644
 --- a/conn.go
 +++ b/conn.go
-@@ -56,6 +56,8 @@ const (
+@@ -2,6 +2,7 @@ package pq
+ 
+ import (
+ 	"bufio"
++	"bytes"
+ 	"context"
+ 	"crypto/md5"
+ 	"crypto/tls"
+@@ -56,6 +57,8 @@ const (
  
  	Sm3Password = 3
  
@@ -741,7 +822,7 @@ index 7185409..8926701 100644
  	ClientEncoding        = "client_encoding"
  	ServerEncoding        = "server_encoding"
  	ServerVersion         = "server_version"
-@@ -701,6 +703,10 @@ func (cn *conn) saveMessage(typ byte, buf *readBuf) {
+@@ -701,6 +704,10 @@ func (cn *conn) saveMessage(typ byte, buf *readBuf) {
  
  // recvMessage receives any message from the backend, or returns an error if
  // a problem occurred while reading the message.
@@ -752,7 +833,7 @@ index 7185409..8926701 100644
  func (cn *conn) recvMessage(r *readBuf) (byte, error) {
  	// workaround for a QueryRow bug, see exec
  	if cn.saveMessageType != 0 {
-@@ -720,6 +726,12 @@ func (cn *conn) recvMessage(r *readBuf) (byte, error) {
+@@ -720,15 +727,36 @@ func (cn *conn) recvMessage(r *readBuf) (byte, error) {
  	// read the type and length of the message that follows
  	t := x[0]
  	n := int(binary.BigEndian.Uint32(x[1:])) - 4
@@ -765,7 +846,36 @@ index 7185409..8926701 100644
  	var y []byte
  	if n <= len(cn.scratch) {
  		y = cn.scratch[:n]
-@@ -855,6 +867,7 @@ func (cn *conn) startup() {
++		_, err = io.ReadFull(cn.buf, y)
++		if err != nil {
++			return 0, err
++		}
+ 	} else {
+-		y = make([]byte, n)
+-	}
+-	_, err = io.ReadFull(cn.buf, y)
+-	if err != nil {
+-		return 0, err
++		// Read large messages incrementally so a 5-byte malicious header claiming
++		// up to 1 GiB cannot force an immediate 1 GiB allocation before bytes arrive.
++		const chunkLimit = 64 * 1024
++		initCap := n
++		if initCap > chunkLimit {
++			initCap = chunkLimit
++		}
++		buf := bytes.NewBuffer(make([]byte, 0, initCap))
++		written, copyErr := io.CopyN(buf, cn.buf, int64(n))
++		if copyErr != nil {
++			if copyErr == io.EOF && written < int64(n) {
++				return 0, io.ErrUnexpectedEOF
++			}
++			return 0, copyErr
++		}
++		y = buf.Bytes()
+ 	}
+ 	*r = y
+ 	return t, nil
+@@ -855,6 +883,7 @@ func (cn *conn) startup() {
  }
  
  func (cn *conn) auth(r *readBuf) {
@@ -773,7 +883,7 @@ index 7185409..8926701 100644
  	switch code := r.int32(); code {
  	case AuthReqOk:
  		// OK
-@@ -935,15 +948,20 @@ func (cn *conn) auth(r *readBuf) {
+@@ -935,15 +964,20 @@ func (cn *conn) auth(r *readBuf) {
  		}
  	case AuthReqSha256:
  		// 这里在openGauss为sha256加密办法，主要代码流程来自jdbc相关实现
@@ -794,7 +904,7 @@ index 7185409..8926701 100644
  			result := RFC5802Algorithm(cn.config.Password, random64code, token, "", serverIteration, "sha256")
  			if len(result) == 0 {
  				errorf("Invalid username/password,login denied.")
-@@ -962,11 +980,13 @@ func (cn *conn) auth(r *readBuf) {
+@@ -962,11 +996,13 @@ func (cn *conn) auth(r *readBuf) {
  				errorf("unexpected password response: %q", t)
  			}
  
@@ -808,7 +918,7 @@ index 7185409..8926701 100644
  			s := string(r.next(4))
  			digest = "md5" + md5s(md5s(cn.config.Password+cn.config.User)+s)
  			w := cn.writeBuf('p')
-@@ -979,6 +999,7 @@ func (cn *conn) auth(r *readBuf) {
+@@ -979,6 +1015,7 @@ func (cn *conn) auth(r *readBuf) {
  				errorf("unexpected password response: %q", t)
  			}
  
@@ -816,7 +926,7 @@ index 7185409..8926701 100644
  			if r.int32() != 0 {
  				errorf("unexpected authentication response: %q", t)
  			}
-@@ -986,6 +1007,7 @@ func (cn *conn) auth(r *readBuf) {
+@@ -986,6 +1023,7 @@ func (cn *conn) auth(r *readBuf) {
  			errorf("The  password-stored method is not supported ,must be plain, md5 or sha256.")
  		}
  	case AuthReqMd5Sha256:
@@ -824,7 +934,7 @@ index 7185409..8926701 100644
  		random64code := string(r.next(64))
  		md5Salt := r.next(4)
  		result := Md5Sha256encode(cn.config.Password, random64code, md5Salt)
-@@ -1003,15 +1025,24 @@ func (cn *conn) auth(r *readBuf) {
+@@ -1003,15 +1041,24 @@ func (cn *conn) auth(r *readBuf) {
  			errorf("unexpected password response: %q", t)
  		}
  
@@ -849,7 +959,7 @@ index 7185409..8926701 100644
  
  			result := RFC5802Algorithm(cn.config.Password, random64code, token, "", serverIteration, "sm3")
  			if len(result) == 0 {
-@@ -1032,6 +1063,7 @@ func (cn *conn) auth(r *readBuf) {
+@@ -1032,6 +1079,7 @@ func (cn *conn) auth(r *readBuf) {
  				errorf("unexpected password response: %q", t)
  			}
  
@@ -857,7 +967,7 @@ index 7185409..8926701 100644
  			if r.int32() != 0 {
  				errorf("unexpected authentication response: %q", t)
  			}
-@@ -1043,6 +1075,19 @@ func (cn *conn) auth(r *readBuf) {
+@@ -1043,6 +1091,19 @@ func (cn *conn) auth(r *readBuf) {
  	}
  }
  
@@ -877,7 +987,7 @@ index 7185409..8926701 100644
  type format int
  
  const formatText format = 0
-@@ -1225,10 +1270,10 @@ func (cn *conn) parseComplete(commandTag string) (driver.Result, string) {
+@@ -1225,10 +1286,10 @@ func (cn *conn) parseComplete(commandTag string) (driver.Result, string) {
  // QuoteIdentifier quotes an "identifier" (e.g. a table or a column name) to be
  // used as part of an SQL statement.  For example:
  //
@@ -892,7 +1002,7 @@ index 7185409..8926701 100644
  //
  // Any double quotes in name will be escaped.  The quoted identifier will be
  // case sensitive when used in a query.  If the input string contains a zero
-@@ -1245,8 +1290,8 @@ func QuoteIdentifier(name string) string {
+@@ -1245,8 +1306,8 @@ func QuoteIdentifier(name string) string {
  // to DDL and other statements that do not accept parameters) to be used as part
  // of an SQL statement.  For example:
  //
@@ -904,7 +1014,7 @@ index 7185409..8926701 100644
  // Any single quotes in name will be escaped. Any backslashes (i.e. "\") will be
  // replaced by two backslashes (i.e. "\\") and the C-style escape identifier
 diff --git a/conn_go18.go b/conn_go18.go
-index d6d7798..fca34ca 100644
+index d6d7798..6c59184 100644
 --- a/conn_go18.go
 +++ b/conn_go18.go
 @@ -125,7 +125,7 @@ func (cn *conn) watchCancel(ctx context.Context) func() {
@@ -916,19 +1026,24 @@ index d6d7798..fca34ca 100644
  			case <-finished:
  			}
  		}()
-@@ -141,7 +141,22 @@ func (cn *conn) watchCancel(ctx context.Context) func() {
+@@ -141,7 +141,27 @@ func (cn *conn) watchCancel(ctx context.Context) func() {
  	return nil
  }
  
 -func (cn *conn) cancel(ctx context.Context) error {
 +// unblockAfterFailedCancel ends a read still waiting on the main connection
-+// when the CancelRequest could not reach the server. A black-holed network
-+// otherwise held the query past its context until TCP keepalive gave up; the
-+// cancel itself still never touches the main connection.
++// when the CancelRequest could not reach the server, or bounds it to a short
++// grace period even when the cancel connection succeeded so a hostile peer
++// that accepts and closes the cancel socket cannot hang the main socket forever.
 +func (cn *conn) unblockAfterFailedCancel(cancelErr error) {
-+	if cancelErr != nil && cn.c != nil {
-+		_ = cn.c.SetDeadline(time.Now())
++	if cn.c == nil {
++		return
 +	}
++	if cancelErr != nil {
++		_ = cn.c.SetDeadline(time.Now())
++		return
++	}
++	_ = cn.c.SetDeadline(time.Now().Add(watchCancelDialContextTimeout))
 +}
 +
 +func (cn *conn) cancel(ctx context.Context) (err error) {
@@ -940,7 +1055,7 @@ index d6d7798..fca34ca 100644
  	// Create a new values map (copy). This makes sure the connection created
  	// in this method cannot write to the same underlying data, which could
  	// cause a concurrent map write panic. This is necessary because cancel
-@@ -153,14 +168,20 @@ func (cn *conn) cancel(ctx context.Context) error {
+@@ -153,14 +173,20 @@ func (cn *conn) cancel(ctx context.Context) error {
  		return err
  	}
  	defer c.Close()
@@ -963,7 +1078,7 @@ index d6d7798..fca34ca 100644
  				return err
  			}
  		}
-@@ -176,7 +197,7 @@ func (cn *conn) cancel(ctx context.Context) error {
+@@ -176,7 +202,7 @@ func (cn *conn) cancel(ctx context.Context) error {
  	// Read until EOF to ensure that the server received the cancel.
  	{
  		_, err := io.Copy(ioutil.Discard, c)
@@ -972,7 +1087,7 @@ index d6d7798..fca34ca 100644
  	}
  }
  
-@@ -226,7 +247,7 @@ func (st *stmt) watchCancel(ctx context.Context) func() {
+@@ -226,7 +252,7 @@ func (st *stmt) watchCancel(ctx context.Context) func() {
  				ctxCancel, cancel := context.WithTimeout(context.Background(), watchCancelDialContextTimeout)
  				defer cancel()
  
@@ -1070,6 +1185,62 @@ index 04a5c1b..bfc1323 100644
  func expandWithIPs(ctx context.Context, lookupFn LookupFunc, fallbacks []*FallbackConfig) ([]*FallbackConfig, error) {
  	var configs []*FallbackConfig
  
+diff --git a/error.go b/error.go
+index 42a2687..cc73569 100644
+--- a/error.go
++++ b/error.go
+@@ -497,7 +497,7 @@ func (cn *conn) errRecover(err *error) {
+ 		// Do nothing
+ 	case runtime.Error:
+ 		cn.err.set(driver.ErrBadConn)
+-		panic(v)
++		*err = fmt.Errorf("pq: protocol runtime error: %v", v)
+ 	case *Error:
+ 		// if v.Fatal() {
+ 		// 	*err = driver.ErrBadConn
+@@ -576,16 +576,19 @@ func (e *parseConfigError) Unwrap() error {
+ }
+ 
+ func redactPW(connString string) string {
+-	if strings.HasPrefix(connString, "postgres://") || strings.HasPrefix(connString, "postgresql://") {
++	lower := strings.ToLower(connString)
++	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") || strings.HasPrefix(lower, "opengauss://") {
+ 		if u, err := url.Parse(connString); err == nil {
+ 			return redactURL(u)
+ 		}
+ 	}
+-	quotedDSN := regexp.MustCompile(`password='[^']*'`)
++	quotedDSN := regexp.MustCompile(`(?i)\bpassword\s*=\s*'(?:\\.|[^'])*'`)
+ 	connString = quotedDSN.ReplaceAllLiteralString(connString, "password=xxxxx")
+-	plainDSN := regexp.MustCompile(`password=[^ ]*`)
++	doubleQuotedDSN := regexp.MustCompile(`(?i)\bpassword\s*=\s*"(?:\\.|[^"])*"`)
++	connString = doubleQuotedDSN.ReplaceAllLiteralString(connString, "password=xxxxx")
++	plainDSN := regexp.MustCompile(`(?i)\bpassword\s*=\s*\S+`)
+ 	connString = plainDSN.ReplaceAllLiteralString(connString, "password=xxxxx")
+-	brokenURL := regexp.MustCompile(`:[^:@]+?@`)
++	brokenURL := regexp.MustCompile(`:[^:@/\s]+?@`)
+ 	connString = brokenURL.ReplaceAllLiteralString(connString, ":xxxxxx@")
+ 	return connString
+ }
+@@ -597,5 +600,18 @@ func redactURL(u *url.URL) string {
+ 	if _, pwSet := u.User.Password(); pwSet {
+ 		u.User = url.UserPassword(u.User.Username(), "xxxxx")
+ 	}
++	if u.RawQuery != "" {
++		q := u.Query()
++		changed := false
++		for key := range q {
++			if strings.EqualFold(key, "password") {
++				q.Set(key, "xxxxx")
++				changed = true
++			}
++		}
++		if changed {
++			u.RawQuery = q.Encode()
++		}
++	}
+ 	return u.String()
+ }
 diff --git a/logger.go b/logger.go
 index 1112ece..56207c6 100644
 --- a/logger.go

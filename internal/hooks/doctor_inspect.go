@@ -24,9 +24,14 @@ type HostBinaryBinding struct {
 	NonRegularFile    bool
 }
 
-// readRegularNoSymlink checks path via os.Lstat before reading so symlinks are
-// never followed and non-regular files (such as FIFOs) never hang Doctor.
-func readRegularNoSymlink(fullPath string) (data []byte, nonRegular bool, err error) {
+// readRegularUnderRoot verifies every component of relativePath under root via
+// os.Lstat before reading so neither symlinked parent directories nor symlinked
+// or non-regular leaf files (such as FIFOs) can be followed or block Doctor.
+func readRegularUnderRoot(root, relativePath string) (data []byte, nonRegular bool, err error) {
+	if link := FirstSymlinkUnder(root, relativePath); link != "" {
+		return nil, true, nil
+	}
+	fullPath := filepath.Join(root, filepath.FromSlash(relativePath))
 	info, statErr := os.Lstat(fullPath)
 	if statErr != nil {
 		return nil, false, statErr
@@ -72,7 +77,7 @@ func InspectHostBinaryBindings(root string) ([]HostBinaryBinding, string) {
 
 	var bindings []HostBinaryBinding
 	for _, item := range probes {
-		data, nonRegular, readErr := readRegularNoSymlink(filepath.Join(root, filepath.FromSlash(item.configRel)))
+		data, nonRegular, readErr := readRegularUnderRoot(root, item.configRel)
 		if readErr != nil {
 			continue
 		}
@@ -286,7 +291,7 @@ const (
 // InspectAgentsBlock reports the read-only state of the AOCI managed block in
 // root/AGENTS.md without modifying any file.
 func InspectAgentsBlock(root string) (AgentsBlockStatus, error) {
-	data, nonRegular, readErr := readRegularNoSymlink(filepath.Join(root, "AGENTS.md"))
+	data, nonRegular, readErr := readRegularUnderRoot(root, "AGENTS.md")
 	if readErr != nil {
 		if os.IsNotExist(readErr) {
 			return AgentsBlockAbsent, nil

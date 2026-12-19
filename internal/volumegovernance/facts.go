@@ -193,6 +193,20 @@ func DatabaseStructuralFRASRefs(facts *Facts) []string {
 		seen[finding.Target] = true
 		refs = append(refs, finding.Target)
 	}
+	// Under cognition-budget-policy/v2, per-field limits are reported through
+	// Budget.Violations rather than AssessStructuralFRASFindings. Surface
+	// over-limit Database Entries here so Maintain issues a governed repair
+	// receipt instead of deadlocking when transitioning to v2 enforce.
+	for _, violation := range facts.Budget.Violations {
+		if !cognition.IsCanonicalDatabaseRef(violation.Path) {
+			continue
+		}
+		if !currentItems[violation.Path] || seen[violation.Path] {
+			continue
+		}
+		seen[violation.Path] = true
+		refs = append(refs, violation.Path)
+	}
 	sort.Strings(refs)
 	return refs
 }
@@ -1402,17 +1416,23 @@ func restoreCommand(root string, paths []string) string {
 	return command
 }
 
-// quoteShellArgument quotes one argument for the Host's shell: double quotes
-// on Windows, where a path cannot hold one, single quotes elsewhere.
+var powerShellSingleQuotes = strings.NewReplacer(
+	"'", "''",
+	"\u2018", "\u2018\u2018",
+	"\u2019", "\u2019\u2019",
+	"\u201a", "\u201a\u201a",
+	"\u201b", "\u201b\u201b",
+)
+
+// quoteShellArgument quotes one argument for the Host's shell: PowerShell
+// single-quoted verbatim string on Windows (blocking $() expansion and backtick
+// escapes), POSIX single quotes elsewhere.
 func quoteShellArgument(argument string) (string, bool) {
 	if strings.ContainsAny(argument, "\x00\r\n") {
 		return "", false
 	}
 	if runtime.GOOS == "windows" {
-		if strings.Contains(argument, `"`) {
-			return "", false
-		}
-		return `"` + argument + `"`, true
+		return "'" + powerShellSingleQuotes.Replace(argument) + "'", true
 	}
 	return "'" + strings.ReplaceAll(argument, "'", `'"'"'`) + "'", true
 }

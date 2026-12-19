@@ -190,7 +190,11 @@ var publishPreparedLockOwner = os.Link
 // AcquireIndexLock acquires the repository index write lock with the default parameters.
 // Success returns the lock handle; a timed-out wait returns an error wrapping ErrLockTimeout; other IO failures are returned as they are.
 func AcquireIndexLock(root string) (*Lock, error) {
-	return acquireLockWith(filepath.Join(root, ".aoci", "lock"), DefaultLockTimeout, DefaultLockStale)
+	aociDir, err := EnsureDirInRoot(root, ".aoci", 0o755)
+	if err != nil {
+		return nil, fmt.Errorf("创建锁目录失败: %w", err)
+	}
+	return acquireLockWith(filepath.Join(aociDir, "lock"), DefaultLockTimeout, DefaultLockStale)
 }
 
 // acquireLockWith is the parameterized form (tests inject a short timeout or staleness threshold; production always enters through AcquireIndexLock)
@@ -471,8 +475,43 @@ func lockOwnerPath(lockPath string) string {
 	return lockPath
 }
 
+// acquireReclaimGate serializes stale-lock reclamation across processes so a
+// stalled creator and an EEXIST relay waiter can never both hold delete
+// authority over lockPath at the same time. Only a dead/stale coordinator may
+// be cleared before another process takes over reclamation.
+func acquireReclaimGate(lockPath string, stale time.Duration) (func(), bool) {
+	gatePath := lockPath + ".reclaim"
+	token := newLockToken()
+	created, err := tryCreateLock(gatePath, token)
+	if err == nil && created {
+		return func() {
+			_ = (&Lock{path: gatePath, token: token}).Release()
+		}, true
+	}
+	if err != nil {
+		return nil, false
+	}
+	observedOwner, st, stable, observeErr := observeLockOwner(gatePath)
+	if observeErr != nil || !stable || st == nil || st.IsDir() {
+		return nil, false
+	}
+	liveness := observeOwnerLiveness(observedOwner)
+	if liveness == lockOwnerDead || (liveness == lockOwnerUnobservable && time.Since(st.ModTime()) > stale) {
+		if currentInfo, statErr := os.Lstat(gatePath); statErr == nil && os.SameFile(st, currentInfo) {
+			_ = os.Remove(gatePath)
+		}
+		if created2, err2 := tryCreateLock(gatePath, token); err2 == nil && created2 {
+			return func() {
+				_ = (&Lock{path: gatePath, token: token}).Release()
+			}, true
+		}
+	}
+	return nil, false
+}
+
 // quarantineStaleLock creates a persistent hard-link tombstone for the observed lock and deletes the canonical
-// entry only after re-checking that the inode still equals the observed one. A second waiter cannot overwrite the same tombstone.
+// entry only after re-checking that the inode still equals the observed one. Reclamation is serialized by an
+// exclusive per-lock reclaim gate so two live waiters can never race on os.Remove(lockPath).
 func quarantineStaleLock(
 	lockPath string,
 	observed os.FileInfo,
@@ -497,15 +536,28 @@ func quarantineStaleLock(
 			StaleDirNoCAS:   true,
 		}
 	}
+	releaseGate, acquired := acquireReclaimGate(lockPath, DefaultLockStale)
+	if !acquired {
+		return false, nil
+	}
+	defer releaseGate()
+
+	// Re-verify lockPath still points to the observed stale inode now that we
+	// hold the exclusive reclaim gate.
+	currentBefore, errBefore := os.Lstat(lockPath)
+	if errBefore != nil || !os.SameFile(observed, currentBefore) {
+		return false, nil
+	}
+
 	tombstone := staleLockTombstonePath(lockPath, observed, observedOwner)
 	if err := os.Link(lockPath, tombstone); err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
 		}
 		if os.IsExist(err) {
-			// The previous recoverer may have exited after publishing the tombstone and before deleting the canonical
-			// entry. Only while all three still point at the same observed inode does the successor finish the
-			// deletion; once a new owner has replaced the canonical entry it is never touched.
+			// A prior recoverer crashed after publishing the tombstone and
+			// before deleting the canonical entry. Because we hold the
+			// exclusive reclaim gate, no live recoverer can race this remove.
 			tombstoneInfo, tombstoneErr := os.Stat(tombstone)
 			currentInfo, currentErr := os.Stat(lockPath)
 			if tombstoneErr != nil || currentErr != nil ||

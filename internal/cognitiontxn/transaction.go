@@ -473,6 +473,28 @@ func EnsureLedger(root string, enabled bool, expected ledger.Event) error {
 	return fmt.Errorf("cognition_transaction_ledger_terminal_event_missing")
 }
 
+// EnsureLedgerForRecovery behaves like EnsureLedger, except when resuming a
+// transaction whose terminal event was already written by a different surface
+// (for example, MCP "agent" crashed before archiving its receipt and CLI
+// "human" resumed it): if every commit fact matches, the existing terminal
+// event satisfies idempotency instead of deadlocking on Source.
+func EnsureLedgerForRecovery(root string, enabled bool, expected ledger.Event) error {
+	if !enabled {
+		return nil
+	}
+	events, _ := ledger.Recent(root, 0)
+	for _, event := range events {
+		if event.Op != expected.Op || event.RecoveryTransactionID != expected.RecoveryTransactionID {
+			continue
+		}
+		if terminalEventCommitEqual(event, expected) {
+			return nil
+		}
+		return fmt.Errorf("cognition_transaction_ledger_terminal_event_conflict")
+	}
+	return EnsureLedger(root, enabled, expected)
+}
+
 // TerminalEventEqual is the comparison EnsureLedger uses to decide whether a
 // recorded event is the expected terminal event. Callers that must predict
 // EnsureLedger's verdict use it rather than a copy, so the two cannot drift.
@@ -480,11 +502,15 @@ func TerminalEventEqual(actual, expected ledger.Event) bool {
 	return terminalEventEqual(actual, expected)
 }
 
-func terminalEventEqual(actual, expected ledger.Event) bool {
-	return actual.Result == expected.Result && actual.Source == expected.Source &&
+func terminalEventCommitEqual(actual, expected ledger.Event) bool {
+	return actual.Result == expected.Result &&
 		actual.AppliedCount == expected.AppliedCount && actual.RecoveredCount == expected.RecoveredCount &&
 		actual.BaselineSHA256 == expected.BaselineSHA256 && actual.IndexSHA256 == expected.IndexSHA256 &&
 		actual.PreIndexSHA256 == expected.PreIndexSHA256 && actual.PostIndexSHA256 == expected.PostIndexSHA256
+}
+
+func terminalEventEqual(actual, expected ledger.Event) bool {
+	return actual.Source == expected.Source && terminalEventCommitEqual(actual, expected)
 }
 
 func SHA256(data []byte) string {

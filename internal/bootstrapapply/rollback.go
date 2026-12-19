@@ -47,6 +47,21 @@ func Rollback(root, transactionID string) (*ApplyResult, error) {
 	if status.Status == StatusRecoveryConflict {
 		return nil, fmt.Errorf("bootstrap_recovery_conflict")
 	}
+	if existingRollback, rollbackErr := loadResultAt(rollbackPath(absRoot, transactionID), transactionID); rollbackErr == nil && existingRollback.Status == StatusRolledBack {
+		postStatus, err := inspectEnvelopeState(absRoot, transactionID, &intent.Envelope, true)
+		if err != nil {
+			return nil, err
+		}
+		for _, target := range postStatus.Targets {
+			if target.DiskState != StatePreimage {
+				return nil, fmt.Errorf("bootstrap_rollback_incomplete: %s", target.Path)
+			}
+		}
+		if err := archiveRecovery(absRoot, intent); err != nil {
+			return nil, err
+		}
+		return existingRollback, nil
+	}
 	if err := ensureSafeDirectory(absRoot, filepath.ToSlash(filepath.Join(".aoci", "transactions", "bootstrap-"+transactionID, "recovered"))); err != nil {
 		return nil, err
 	}

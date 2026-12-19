@@ -250,6 +250,7 @@ func handleVolumeOverview(
 	var deltaChallenge *overviewChallenge
 	fallbackReason := ""
 	contentBytes := volumeScopeBytes(view)
+	fullBody, fullSeq, fullTokens, fullContentBytes := body, sequence, estimatedTokens, contentBytes
 	if fresh && input.DeltaSince != "" {
 		fallbackReason = refreshSession.deltaFallbackReason(owner, input.DeltaSince, view.ScopeIdentity, assessment.Receipt.RefreshGeneration)
 		if fallbackReason == "" {
@@ -366,6 +367,28 @@ func handleVolumeOverview(
 		// v1 cursor stays and continuation re-runs governance as before.
 		if err := refreshSession.deliveries.put(entry); err != nil {
 			guard, entry = nil, nil
+			if deltaFacts != nil {
+				// Per aoci-overview-delivery-v1, a delta delivery requires a
+				// retained delivery for proof; if retention fails (e.g. >64 MiB),
+				// fall back to full scope with delta_retention_unavailable.
+				deltaFacts, deltaChallenge = nil, nil
+				fallbackReason = machinecontract.OverviewFallbackDeltaRetentionUnavailable
+				renderCtx.Content = fullBody
+				renderCtx.ContentBytes = fullContentBytes
+				renderCtx.EntryCount = len(fullSeq)
+				renderCtx.EstimatedTokens = fullTokens
+				renderCtx.Sequence = fullSeq
+				renderCtx.Prepared = nil
+				renderCtx.Delta = nil
+				renderCtx.DeltaChallenge = nil
+				renderCtx.FallbackReason = fallbackReason
+				renderCtx.DeliveryID = ""
+				renderCtx.Session = refreshSession
+				delivery, renderErr = renderOverviewDelivery(renderCtx, input, loaded.cfg.OverviewDelivery.ChunkTokens)
+				if renderErr != nil {
+					return errResult(errBadArgs, renderErr.Error(), "")
+				}
+			}
 		} else {
 			renderCtx.DeliveryID = entry.id
 		}

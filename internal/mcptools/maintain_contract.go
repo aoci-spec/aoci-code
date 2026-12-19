@@ -116,9 +116,13 @@ func codeContractOnWire(cfg *config.Config, set *cognition.Set, session *cogniti
 // limits of the repository's enforced cognition budget, so every surface
 // states, sizes, and digests the same text.
 func buildAuthoringContract(cfg *config.Config, metaRaw []byte, domains []string) (authoringcontract.Output, error) {
+	locale := textassets.ActiveLocale()
+	if cfg != nil && textassets.IsOfficialLocale(cfg.Locale) {
+		locale = cfg.Locale
+	}
 	if cfg == nil {
-		return authoringcontract.Build(metaRaw, domains, textassets.ActiveLocale())
+		return authoringcontract.Build(metaRaw, domains, locale)
 	}
 	policy := cfg.EffectiveCognitionBudget()
-	return authoringcontract.BuildWithBudget(metaRaw, domains, textassets.ActiveLocale(), &policy)
+	return authoringcontract.BuildWithBudget(metaRaw, domains, locale, &policy)
 }

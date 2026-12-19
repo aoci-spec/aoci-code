@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"database/sql/driver"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -497,5 +498,71 @@ func TestRecvMessageRejectsImpossibleLengths(t *testing.T) {
 		if _, err := cn.recvMessage(&r); err == nil || !strings.Contains(err.Error(), "invalid backend message length") {
 			t.Fatalf("frame %v: err=%v", frame, err)
 		}
+	}
+}
+
+func TestAOCIRedactPWCoversAllForms(t *testing.T) {
+	cases := []struct {
+		in     string
+		secret string
+	}{
+		{"postgres://u@127.0.0.1:5432/db?password=QuerySecret123&sslmode=disable", "QuerySecret123"},
+		{"opengauss://u:UrlSecret456@127.0.0.1:5432/db?sslmode=disable", "UrlSecret456"},
+		{"host=127.0.0.1 password = SpacedSecret789 user=u", "SpacedSecret789"},
+		{`host=127.0.0.1 password='esc\'QuoteSecret' user=u`, "QuoteSecret"},
+	}
+	for _, tc := range cases {
+		got := redactPW(tc.in)
+		if strings.Contains(got, tc.secret) {
+			t.Fatalf("redactPW(%q) leaked secret %q: %q", tc.in, tc.secret, got)
+		}
+	}
+}
+
+func TestAOCIErrRecoverConvertsRuntimeError(t *testing.T) {
+	cn := &conn{}
+	var err error
+	func() {
+		defer cn.errRecover(&err)
+		var b []byte
+		_ = b[1]
+	}()
+	if err == nil || !strings.Contains(err.Error(), "protocol runtime error") {
+		t.Fatalf("expected protocol runtime error, got %v", err)
+	}
+	if cn.err.get() != driver.ErrBadConn {
+		t.Fatalf("expected connection marked bad, got %v", cn.err.get())
+	}
+}
+
+func TestAOCIRecvMessageLargeTruncatedHeaderDoesNotOOM(t *testing.T) {
+	// 5-byte header claiming 512 MiB followed immediately by EOF must fail
+	// cleanly with io.ErrUnexpectedEOF without pre-allocating 512 MiB.
+	frame := []byte{'D', 0x20, 0x00, 0x00, 0x04}
+	cn := &conn{buf: bufio.NewReader(bytes.NewReader(frame)), scratch: make([]byte, 512)}
+	var r readBuf
+	_, err := cn.recvMessage(&r)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("expected ErrUnexpectedEOF, got %v", err)
+	}
+}
+
+type deadlineRecorderConn struct {
+	net.Conn
+	deadline time.Time
+}
+
+func (d *deadlineRecorderConn) SetDeadline(t time.Time) error {
+	d.deadline = t
+	return nil
+}
+
+func TestAOCIUnblockAfterCancelSetsGraceDeadlineOnNilError(t *testing.T) {
+	rec := &deadlineRecorderConn{}
+	cn := &conn{c: rec}
+	before := time.Now()
+	cn.unblockAfterFailedCancel(nil)
+	if rec.deadline.IsZero() || rec.deadline.Before(before) || rec.deadline.After(before.Add(watchCancelDialContextTimeout+time.Second)) {
+		t.Fatalf("expected bounded grace deadline, got %v (before=%v)", rec.deadline, before)
 	}
 }

@@ -334,9 +334,11 @@ func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope s
 			dbStructuralFindings = append(dbStructuralFindings, finding.Code+": "+finding.Target)
 		}
 	}
+	dbBudget := volumegovernance.AssessProjectedBudget(loaded.cfg, loaded.set)
 	dbStructuralRepairRefs := volumegovernance.DatabaseStructuralFRASRefs(&volumegovernance.Facts{
 		DatabaseCognition: assessment,
 		Findings:          structuralFindings,
+		Budget:            dbBudget,
 	})
 	actionableCount := assessment.Summary.Missing + assessment.Summary.Stale + assessment.Summary.Unbaselined + len(dbStructuralRepairRefs)
 	result := databaseMaintainResult{
@@ -347,7 +349,7 @@ func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope s
 	budget := maintainTransportBudget(loaded.cfg)
 	var data []byte
 	switch {
-	case assessment.CognitionCurrent && len(dbStructuralFindings) == 0:
+	case assessment.CognitionCurrent && len(dbStructuralFindings) == 0 && len(dbStructuralRepairRefs) == 0:
 		result.Status = autoStatusApplied
 		result.Aligned = true
 	case assessment.DatabaseVolumeState == cognition.AssetAbsent:

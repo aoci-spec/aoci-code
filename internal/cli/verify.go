@@ -265,8 +265,9 @@ func runVerify(
 
 	human := renderVerifyHuman(report)
 
-	if err := os.MkdirAll(
-		paths.VerifyHistoryDir,
+	if historyDir, err := afs.EnsureDirInRoot(
+		root,
+		".aoci/verify_history",
 		0o755,
 	); err == nil {
 		filename := time.Now().
@@ -276,7 +277,7 @@ func runVerify(
 
 		if writeErr := afs.AtomicWrite(
 			filepath.Join(
-				paths.VerifyHistoryDir,
+				historyDir,
 				filename,
 			),
 			[]byte(human),
@@ -384,8 +385,8 @@ func renderVolumeVerify(cmd *cobra.Command, root string, paths config.Paths, cfg
 		humanText.WriteByte('\n')
 	}
 	human := humanText.String()
-	if err := os.MkdirAll(paths.VerifyHistoryDir, 0o755); err == nil {
-		_ = afs.AtomicWrite(filepath.Join(paths.VerifyHistoryDir, time.Now().UTC().Format("20060102T150405Z")+".txt"), []byte(human))
+	if historyDir, err := afs.EnsureDirInRoot(root, ".aoci/verify_history", 0o755); err == nil {
+		_ = afs.AtomicWrite(filepath.Join(historyDir, time.Now().UTC().Format("20060102T150405Z")+".txt"), []byte(human))
 	}
 	exitCode := ExitOK
 	if !report.GovernanceAligned {

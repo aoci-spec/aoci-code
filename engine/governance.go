@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 )
@@ -59,6 +60,7 @@ func (r *Repository) Governance() (*Governance, error) {
 	if set.LayoutMode != cognition.LayoutVolumesV1 {
 		return nil, ErrLayoutUnsupported
 	}
+	defer baseline.DisableFingerprintCacheWrites()()
 	facts, err := volumegovernance.Assess(r.root, r.cfg, set)
 	if err != nil {
 		return nil, fmt.Errorf("engine: %w", err)

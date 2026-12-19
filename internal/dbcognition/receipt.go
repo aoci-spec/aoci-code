@@ -85,6 +85,10 @@ func PreparePlanWithTargets(root string, assessment Assessment, set *cognition.S
 		if err != nil {
 			return Plan{}, err
 		}
+		const maxSingleTableEvidenceBytes = 1 << 20 // 1 MiB safety ceiling per table
+		if len(canonical) > maxSingleTableEvidenceBytes {
+			return Plan{}, fmt.Errorf("database_evidence_table_too_large: %s (%d bytes > %d)", item.ObjectRef, len(canonical), maxSingleTableEvidenceBytes)
+		}
 		if len(selected) > 0 && totalBytes+len(canonical) > evidenceByteLimit {
 			break
 		}

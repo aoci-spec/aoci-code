@@ -20,14 +20,13 @@ package hooks
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"strings"
 )
 
 // IsAgentsBlockPresent reports whether the root AGENTS.md already holds the AOCI instruction block.
 // Criterion: the file exists and holds the begin marker (installer.go's agentsBegin, the same constant as the writer).
 func IsAgentsBlockPresent(root string) bool {
-	data, nonRegular, err := readRegularNoSymlink(filepath.Join(root, "AGENTS.md"))
+	data, nonRegular, err := readRegularUnderRoot(root, "AGENTS.md")
 	if err != nil || nonRegular {
 		return false // the file is missing, non-regular/symlink, or unreadable = not installed
 	}
@@ -47,7 +46,7 @@ func IsPiMCPInstalled(root string) bool {
 }
 
 func mcpServersFileHasAOCI(root, relativePath string) bool {
-	data, nonRegular, err := readRegularNoSymlink(filepath.Join(root, filepath.FromSlash(relativePath)))
+	data, nonRegular, err := readRegularUnderRoot(root, relativePath)
 	if err != nil || nonRegular {
 		return false
 	}
@@ -65,7 +64,7 @@ func mcpServersFileHasAOCI(root, relativePath string) bool {
 // Criterion: delegated to claudeSettingsHasAociHook (claude.go, the same implementation as the writer's idempotence),
 // an exact walk of the hooks.PreToolUse array checking whether command references claude-pretool.sh.
 func IsClaudeHookInstalled(root string) bool {
-	data, nonRegular, err := readRegularNoSymlink(filepath.Join(root, ".claude", "settings.json"))
+	data, nonRegular, err := readRegularUnderRoot(root, ".claude/settings.json")
 	if err != nil || nonRegular {
 		return false
 	}
@@ -80,7 +79,7 @@ func IsClaudeHookInstalled(root string) bool {
 // Criterion: delegated to hasCodexTable (codex.go, the same implementation as the writer's idempotence), recognizing the complete table header and
 // the equivalent quoted-key spelling, immune to comment lines (the single carrier of the review-incident defence).
 func IsCodexMCPInstalled(root string) bool {
-	data, nonRegular, err := readRegularNoSymlink(filepath.Join(root, ".codex", "config.toml"))
+	data, nonRegular, err := readRegularUnderRoot(root, ".codex/config.toml")
 	if err != nil || nonRegular {
 		return false
 	}
@@ -91,7 +90,7 @@ func IsCodexMCPInstalled(root string) bool {
 // bound exactly to the current absolute executable/repository.
 // JSONC, V2, a conflict, or a parse failure all return false; the writer reuses the same Prepare criterion.
 func IsOpenCodeMCPInstalled(root string) bool {
-	if _, nonRegular, err := readRegularNoSymlink(filepath.Join(root, "opencode.json")); err != nil || nonRegular {
+	if _, nonRegular, err := readRegularUnderRoot(root, "opencode.json"); err != nil || nonRegular {
 		return false
 	}
 	plan, err := prepareOpenCodeMCP(root)

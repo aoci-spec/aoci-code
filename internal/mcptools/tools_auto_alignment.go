@@ -2,6 +2,7 @@
 package mcptools
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -209,6 +210,28 @@ func reusableManagedStateForAlignment(
 	excluded, err := managedstate.CurationExclusions(root, loaded.cfg, state)
 	if err != nil || !slices.Equal(excluded, snap.curationExclusions) {
 		return nil, ""
+	}
+	// Verify every business source file in the committed snapshot still matches
+	// disk (regular file, unchanged raw digest/size) without running Git so a
+	// concurrent external source edit between commit and alignment forces a
+	// fresh live scan instead of certifying stale alignment.
+	cache := baseline.OpenFingerprintCache(root)
+	for rel, expected := range snap.managed.Snapshot {
+		if rel == "" {
+			continue
+		}
+		if _, formal := cognition.FormalAssetOwner(rel); formal {
+			continue
+		}
+		absPath := filepath.Join(root, filepath.FromSlash(rel))
+		info, statErr := os.Lstat(absPath)
+		if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil, ""
+		}
+		live, hashErr := cache.HashFile(absPath, rel, expected)
+		if hashErr != nil || live.SHA256 != expected.SHA256 || live.Size != expected.Size {
+			return nil, ""
+		}
 	}
 	rebound := *snap.managed
 	rebound.Baseline = state

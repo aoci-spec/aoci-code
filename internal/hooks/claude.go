@@ -84,14 +84,26 @@ func installMCPServersFile(root, relativePath, currentKey, invalidKey, writtenKe
 		return hookMessage(currentKey), nil
 	}
 
-	// Read the existing configuration (missing = an empty object)
+	// Read the existing configuration (missing = an empty object).
 	cfg := map[string]any{}
 	if raw, err := os.ReadFile(path); err == nil {
 		if jerr := json.Unmarshal(raw, &cfg); jerr != nil {
 			return "", errors.New(hookMessage(invalidKey, jerr))
 		}
+		if cfg == nil {
+			return "", errors.New(hookMessage(invalidKey, "root JSON value must be an object"))
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
-	servers, _ := cfg["mcpServers"].(map[string]any)
+	var servers map[string]any
+	if existingServers, exists := cfg["mcpServers"]; exists && existingServers != nil {
+		var ok bool
+		servers, ok = existingServers.(map[string]any)
+		if !ok {
+			return "", errors.New(hookMessage(invalidKey, "mcpServers must be a JSON object"))
+		}
+	}
 	if servers == nil {
 		servers = map[string]any{}
 	}
@@ -114,9 +126,40 @@ func installMCPServersFile(root, relativePath, currentKey, invalidKey, writtenKe
 // InstallClaudeHook writes the hook script (.aoci/hooks/claude-pretool.sh) and
 // merge-registers it into hooks.PreToolUse of the project-level .claude/settings.json
 func InstallClaudeHook(root string) (string, error) {
+	for _, rel := range []string{".aoci/hooks/claude-pretool.sh", ".claude/settings.json"} {
+		if link := FirstSymlinkUnder(root, rel); link != "" {
+			return "", MCPPathSymlinkError(link)
+		}
+	}
 	data := NewTplData(root)
 
-	// 1) Land the hook script (the rendered output passes safety before writing, then gets the execute bit)
+	// 1) Validate existing .claude/settings.json before landing any file so
+	// corrupt or non-object JSON fails closed with zero writes.
+	settingsPath := filepath.Join(root, ".claude", "settings.json")
+	settings := map[string]any{}
+	if raw, rerr := os.ReadFile(settingsPath); rerr == nil {
+		if jerr := json.Unmarshal(raw, &settings); jerr != nil {
+			return "", errors.New(hookMessage("hook.claude_settings_invalid", jerr))
+		}
+		if settings == nil {
+			return "", errors.New(hookMessage("hook.claude_settings_invalid", "root JSON value must be an object"))
+		}
+	} else if !errors.Is(rerr, os.ErrNotExist) {
+		return "", rerr
+	}
+	if existingHooks, exists := settings["hooks"]; exists && existingHooks != nil {
+		hooksMap, ok := existingHooks.(map[string]any)
+		if !ok {
+			return "", errors.New(hookMessage("hook.claude_settings_invalid", "hooks must be a JSON object"))
+		}
+		if existingPre, preExists := hooksMap["PreToolUse"]; preExists && existingPre != nil {
+			if _, ok := existingPre.([]any); !ok {
+				return "", errors.New(hookMessage("hook.claude_settings_invalid", "hooks.PreToolUse must be a JSON array"))
+			}
+		}
+	}
+
+	// 2) Land the hook script (the rendered output passes safety before writing, then gets the execute bit)
 	script, err := renderLocaleTemplate(
 		"claude-pretool.sh.tmpl",
 		textassets.TemplateClaudePretool,
@@ -133,14 +176,7 @@ func InstallClaudeHook(root string) (string, error) {
 		return "", err
 	}
 
-	// 2) Merge-register .claude/settings.json
-	settingsPath := filepath.Join(root, ".claude", "settings.json")
-	settings := map[string]any{}
-	if raw, rerr := os.ReadFile(settingsPath); rerr == nil {
-		if jerr := json.Unmarshal(raw, &settings); jerr != nil {
-			return "", errors.New(hookMessage("hook.claude_settings_invalid", jerr))
-		}
-	}
+	// 3) Merge-register .claude/settings.json
 
 	// Claude Code runs the command through a shell, so a script path holding
 	// a space or a shell character is one quoted word; a plain path stays as
@@ -214,17 +250,32 @@ func replaceClaudeHookCommand(settings map[string]any, scriptPath, command strin
 	return replaced
 }
 
-// FirstSymlinkUnder reports the first component of relativePath, walking down
-// from root, that is a symbolic link (or, on Windows, a junction), or "".
+// FirstSymlinkUnder reports the first unsafe component of relativePath, walking
+// down from root: any symbolic link (or Windows junction), any non-directory
+// parent component, or any non-regular final target (such as a FIFO, device, or
+// directory). Returns "" when every existing component is safe.
 func FirstSymlinkUnder(root, relativePath string) string {
+	parts := strings.Split(filepath.ToSlash(relativePath), "/")
 	current := root
-	for _, part := range strings.Split(filepath.ToSlash(relativePath), "/") {
+	for i, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
 		current = filepath.Join(current, part)
 		info, err := os.Lstat(current)
 		if err != nil {
 			return ""
 		}
-		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
+		isLeaf := i == len(parts)-1
+		unsafe := info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0
+		if !unsafe {
+			if isLeaf {
+				unsafe = !info.Mode().IsRegular()
+			} else {
+				unsafe = !info.IsDir()
+			}
+		}
+		if unsafe {
 			rel, _ := filepath.Rel(root, current)
 			return filepath.ToSlash(rel)
 		}

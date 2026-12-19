@@ -442,21 +442,27 @@ func checkVolumesIntegrationDrift(rep *doctorReport, root string, bindings []hoo
 }
 
 func formatDoctorInitCommand(currentBin, root string) string {
-	bin := "aoci"
-	if trimmed := strings.TrimSpace(currentBin); trimmed != "" {
-		bin = quoteShellArg(trimmed)
-	}
-	return bin + " --repo " + quoteShellArg(root) + " init"
+	return formatDoctorCLICommand(currentBin, root, "init")
 }
 
 func formatDoctorVerifyCommand(currentBin, root string) string {
-	bin := "aoci"
-	if trimmed := strings.TrimSpace(currentBin); trimmed != "" {
-		bin = quoteShellArg(trimmed)
+	return formatDoctorCLICommand(currentBin, root, "verify")
+}
+
+func formatDoctorCLICommand(currentBin, root, subcommand string) string {
+	trimmed := strings.TrimSpace(currentBin)
+	if trimmed == "" {
+		return "aoci --repo " + quoteShellArg(root) + " " + subcommand
 	}
-	return bin + " --repo " + quoteShellArg(root) + " verify"
+	if runtime.GOOS == "windows" {
+		return "& " + powerShellQuote(trimmed) + " --repo " + powerShellQuote(root) + " " + subcommand
+	}
+	return posixQuote(trimmed) + " --repo " + posixQuote(root) + " " + subcommand
 }
 
 func quoteShellArg(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+	if runtime.GOOS == "windows" {
+		return powerShellQuote(value)
+	}
+	return posixQuote(value)
 }

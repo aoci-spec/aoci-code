@@ -2,6 +2,7 @@ package pq
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/tls"
@@ -735,12 +736,27 @@ func (cn *conn) recvMessage(r *readBuf) (byte, error) {
 	var y []byte
 	if n <= len(cn.scratch) {
 		y = cn.scratch[:n]
+		_, err = io.ReadFull(cn.buf, y)
+		if err != nil {
+			return 0, err
+		}
 	} else {
-		y = make([]byte, n)
-	}
-	_, err = io.ReadFull(cn.buf, y)
-	if err != nil {
-		return 0, err
+		// Read large messages incrementally so a 5-byte malicious header claiming
+		// up to 1 GiB cannot force an immediate 1 GiB allocation before bytes arrive.
+		const chunkLimit = 64 * 1024
+		initCap := n
+		if initCap > chunkLimit {
+			initCap = chunkLimit
+		}
+		buf := bytes.NewBuffer(make([]byte, 0, initCap))
+		written, copyErr := io.CopyN(buf, cn.buf, int64(n))
+		if copyErr != nil {
+			if copyErr == io.EOF && written < int64(n) {
+				return 0, io.ErrUnexpectedEOF
+			}
+			return 0, copyErr
+		}
+		y = buf.Bytes()
 	}
 	*r = y
 	return t, nil

@@ -35,6 +35,7 @@ type atomicBatchRecovery struct {
 	CodeBatchID      string                               `json:"code_batch_id,omitempty"`
 	DatabaseBatchID  string                               `json:"database_batch_id,omitempty"`
 	DatabaseBindings []atomicBatchRecoveryDatabaseBinding `json:"database_bindings,omitempty"`
+	archived         bool
 }
 
 type atomicBatchRecoveryAsset struct {

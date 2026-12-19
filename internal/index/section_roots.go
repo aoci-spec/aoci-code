@@ -16,6 +16,11 @@ import (
 // the number of headers that changed are returned; zero means the text is
 // already neutral and is returned unchanged.
 func RelocateSectionRoots(text, repoRoot string) (string, int, error) {
+	bom := ""
+	if strings.HasPrefix(text, "\ufeff") {
+		bom = "\ufeff"
+		text = strings.TrimPrefix(text, "\ufeff")
+	}
 	lines, eol, trailingNL := splitPreserve(text)
 	doc, _ := Parse(strings.Join(lines, "\n"))
 	rels := resolveSectionRels(doc, repoRoot)
@@ -52,7 +57,7 @@ func RelocateSectionRoots(text, repoRoot string) (string, int, error) {
 		}
 	}
 	if changed == 0 {
-		return text, 0, nil
+		return bom + text, 0, nil
 	}
 	after, _ := Parse(strings.Join(lines, "\n"))
 	afterRels := resolveSectionRels(after, repoRoot)
@@ -65,7 +70,7 @@ func RelocateSectionRoots(text, repoRoot string) (string, int, error) {
 			return "", 0, fmt.Errorf("section root relocation does not read back: %s", sec.AbsPath)
 		}
 	}
-	return joinPreserve(lines, eol, trailingNL), changed, nil
+	return bom + joinPreserve(lines, eol, trailingNL), changed, nil
 }
 
 // EnsureSectionRootNote inserts note into a Meta Volume unless a line of it

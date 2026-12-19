@@ -452,7 +452,7 @@ func optimizationEScaleMismatch(root string, thresholds *index.EScaleThresholds,
 	if thresholds == nil || rel == "" || !index.ShouldCheckEScalePath(rel) {
 		return false
 	}
-	lines, err := afs.CountFileLines(filepath.Join(root, filepath.FromSlash(rel)))
+	lines, _, err := afs.CountFileLinesInRoot(root, rel)
 	if err != nil {
 		return false
 	}

@@ -497,7 +497,7 @@ func (cn *conn) errRecover(err *error) {
 		// Do nothing
 	case runtime.Error:
 		cn.err.set(driver.ErrBadConn)
-		panic(v)
+		*err = fmt.Errorf("pq: protocol runtime error: %v", v)
 	case *Error:
 		// if v.Fatal() {
 		// 	*err = driver.ErrBadConn
@@ -576,16 +576,19 @@ func (e *parseConfigError) Unwrap() error {
 }
 
 func redactPW(connString string) string {
-	if strings.HasPrefix(connString, "postgres://") || strings.HasPrefix(connString, "postgresql://") {
+	lower := strings.ToLower(connString)
+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") || strings.HasPrefix(lower, "opengauss://") {
 		if u, err := url.Parse(connString); err == nil {
 			return redactURL(u)
 		}
 	}
-	quotedDSN := regexp.MustCompile(`password='[^']*'`)
+	quotedDSN := regexp.MustCompile(`(?i)\bpassword\s*=\s*'(?:\\.|[^'])*'`)
 	connString = quotedDSN.ReplaceAllLiteralString(connString, "password=xxxxx")
-	plainDSN := regexp.MustCompile(`password=[^ ]*`)
+	doubleQuotedDSN := regexp.MustCompile(`(?i)\bpassword\s*=\s*"(?:\\.|[^"])*"`)
+	connString = doubleQuotedDSN.ReplaceAllLiteralString(connString, "password=xxxxx")
+	plainDSN := regexp.MustCompile(`(?i)\bpassword\s*=\s*\S+`)
 	connString = plainDSN.ReplaceAllLiteralString(connString, "password=xxxxx")
-	brokenURL := regexp.MustCompile(`:[^:@]+?@`)
+	brokenURL := regexp.MustCompile(`:[^:@/\s]+?@`)
 	connString = brokenURL.ReplaceAllLiteralString(connString, ":xxxxxx@")
 	return connString
 }
@@ -596,6 +599,19 @@ func redactURL(u *url.URL) string {
 	}
 	if _, pwSet := u.User.Password(); pwSet {
 		u.User = url.UserPassword(u.User.Username(), "xxxxx")
+	}
+	if u.RawQuery != "" {
+		q := u.Query()
+		changed := false
+		for key := range q {
+			if strings.EqualFold(key, "password") {
+				q.Set(key, "xxxxx")
+				changed = true
+			}
+		}
+		if changed {
+			u.RawQuery = q.Encode()
+		}
 	}
 	return u.String()
 }

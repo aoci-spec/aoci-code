@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -189,20 +188,15 @@ func measureCoverage(root string, set *cognition.Set, indexTokens int) *Coverage
 	}
 	cov := &Coverage{IndexTokens: indexTokens}
 	for _, object := range asset.Objects {
-		full := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(object.CanonicalRef, "code:")))
-		info, err := os.Stat(full)
-		if err != nil || !info.Mode().IsRegular() {
-			cov.Unreadable++
-			continue
-		}
-		lines, err := fs.CountFileLines(full)
+		rel := strings.TrimPrefix(object.CanonicalRef, "code:")
+		lines, size, err := fs.CountFileLinesInRoot(root, rel)
 		if err != nil {
 			cov.Unreadable++
 			continue
 		}
 		cov.Files++
 		cov.Lines += lines
-		cov.Bytes += int(info.Size())
+		cov.Bytes += int(size)
 	}
 	cov.EstimatedTokens = cognitionbudget.EstimateTokensOfSize(cov.Bytes)
 	if indexTokens > 0 {

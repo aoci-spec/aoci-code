@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -83,12 +82,27 @@ func Save(root string, document *Document) error {
 
 	targetPath := FilePath(root)
 
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+	if _, err := afs.EnsureDirInRoot(root, ".aoci", 0o755); err != nil {
 		return fmt.Errorf("创建策展资产目录失败: %w", err)
+	}
+	if info, statErr := os.Lstat(targetPath); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("读取旧策展资产失败: refusing symlink or non-regular file %s", targetPath)
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("读取旧策展资产失败: %w", statErr)
+	}
+	backupPath := targetPath + ".bak"
+	if info, statErr := os.Lstat(backupPath); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("备份旧策展资产失败: refusing symlink or non-regular file %s", backupPath)
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("备份旧策展资产失败: %w", statErr)
 	}
 
 	if oldData, readErr := os.ReadFile(targetPath); readErr == nil {
-		if backupErr := afs.AtomicWrite(targetPath+".bak", oldData); backupErr != nil {
+		if backupErr := afs.AtomicWriteMode(backupPath, oldData, 0o600); backupErr != nil {
 			return fmt.Errorf("备份旧策展资产失败: %w", backupErr)
 		}
 	} else if !errors.Is(readErr, os.ErrNotExist) {

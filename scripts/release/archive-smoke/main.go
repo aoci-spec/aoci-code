@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -139,7 +140,7 @@ func requireNames(path string, actual, expected []string) error {
 	expected = append([]string(nil), expected...)
 	sort.Strings(actual)
 	sort.Strings(expected)
-	if strings.Join(actual, "\n") != strings.Join(expected, "\n") {
+	if !slices.Equal(actual, expected) {
 		return fmt.Errorf("unexpected archive contents in %s: %v", path, actual)
 	}
 	return nil

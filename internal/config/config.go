@@ -394,6 +394,7 @@ func loadEffective(repoRoot string, materializeLegacyLocale bool) (*Config, erro
 		return nil, fmt.Errorf("team configuration is invalid %s: %w", FilePath(repoRoot), err)
 	}
 
+	teamIndexPath := cfg.IndexPath
 	teamAutomation := cloneAutomationConfig(
 		cfg.Automation,
 	)
@@ -439,6 +440,7 @@ func loadEffective(repoRoot string, materializeLegacyLocale bool) (*Config, erro
 	}
 
 	// The team governance policy cannot be overridden by the personal layer.
+	cfg.IndexPath = teamIndexPath
 	cfg.Automation = teamAutomation
 	cfg.LineEndingTolerance =
 		teamLineEndingTolerance
@@ -1110,18 +1112,22 @@ func SaveLocal(
 	delete(existing, "recurse_submodules")
 	delete(existing, "human_approval_channel")
 	for _, key := range []string{"code_cognition_parallel_batches", "safe_inventory_high_risk_opt_in",
-		"exclude_dirs", "exclude_files", "exclude_exts", "curation_exclude", "installed_agents", "min_aoci_version"} {
+		"exclude_dirs", "exclude_files", "exclude_exts", "curation_exclude", "installed_agents", "min_aoci_version", "index_path"} {
 		delete(existing, key)
 	}
 
-	if err := os.MkdirAll(
-		dirPath(repoRoot),
+	if _, err := fs.EnsureDirInRoot(
+		repoRoot,
+		".aoci",
 		0o755,
 	); err != nil {
 		return fmt.Errorf(
 			"创建 .aoci 目录失败: %w",
 			err,
 		)
+	}
+	if info, statErr := os.Lstat(localPath); statErr == nil && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular()) {
+		return fmt.Errorf("写入配置文件失败: refusing symlink or non-regular %s", localPath)
 	}
 
 	data, err := json.MarshalIndent(
@@ -1173,14 +1179,18 @@ func saveToPath(
 			err,
 		)
 	}
-	if err := os.MkdirAll(
-		dirPath(repoRoot),
+	if _, err := fs.EnsureDirInRoot(
+		repoRoot,
+		".aoci",
 		0o755,
 	); err != nil {
 		return fmt.Errorf(
 			"创建 .aoci 目录失败: %w",
 			err,
 		)
+	}
+	if info, statErr := os.Lstat(targetPath); statErr == nil && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular()) {
+		return fmt.Errorf("写入配置文件失败: refusing symlink or non-regular %s", targetPath)
 	}
 
 	if err := fs.AtomicWrite(

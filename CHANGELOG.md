@@ -2,6 +2,83 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- Hardened symlink, path, and shell boundaries across host integration,
+  initialization, runtime assets, cognition loading, E-scale line counting, and
+  Windows command quoting:
+  - `aoci init` and host installers now reject symlinked or non-regular
+    `AGENTS.md`, `.gitignore`, `.codex/config.toml`, Antigravity workspace
+    plugin targets, and other host targets before reading or writing; malformed
+    or `null`-typed `mcpServers`/`hooks` JSON and non-ENOENT read errors fail
+    closed instead of panicking or silently overwriting.
+  - `.aoci/` runtime directories and files (`ledger.jsonl`, `verify-history.jsonl`,
+    `curation.json`, `config.json`, `baseline.json`, and index lock creation)
+    are verified inside the repository root without following symlinks; curation
+    backups are written mode `0600`; per-user atomic CAS lock directories verify
+    ownership and fall back to the user cache directory when squatted.
+  - Formal cognition loading, E-scale source line counting, and `ui` coverage
+    counting open files through component-level no-follow regular-file checks
+    (`OpenRegularFileInRoot` / `CountFileLinesInRoot`), refusing FIFOs, device
+    nodes, and out-of-repository symlinks; `parseCodeVolume` rejects unsafe code
+    object paths and `ParseProjectedRoot` validates the line-1 layout marker.
+  - Windows shell quoting in volume governance and `aoci doctor` now uses
+    PowerShell single-quoted verbatim escaping covering all single-quote
+    codepoints; `hostInteractionCommand` rejects control characters (`\r`, `\n`,
+    `\x00`), and POSIX literal backslashes are preserved in Guide paths.
+- Hardened concurrency, lock-reclaim, batch editing, snapshot reuse, and
+  read-only side-effect boundaries:
+  - Stale index-lock reclamation in `internal/fs/lock.go` now serializes through
+    an exclusive `.reclaim` coordinator gate to close the cross-process reclaim
+    TOCTOU race.
+  - `index.BatchEditor` now re-resolves relative paths and rebuilds lookup maps
+    after empty-section pruning, rolls back in-memory state on failed mutating
+    operations, and keeps duplicate `#`-named and new-section inserts synchronized.
+  - Post-Apply alignment snapshot reuse now verifies every business source file
+    in the committed snapshot against disk (regular file, unchanged digest/size)
+    without running Git, forcing a fresh live scan if any concurrent external
+    source edit occurred between commit and alignment.
+  - `baseline.FingerprintCache` write suppression is now atomic and re-entrant,
+    and read-only `engine.Repository.Governance()` and `aoci status` keep cache
+    writes disabled.
+- Fixed transaction recovery deadlocks, cross-surface recovery, and protocol
+  state-machine edge cases:
+  - Archived Entries batch recovery receipts under `history/` are now bound only
+    for idempotent postimage replay and never mistaken for active in-flight
+    recovery after a revert.
+  - `databasebootstrap` and `bootstrapapply`/`migrationapply` rollbacks are now
+    idempotent when rollback artifacts already exist, and `Resume` refuses to
+    republish over a recorded rollback.
+  - `aoci config set locale` no longer treats no-op participants as publish-order
+    violations when repairing `root_locale_mismatch`.
+  - Cross-surface recovery ledger matching (`EnsureLedgerForRecovery`) handles
+    `agent` vs `human` source differences without wedging recovery; failed
+    zero-write `onboarding.Apply` restores session state so `Abort` succeeds.
+  - `aoci_rules` and Maintain authoring contracts now honor the repository's
+    live configured `cfg.Locale` rather than stale startup process locale;
+    v2 `entry_field_budget_exceeded` findings are deduplicated when already
+    covered by a structural `fras_*_too_long` finding; `aoci init --agent
+    antigravity` prints `--agent antigravity --json` for the Guide command.
+  - Fixed mixed zero-write Code + Database parallel sibling guard refresh,
+    `scope=database` Maintain inclusion of v2 `database://` budget violations,
+    Overview capacity-tracking eviction of active delivery chains, delta
+    delivery fallback when retention fails, `.git` gitfile target verification,
+    SQLite path traversal/UNC/symlink checks, canonical database ref encoding
+    for escaped segments, the 1 MiB single-table Evidence ceiling, Legacy
+    `curation_exclude` matching, `scope rule` pattern-kind normalization,
+    release manifest dirty/downgrade guards, UTF-8 BOM handling in `DetectLocale`
+    and `RelocateSectionRoots`, `foo[bar]:baz.go` / bare-`\r` entry validation,
+    multi-digit `S10:` quota parsing, `config.local.json` `index_path`
+    protection, and `internal/ui` registry/cmdline bounds.
+- Hardened the carried `openGauss-connector-go-pq` v1.0.8 patch: `errRecover`
+  converts `runtime.Error` panics into driver errors, password redaction covers
+  query strings / `opengauss://` URLs / spaced `=`, failed cancellation applies
+  a grace deadline even without a context deadline, and `recvMessage` reads
+  incrementally instead of pre-allocating up to 1 GiB. Updated canonical patch
+  and provenance hashes.
+- Added Antigravity to the host integration tables and examples in `README.md`
+  and `README.zh-CN.md`.
+
 ## v0.2.1
 
 - Added first-class Antigravity host integration (`aoci init --agent antigravity`):

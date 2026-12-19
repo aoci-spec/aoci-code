@@ -275,6 +275,9 @@ func applyRootOverview(root, source string, in rootOverviewIn) (written *rootOve
 	// is decoded from the very bytes whose digest the CAS will demand, so a
 	// version another writer put there in between is refused, never overwritten.
 	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
+	if info, statErr := os.Lstat(baselinePath); statErr == nil && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular()) {
+		return nil, recovered, &Fail{Code: errWriteConflict, Msg: "root_overview_baseline_read_failed"}
+	}
 	baselineRaw, readErr := os.ReadFile(baselinePath)
 	if readErr == nil {
 		state, decodeErr := baseline.Decode(baselineRaw)

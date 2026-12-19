@@ -325,22 +325,20 @@ func TestInitAgentsBackupProtectedAcrossScannedRepoRetryAndNoGitCustomExclude(t 
 	})
 
 	t.Run("mid_init_failure_then_retry", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("symlink creation requires elevated privileges on Windows")
-		}
 		root := initGitRepo(t)
 		testkit.WriteFile(t, root, "AGENTS.md", "# Pre-existing AGENTS\n")
 		testkit.Git(t, root, "add", "AGENTS.md", "src/a.go")
 		testkit.Git(t, root, "commit", "-qm", "seed repo with AGENTS.md")
 
-		// Plant a symlinked .mcp.json so init --agent=claude fails AFTER
-		// writing .aoci/.gitignore and backing up AGENTS.md.
-		linkPath := filepath.Join(root, ".mcp.json")
-		if err := os.Symlink(filepath.Join(root, "src", "a.go"), linkPath); err != nil {
+		// Plant an unparseable .mcp.json so init --agent=claude passes the
+		// zero-write symlink preflight and fails AFTER writing .aoci/.gitignore
+		// and backing up AGENTS.md.
+		badMCPPath := filepath.Join(root, ".mcp.json")
+		if err := os.WriteFile(badMCPPath, []byte("{not valid json"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := runInit(t, root, "--agent=claude", "--hooks=false"); err == nil {
-			t.Fatal("init --agent=claude must fail on symlinked .mcp.json")
+			t.Fatal("init --agent=claude must fail on malformed .mcp.json")
 		}
 		if rootBackups, _ := filepath.Glob(filepath.Join(root, "AGENTS.md.backup.*")); len(rootBackups) != 0 {
 			t.Fatalf("aborted init left root backup: %v", rootBackups)
@@ -357,8 +355,8 @@ func TestInitAgentsBackupProtectedAcrossScannedRepoRetryAndNoGitCustomExclude(t 
 			t.Fatalf("backup must not be stageable after mid-init failure:\n%s", status)
 		}
 
-		// Remove the symlink, retry init without an agent, then run first scan.
-		if err := os.Remove(linkPath); err != nil {
+		// Remove the malformed .mcp.json, retry init without an agent, then run first scan.
+		if err := os.Remove(badMCPPath); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := runInit(t, root, "--agent=", "--hooks=false"); err != nil {

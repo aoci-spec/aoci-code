@@ -49,7 +49,15 @@ func discoverRunningServersFrom(procRoot string, effectiveUID uint32) []Instance
 		if err != nil || len(raw) == 0 {
 			continue
 		}
-		args := strings.Split(strings.TrimRight(string(bytes.ReplaceAll(raw, []byte{0}, []byte{'\n'})), "\n"), "\n")
+		raw = bytes.TrimRight(raw, "\x00")
+		if len(raw) == 0 {
+			continue
+		}
+		parts := bytes.Split(raw, []byte{0})
+		args := make([]string, len(parts))
+		for i, p := range parts {
+			args[i] = string(p)
+		}
 		instance, ok := parseServerCommandLine(pid, args)
 		if !ok {
 			continue

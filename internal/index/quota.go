@@ -274,13 +274,26 @@ func sContentLength(line string) int {
 	return total
 }
 
-// cutSPrefix reports whether a segment is an S segment (S: or S followed by one digit and a colon) and returns its content.
+// cutSPrefix reports whether a segment is an S segment (S: or S followed by digits and a colon) and returns its content.
 func cutSPrefix(seg string) (string, bool) {
-	if strings.HasPrefix(seg, "S:") {
-		return seg[len("S:"):], true
+	trimmed := strings.TrimSpace(seg)
+	if strings.HasPrefix(trimmed, "S:") {
+		return trimmed[len("S:"):], true
 	}
-	if len(seg) >= 3 && seg[0] == 'S' && seg[1] >= '0' && seg[1] <= '9' && seg[2] == ':' {
-		return seg[3:], true
+	if len(trimmed) >= 3 && trimmed[0] == 'S' {
+		colon := strings.IndexByte(trimmed, ':')
+		if colon >= 2 {
+			allDigits := true
+			for i := 1; i < colon; i++ {
+				if trimmed[i] < '0' || trimmed[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return trimmed[colon+1:], true
+			}
+		}
 	}
 	return "", false
 }

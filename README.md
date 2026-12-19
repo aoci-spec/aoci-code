@@ -589,6 +589,7 @@ After configuration, check whether the current host session already exposes the 
 | **Cursor** | Returns an MCP reference configuration snippet | Does not write project configuration; you complete the integration manually for the host |
 | **Qoder** | `--agent qoder` writes the project-level `.mcp.json` Qoder CLI reads (verified with `qoder mcp list`); the IDE takes the same block through Settings > MCP | No hook surface; `--hooks` is reported as ignored |
 | **Pi** | `--agent pi` writes the project-level `.pi/mcp.json` Pi reads once the project is trusted (verified with `pi mcp list`) | No extension or hook is installed; `--hooks` is reported as ignored |
+| **Antigravity** | `--agent antigravity` writes the workspace plugin `.agents/plugins/aoci/{plugin.json,mcp_config.json}` and sets `overview_delivery.chunk_tokens=12000` | Reopen the workspace session if the plugin MCP server is not yet loaded; `--hooks` is reported as ignored |
 | **Other MCP hosts** | Connect to the standard stdio server | Require manual configuration and host-specific validation |
 
 ```bash
@@ -597,6 +598,7 @@ aoci --repo /absolute/path/to/repository init --agent codex --hooks
 aoci --repo /absolute/path/to/repository init --agent claude
 aoci --repo /absolute/path/to/repository init --agent claude --hooks
 aoci --repo /absolute/path/to/repository init --agent opencode
+aoci --repo /absolute/path/to/repository init --agent antigravity
 aoci --repo /absolute/path/to/repository init --agent cursor
 ```
 

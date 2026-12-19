@@ -47,7 +47,7 @@ var (
 		if !enabled {
 			return nil
 		}
-		return cognitiontxn.EnsureLedger(root, true, event)
+		return cognitiontxn.EnsureLedgerForRecovery(root, true, event)
 	}
 )
 
@@ -566,9 +566,28 @@ func planCognitionVolumeUpdatesMode(
 			// The field budget is measured on each candidate below and on the
 			// projection after that, both past this refusal, so a batch sent
 			// back here for a form or length defect learned its budget
-			// overruns only on the next submission (#168). Measure them now,
-			// so one repair_required names everything a candidate must fix.
-			fail.Findings = append(fail.Findings, LocalizeRepairFindings(batchBudgetRepairFindings(loaded, ordered))...)
+			// overruns only on the next submission (#168). Under v2, both gates
+			// evaluate the exact same C-band table, so skip any budget finding
+			// whose (CandidateIndex, Field) is already covered by a structural
+			// length finding (fras_f/r/s_too_long).
+			type findingSlot struct {
+				candidate int
+				field     string
+			}
+			covered := map[findingSlot]bool{}
+			if loaded.cfg.EffectiveCognitionBudget().IsV2() {
+				for _, existing := range fail.Findings {
+					if volumegovernance.IsStructuralFRASFinding(existing.RuleCode) || volumegovernance.IsStructuralFRASFinding(existing.Code) {
+						covered[findingSlot{candidate: existing.CandidateIndex, field: existing.Field}] = true
+					}
+				}
+			}
+			for _, extra := range LocalizeRepairFindings(batchBudgetRepairFindings(loaded, ordered)) {
+				if covered[findingSlot{candidate: extra.CandidateIndex, field: extra.Field}] {
+					continue
+				}
+				fail.Findings = append(fail.Findings, extra)
+			}
 			cognition.SortRepairFindings(fail.Findings)
 		}
 		return nil, fail
@@ -736,6 +755,24 @@ func planCognitionVolumeUpdatesMode(
 			PreSHA: asset.SHA256, PostSHA: indexTextHash(string(projected[volumeID])), PostRaw: projected[volumeID],
 		})
 		volumePaths = append(volumePaths, asset.Descriptor.Path)
+	}
+	if recovery != nil && recovery.archived {
+		// An archived receipt under history/ only proves idempotent replay when
+		// every participant already holds its postimage. If a revert returned a
+		// volume to PreSHA256, do not mistake the archived record for an active
+		// in-flight transaction (which would skip pending guards, delete-only
+		// settlement, and persisting an active recovery receipt).
+		allAtPost := len(recovery.Assets) > 0
+		for _, recoveryAsset := range recovery.Assets {
+			participant := targetByPath(participants, recoveryAsset.Path)
+			if participant == nil || participant.CurrentSHA != recoveryAsset.PostSHA256 {
+				allAtPost = false
+				break
+			}
+		}
+		if !allAtPost {
+			recovery = nil
+		}
 	}
 	if recovery != nil {
 		if recovery.Version != 2 && recovery.Version != 3 && recovery.Version != 4 {
@@ -2420,8 +2457,23 @@ func reprojectParallelSiblingUnderLock(root string, plan *atomicBatchPlan) *Fail
 		if readErr != nil {
 			return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 		}
-		if proven, replayErr := codebatch.ReplayProves(root, root, parallel, codebatch.BytesSHA256(current)); replayErr != nil || !proven {
+		currentSHA := codebatch.BytesSHA256(current)
+		if proven, replayErr := codebatch.ReplayProves(root, root, parallel, currentSHA); replayErr != nil || !proven {
 			return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+		}
+		// Refresh Code Volume guard digests to the replay-proven current bytes
+		// so a mixed zero-write Code + Database commit does not trip
+		// guard_changed_after_write after writing aoci.database.txt.
+		for index := range volumePlan.unchangedGuards {
+			if volumePlan.unchangedGuards[index].VolumeID == cognition.ScopeCode {
+				volumePlan.unchangedGuards[index].SHA256 = currentSHA
+			}
+		}
+		if plan.changeEnvelope != nil && plan.changeEnvelope.guards != nil {
+			if guard, exists := plan.changeEnvelope.guards[cognition.ScopeCode]; exists {
+				guard.SHA256 = currentSHA
+				plan.changeEnvelope.guards[cognition.ScopeCode] = guard
+			}
 		}
 		_, alreadyFail := checkParallelSiblingAlreadyAppliedLocked(root, parallel, current, plan)
 		return alreadyFail

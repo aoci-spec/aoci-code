@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -107,7 +108,7 @@ func Registered(dir, root string) (Registration, bool) {
 		return Registration{}, false
 	}
 	var reg Registration
-	if json.Unmarshal(data, &reg) != nil || reg.URL == "" {
+	if json.Unmarshal(data, &reg) != nil || reg.URL == "" || reg.PID <= 0 {
 		return Registration{}, false
 	}
 	return reg, true
@@ -133,7 +134,7 @@ func Live(reg Registration, timeout time.Duration) bool {
 	var repos []struct {
 		Root string `json:"root"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&repos) != nil {
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&repos) != nil {
 		return false
 	}
 	want := filepath.Clean(reg.Root)

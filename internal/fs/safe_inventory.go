@@ -352,12 +352,17 @@ func (summary *SafeInventorySummary) addReviewVisible(count int) {
 }
 
 func gitInventory(root string, collapsible func(dir string) bool) (tracked, untracked, ignored, collapsed []string, gitlinks map[string]bool, gitRepository bool, err error) {
-	_, hasDotGit, dotGitErr := lstatSafeDotGit(root)
+	dotGitInfo, hasDotGit, dotGitErr := lstatSafeDotGit(root)
 	if dotGitErr != nil {
 		return nil, nil, nil, nil, nil, false, dotGitErr
 	}
 	if !hasDotGit {
 		return nil, nil, nil, nil, nil, false, nil
+	}
+	if dotGitInfo.Mode().IsRegular() {
+		if !safeGitFileBoundary(root) {
+			return nil, nil, nil, nil, nil, false, fmt.Errorf("safe_inventory_git_boundary_unavailable")
+		}
 	}
 	probe := UntrustedRepositoryGitCommand(root, "rev-parse", "--show-toplevel")
 	probeStderr := &tailWriter{limit: gitStderrTailBytes}
@@ -405,6 +410,34 @@ func gitInventory(root string, collapsible func(dir string) bool) (tracked, untr
 		untracked = splitNULPaths(data)
 	}
 	return tracked, untracked, ignored, collapsed, gitlinks, true, nil
+}
+
+// safeGitFileBoundary verifies that a regular .git gitfile has a bounded
+// "gitdir:" line whose resolved target is an existing real directory (not a
+// symbolic link or non-directory), preserving valid worktrees, submodules, and
+// --separate-git-dir checkouts while refusing symlinked gitdir indirection.
+func safeGitFileBoundary(root string) bool {
+	dotGitPath := filepath.Join(root, ".git")
+	raw, err := os.ReadFile(dotGitPath)
+	if err != nil || len(raw) > 4096 {
+		return false
+	}
+	line := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(line, "gitdir:") {
+		return false
+	}
+	target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+	if target == "" {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(root, target)
+	}
+	info, err := os.Lstat(filepath.Clean(target))
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return false
+	}
+	return true
 }
 
 // gitIgnoredPaths lists git-ignored files without walking the ignored

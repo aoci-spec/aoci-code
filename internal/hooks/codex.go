@@ -216,6 +216,9 @@ func validateCodexManagedSnippets(text, prompt, hook string) error {
 // ValidateCodexCompactionInstall is the zero-write conflict and asset precheck of --hooks.
 // The installer must call it before writing the MCP table, so a conflict with the user's own compaction policy leaves the repository unchanged.
 func ValidateCodexCompactionInstall(root string) error {
+	if link := FirstSymlinkUnder(root, ".codex/config.toml"); link != "" {
+		return MCPPathSymlinkError(link)
+	}
 	path := filepath.Join(root, ".codex", "config.toml")
 	existing, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -236,6 +239,9 @@ func ValidateCodexCompactionInstall(root string) error {
 // in the same .codex/config.toml. The user's existing bytes are kept as they are;
 // a missing top-level prompt is prepended and the hook fragment appended; with both present it is strictly zero-write.
 func InstallCodexCompaction(root string) (string, error) {
+	if link := FirstSymlinkUnder(root, ".codex/config.toml"); link != "" {
+		return "", MCPPathSymlinkError(link)
+	}
 	path := filepath.Join(root, ".codex", "config.toml")
 	existing, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -273,6 +279,9 @@ func InstallCodexCompaction(root string) (string, error) {
 // A missing file is created; an existing file without the table gets it appended; a file holding the table is skipped.
 // It returns the user-facing result explanation.
 func InstallCodexMCP(root string) (string, error) {
+	if link := FirstSymlinkUnder(root, ".codex/config.toml"); link != "" {
+		return "", MCPPathSymlinkError(link)
+	}
 	data := NewTplData(root)
 
 	// Render the TOML fragment (RenderTemplate has the safety scan built in; a forbidden word refuses the write)

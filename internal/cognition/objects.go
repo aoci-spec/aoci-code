@@ -2,11 +2,14 @@ package cognition
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/index"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
@@ -61,8 +64,29 @@ func IsCanonicalDatabaseRef(ref string) bool {
 		return false
 	}
 	parts := strings.Split(strings.TrimPrefix(ref, "database://"), "/")
-	return len(parts) == 3 && databaseNamePattern.MatchString(parts[0]) &&
-		databaseNamePattern.MatchString(parts[1]) && databaseNamePattern.MatchString(parts[2])
+	if len(parts) != 3 || !databaseNamePattern.MatchString(parts[0]) {
+		return false
+	}
+	return isCanonicalDatabaseSegment(parts[1]) && isCanonicalDatabaseSegment(parts[2])
+}
+
+func isCanonicalDatabaseSegment(segment string) bool {
+	if segment == "" || segment == "." || segment == ".." {
+		return false
+	}
+	if databaseNamePattern.MatchString(segment) {
+		return true
+	}
+	for _, r := range segment {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	unescaped, err := url.PathUnescape(segment)
+	if err != nil || unescaped == "" || unescaped == "." || unescaped == ".." || !utf8.ValidString(unescaped) {
+		return false
+	}
+	return url.PathEscape(unescaped) == segment
 }
 
 func parseCodeVolume(repositoryRoot string, raw []byte, fl frasValidationLimits) (*index.Document, []Object, []Finding) {
@@ -78,6 +102,10 @@ func parseCodeVolume(repositoryRoot string, raw []byte, fl frasValidationLimits)
 		for _, entry := range section.Entries {
 			if entry.RelPath == "" {
 				findings = append(findings, Finding{Code: "code_object_path_unresolved", AssetID: "code", Line: entry.LineNo, Message: "code Entry cannot be mapped to a repository-relative path"})
+				continue
+			}
+			if _, pathErr := afs.NormalizeRelPath(entry.RelPath); pathErr != nil {
+				findings = append(findings, Finding{Code: "code_object_path_unsafe", AssetID: "code", Line: entry.LineNo, Message: "code Entry path escapes or is invalid for repository root"})
 				continue
 			}
 			key := strings.ToLower(entry.RelPath)

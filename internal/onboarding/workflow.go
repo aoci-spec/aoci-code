@@ -803,6 +803,9 @@ func Apply(root, approvalRelativeOrAbsolute string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	prevApprovalArtifact := session.ApprovalArtifact
+	prevApprovalState := session.ApprovalState
+	prevTransactionState := session.TransactionState
 	session.ApprovalArtifact = approvalRel
 	session.ApprovalState = "approved_envelope_provided"
 	session.TransactionState = "apply_pending"
@@ -813,18 +816,41 @@ func Apply(root, approvalRelativeOrAbsolute string) (any, error) {
 	}
 	var result any
 	var transactionID string
+	var applyErr error
 	if session.Operation == cognitionplan.OperationBootstrap {
 		applied, err := bootstrapapply.Apply(root, bootstrapEnvelope, bootstrapApproval)
 		if err != nil {
-			return nil, err
+			applyErr = err
+		} else {
+			result, transactionID = applied, applied.TransactionID
 		}
-		result, transactionID = applied, applied.TransactionID
 	} else {
 		applied, err := migrationapply.Apply(root, migrationEnvelope, migrationApproval)
 		if err != nil {
-			return nil, err
+			applyErr = err
+		} else {
+			result, transactionID = applied, applied.TransactionID
 		}
-		result, transactionID = applied, applied.TransactionID
+	}
+	if applyErr != nil {
+		// If Apply failed before persisting any active transaction intent
+		// (zero-write guard drift / validation error), restore the session so
+		// it does not wedge between apply_pending and abort-forbidden.
+		var pending []string
+		if session.Operation == cognitionplan.OperationBootstrap {
+			pending, _ = bootstrapapply.Pending(root)
+		} else {
+			pending, _ = migrationapply.Pending(root)
+		}
+		if len(pending) == 0 {
+			session.ApprovalArtifact = prevApprovalArtifact
+			session.ApprovalState = prevApprovalState
+			session.TransactionState = prevTransactionState
+			session.Revision++
+			session.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			_ = save(root, session)
+		}
+		return nil, applyErr
 	}
 	resultRel, err := saveArtifact(root, session, "apply-result.json", result)
 	if err != nil {
@@ -913,7 +939,23 @@ func Abort(root string) (*Session, error) {
 		return nil, err
 	}
 	if session.TransactionState != "not_started" || session.ApprovalArtifact != "" {
-		return nil, fmt.Errorf("onboarding_abort_after_approval_forbidden")
+		// Allow aborting a rolled-back session that has no recorded apply
+		// result and no active pending transaction on disk.
+		allowAfterRollback := false
+		if session.TransactionState == "apply_pending" && session.ResultArtifact == "" {
+			if session.Operation == cognitionplan.OperationBootstrap {
+				if pending, pErr := bootstrapapply.Pending(root); pErr == nil && len(pending) == 0 && hasRolledBackBootstrap(root) {
+					allowAfterRollback = true
+				}
+			} else {
+				if pending, pErr := migrationapply.Pending(root); pErr == nil && len(pending) == 0 && hasRolledBackMigration(root) {
+					allowAfterRollback = true
+				}
+			}
+		}
+		if !allowAfterRollback {
+			return nil, fmt.Errorf("onboarding_abort_after_approval_forbidden")
+		}
 	}
 	abortDir := filepath.Join(root, ".aoci", "onboarding", "aborted")
 	if err := os.MkdirAll(abortDir, 0o700); err != nil {
@@ -1128,6 +1170,30 @@ func ensureRuntimeBoundary(root, locale string) error {
 		return err
 	}
 	return afs.AtomicCreateCAS(path, []byte(content))
+}
+
+func hasRolledBackTxDir(root, prefix string) bool {
+	entries, err := os.ReadDir(filepath.Join(root, ".aoci", "transactions"))
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), prefix) {
+			continue
+		}
+		if info, statErr := os.Lstat(filepath.Join(root, ".aoci", "transactions", entry.Name(), "rollback.json")); statErr == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+func hasRolledBackBootstrap(root string) bool {
+	return hasRolledBackTxDir(root, "bootstrap-")
+}
+
+func hasRolledBackMigration(root string) bool {
+	return hasRolledBackTxDir(root, "migration-")
 }
 
 var _ = errors.Is

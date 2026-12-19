@@ -30,51 +30,72 @@ type antigravityPluginManifest struct {
 }
 
 func antigravityPluginManifestValid(root string) bool {
-	data, nonRegular, err := readRegularNoSymlink(filepath.Join(root, filepath.FromSlash(antigravityPluginManifestRel)))
+	data, nonRegular, err := readRegularUnderRoot(root, antigravityPluginManifestRel)
 	if err != nil || nonRegular {
 		return false
 	}
 	var manifest map[string]any
-	if err := json.Unmarshal(data, &manifest); err != nil {
+	if err := json.Unmarshal(data, &manifest); err != nil || manifest == nil {
 		return false
 	}
 	name, _ := manifest["name"].(string)
 	return strings.TrimSpace(name) != ""
 }
 
-// InstallAntigravityMCP creates or preserves .agents/plugins/aoci/plugin.json
-// and merge-writes mcpServers.aoci into .agents/plugins/aoci/mcp_config.json.
-func InstallAntigravityMCP(root string) (string, error) {
+// ValidateAntigravityMCPInstall is the zero-write precheck for Antigravity
+// workspace plugin installation: it rejects symlinks, non-regular files, and
+// invalid or non-object JSON in plugin.json or mcp_config.json before init
+// writes any repository asset.
+func ValidateAntigravityMCPInstall(root string) error {
 	for _, rel := range []string{antigravityPluginManifestRel, antigravityMCPConfigRel} {
 		if link := FirstSymlinkUnder(root, rel); link != "" {
-			return "", MCPPathSymlinkError(link)
+			return MCPPathSymlinkError(link)
 		}
 	}
-
-	// Validate existing mcp_config.json before creating plugin.json so corrupt
-	// JSON fails closed with zero writes.
 	mcpConfigPath := filepath.Join(root, filepath.FromSlash(antigravityMCPConfigRel))
 	if raw, err := os.ReadFile(mcpConfigPath); err == nil {
 		var existing map[string]any
 		if jerr := json.Unmarshal(raw, &existing); jerr != nil {
-			return "", errors.New(hookMessage("hook.antigravity_mcp_invalid", jerr))
+			return errors.New(hookMessage("hook.antigravity_mcp_invalid", jerr))
+		}
+		if existing == nil {
+			return errors.New(hookMessage("hook.antigravity_mcp_invalid", "root JSON value must be an object"))
+		}
+		if servers, exists := existing["mcpServers"]; exists && servers != nil {
+			if _, ok := servers.(map[string]any); !ok {
+				return errors.New(hookMessage("hook.antigravity_mcp_invalid", "mcpServers must be a JSON object"))
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return err
 	}
-
 	manifestPath := filepath.Join(root, filepath.FromSlash(antigravityPluginManifestRel))
 	if raw, err := os.ReadFile(manifestPath); err == nil {
 		var existing map[string]any
 		if jerr := json.Unmarshal(raw, &existing); jerr != nil {
-			return "", errors.New(hookMessage("hook.antigravity_plugin_invalid", jerr))
+			return errors.New(hookMessage("hook.antigravity_plugin_invalid", jerr))
+		}
+		if existing == nil {
+			return errors.New(hookMessage("hook.antigravity_plugin_invalid", "root JSON value must be an object"))
 		}
 		if name, _ := existing["name"].(string); strings.TrimSpace(name) == "" {
-			return "", errors.New(hookMessage("hook.antigravity_plugin_invalid", "missing required \"name\" field"))
+			return errors.New(hookMessage("hook.antigravity_plugin_invalid", "missing required \"name\" field"))
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// InstallAntigravityMCP creates or preserves .agents/plugins/aoci/plugin.json
+// and merge-writes mcpServers.aoci into .agents/plugins/aoci/mcp_config.json.
+func InstallAntigravityMCP(root string) (string, error) {
+	if err := ValidateAntigravityMCPInstall(root); err != nil {
 		return "", err
-	} else {
+	}
+
+	manifestPath := filepath.Join(root, filepath.FromSlash(antigravityPluginManifestRel))
+	if _, err := os.Lstat(manifestPath); errors.Is(err, os.ErrNotExist) {
 		manifest := antigravityPluginManifest{
 			Name:        "aoci",
 			DisplayName: "AOCI",
@@ -87,6 +108,8 @@ func InstallAntigravityMCP(root string) (string, error) {
 		if werr := BackupThenWrite(manifestPath, append(encoded, '\n')); werr != nil {
 			return "", werr
 		}
+	} else if err != nil {
+		return "", err
 	}
 
 	msg, err := installMCPServersFile(

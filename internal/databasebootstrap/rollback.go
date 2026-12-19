@@ -40,8 +40,32 @@ func Rollback(root, transactionID string) (*Result, error) {
 	// A transaction whose applied result is written finished its writes; a
 	// crash before archiving leaves Resume to archive it. Rolling it back
 	// left rolled-back files beside an applied result (audit G1-09).
-	if result, resultErr := loadResult(absRoot, transactionID); resultErr == nil && result.Status == StatusApplied {
-		return nil, fmt.Errorf("database_bootstrap_completed_transaction_rollback_forbidden")
+	if result, resultErr := loadResult(absRoot, transactionID); resultErr == nil {
+		if result.Status == StatusApplied {
+			return nil, fmt.Errorf("database_bootstrap_completed_transaction_rollback_forbidden")
+		}
+		if result.Status == StatusRolledBack {
+			if err := cognitiontxn.SettleTargets(absRoot, intent.Preview.DatabasePath, intent.Preview.RootPath, intent.Preview.BaselinePath); err != nil {
+				return nil, err
+			}
+			for _, target := range []struct {
+				path, pre, post string
+				absent          bool
+			}{
+				{intent.Preview.DatabasePath, "", intent.Preview.DatabasePostimageSHA256, true},
+				{intent.Preview.RootPath, intent.Preview.RootPreimageSHA256, intent.Preview.RootPostimageSHA256, false},
+				{intent.Preview.BaselinePath, intent.Preview.BaselinePreimageSHA256, intent.Preview.BaselinePostimageSHA256, false},
+			} {
+				state, _, classifyErr := cognitiontxn.Classify(filepath.Join(absRoot, filepath.FromSlash(target.path)), target.pre, target.post, target.absent)
+				if classifyErr != nil || state != cognitiontxn.StatePreimage {
+					return nil, fmt.Errorf("database_bootstrap_recovery_conflict: %s", target.path)
+				}
+			}
+			if err := archiveIntent(absRoot, intent); err != nil {
+				return nil, err
+			}
+			return result, nil
+		}
 	}
 	if err := cognitiontxn.RejectOtherPending(absRoot, filepath.Base(intentPath(absRoot, transactionID))); err != nil {
 		return nil, err
@@ -106,7 +130,15 @@ func Rollback(root, transactionID string) (*Result, error) {
 			return nil, err
 		}
 		target := filepath.Join(recoveredDir, filepath.Base(preview.DatabasePath))
-		if err := afs.AtomicMoveCAS(filepath.Join(absRoot, filepath.FromSlash(preview.DatabasePath)), target, preview.DatabasePostimageSHA256); err != nil {
+		dbPath := filepath.Join(absRoot, filepath.FromSlash(preview.DatabasePath))
+		if existingRecovered, readErr := os.ReadFile(target); readErr == nil && cognitiontxn.SHA256(existingRecovered) == preview.DatabasePostimageSHA256 {
+			if curDB, curErr := os.ReadFile(dbPath); curErr != nil || cognitiontxn.SHA256(curDB) != preview.DatabasePostimageSHA256 {
+				return nil, fmt.Errorf("database_bootstrap_rollback_database_failed: target mismatch")
+			}
+			if remErr := os.Remove(dbPath); remErr != nil && !os.IsNotExist(remErr) {
+				return nil, fmt.Errorf("database_bootstrap_rollback_database_failed: %w", remErr)
+			}
+		} else if err := afs.AtomicMoveCAS(dbPath, target, preview.DatabasePostimageSHA256); err != nil {
 			return nil, fmt.Errorf("database_bootstrap_rollback_database_failed: %w", err)
 		}
 	}

@@ -164,6 +164,8 @@ func backupCurrentToDir(path, backupDir string) (string, error) {
 		if err := afs.AtomicWriteMode(bak, old, 0o600); err != nil {
 			return "", errors.New(hookMessage("hook.backup_error", path, err))
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", errors.New(hookMessage("hook.backup_error", path, err))
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
@@ -246,6 +248,9 @@ func EnsureAgentsBlockWithBackup(root string) (string, string, error) {
 		return "", "", err
 	}
 	block = strings.TrimRight(block, "\n")
+	if link := FirstSymlinkUnder(root, "AGENTS.md"); link != "" {
+		return "", "", MCPPathSymlinkError(link)
+	}
 	path := filepath.Join(root, "AGENTS.md")
 
 	data, rerr := os.ReadFile(path)

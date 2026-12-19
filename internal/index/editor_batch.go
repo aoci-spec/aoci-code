@@ -88,22 +88,12 @@ func (ed *BatchEditor) rebuildIndexes() {
 	}
 }
 
-func (ed *BatchEditor) rebuildSectionMap() {
-	ed.sectionByRelDir = make(map[string]*Section, len(ed.doc.Sections))
-	rels := resolveSectionRels(ed.doc, ed.repoRoot)
-	for _, sec := range ed.doc.Sections {
-		if secRel, ok := rels[sec]; ok {
-			if _, exists := ed.sectionByRelDir[secRel]; !exists {
-				ed.sectionByRelDir[secRel] = sec
-			}
-		}
-	}
-}
-
-func (ed *BatchEditor) dropSupersededIfNeeded() {
+func (ed *BatchEditor) dropSupersededIfNeeded() (restore func()) {
 	if len(ed.doc.SupersededLines) == 0 {
-		return
+		return func() {}
 	}
+	origLines := append([]string(nil), ed.lines...)
+	origMutated := ed.mutated
 	drop := make(map[int]bool, len(ed.doc.SupersededLines))
 	for _, lineNo := range ed.doc.SupersededLines {
 		drop[lineNo-1] = true
@@ -119,6 +109,13 @@ func (ed *BatchEditor) dropSupersededIfNeeded() {
 	ResolveRelPaths(ed.doc, ed.repoRoot)
 	ed.rebuildIndexes()
 	ed.mutated = true
+	return func() {
+		ed.lines = origLines
+		ed.doc, _ = Parse(strings.Join(ed.lines, "\n"))
+		ResolveRelPaths(ed.doc, ed.repoRoot)
+		ed.rebuildIndexes()
+		ed.mutated = origMutated
+	}
 }
 
 func (ed *BatchEditor) shiftLineNumbersAfter(afterLine1Based, delta int) {
@@ -149,11 +146,16 @@ func removeEntryPtr(list []*Entry, target *Entry) []*Entry {
 
 // ReplaceForPath replaces the unique formal Entry at relPath matching oldLine
 // with newLine, enforcing the same safety checks as ReplaceEntryForPath.
-func (ed *BatchEditor) ReplaceForPath(relPath, oldLine, newLine string) error {
-	ed.dropSupersededIfNeeded()
+func (ed *BatchEditor) ReplaceForPath(relPath, oldLine, newLine string) (retErr error) {
 	if strings.Contains(newLine, "\n") || strings.Contains(newLine, "\r") {
 		return errors.New("新条目必须为单行")
 	}
+	restore := ed.dropSupersededIfNeeded()
+	defer func() {
+		if retErr != nil {
+			restore()
+		}
+	}()
 	normRel := strings.ReplaceAll(relPath, "\\", "/")
 	wantOld := strings.TrimSpace(oldLine)
 
@@ -211,11 +213,16 @@ func (ed *BatchEditor) ReplaceForPath(relPath, oldLine, newLine string) error {
 
 // Insert places newLine into the owning directory section (or appends a new
 // directory section) with identical placement and validation to InsertEntry.
-func (ed *BatchEditor) Insert(relPath, newLine string) error {
-	ed.dropSupersededIfNeeded()
+func (ed *BatchEditor) Insert(relPath, newLine string) (retErr error) {
 	if strings.Contains(newLine, "\n") || strings.Contains(newLine, "\r") {
 		return errors.New("新条目必须为单行")
 	}
+	restore := ed.dropSupersededIfNeeded()
+	defer func() {
+		if retErr != nil {
+			restore()
+		}
+	}()
 	normRel := strings.ReplaceAll(relPath, "\\", "/")
 	relDir := path.Dir(normRel)
 	if relDir == "." {
@@ -248,12 +255,21 @@ func (ed *BatchEditor) Insert(relPath, newLine string) error {
 		newTrimmed := strings.TrimSpace(newLine)
 		ed.rawLineCounts[newTrimmed]++
 		if parsed, ok := ParseEntryLine(newLine, lineNo); ok {
-			parsed.RelPath = normRel
-			sec.Entries = append(sec.Entries, nil)
-			copy(sec.Entries[entryInsertPos+1:], sec.Entries[entryInsertPos:])
-			sec.Entries[entryInsertPos] = parsed
-			ed.entriesByPath[normRel] = append(ed.entriesByPath[normRel], parsed)
-			ed.entriesByTrimmed[newTrimmed] = append(ed.entriesByTrimmed[newTrimmed], parsed)
+			if strings.HasPrefix(newTrimmed, "#") && len(ed.entriesByPath[normRel]) > 0 {
+				// Inserting a duplicate #-named Entry supersedes the earlier
+				// copy under Parse; re-parse once so SupersededLines matches
+				// sequential DropSupersededCopies + InsertEntry byte-for-byte.
+				ed.doc, _ = Parse(strings.Join(ed.lines, "\n"))
+				ResolveRelPaths(ed.doc, ed.repoRoot)
+				ed.rebuildIndexes()
+			} else {
+				parsed.RelPath = normRel
+				sec.Entries = append(sec.Entries, nil)
+				copy(sec.Entries[entryInsertPos+1:], sec.Entries[entryInsertPos:])
+				sec.Entries[entryInsertPos] = parsed
+				ed.entriesByPath[normRel] = append(ed.entriesByPath[normRel], parsed)
+				ed.entriesByTrimmed[newTrimmed] = append(ed.entriesByTrimmed[newTrimmed], parsed)
+			}
 		}
 		ed.mutated = true
 		return nil
@@ -299,7 +315,8 @@ func (ed *BatchEditor) Insert(relPath, newLine string) error {
 		newTrimmed := strings.TrimSpace(newLine)
 		ed.entriesByTrimmed[newTrimmed] = append(ed.entriesByTrimmed[newTrimmed], parsed)
 	}
-	ed.rebuildSectionMap()
+	ResolveRelPaths(ed.doc, ed.repoRoot)
+	ed.rebuildIndexes()
 	ed.mutated = true
 	return nil
 }
@@ -307,12 +324,17 @@ func (ed *BatchEditor) Insert(relPath, newLine string) error {
 // RemoveForPath deletes the unique formal Entry at relPath matching oldLine
 // and prunes any purely empty non-anchoring directory sections, matching
 // RemoveEntryForPath.
-func (ed *BatchEditor) RemoveForPath(relPath, oldLine string) error {
-	ed.dropSupersededIfNeeded()
+func (ed *BatchEditor) RemoveForPath(relPath, oldLine string) (retErr error) {
 	want := strings.TrimSpace(oldLine)
 	if want == "" || strings.ContainsAny(want, "\r\n") {
 		return errors.New("删除目标须为非空单行条目")
 	}
+	restore := ed.dropSupersededIfNeeded()
+	defer func() {
+		if retErr != nil {
+			restore()
+		}
+	}()
 	normRel := strings.ReplaceAll(relPath, "\\", "/")
 	matches := ed.entriesByPath[normRel]
 	if len(matches) > 1 {
@@ -434,5 +456,6 @@ func (ed *BatchEditor) pruneEmptySections() {
 		keptSections = append(keptSections, sec)
 	}
 	ed.doc.Sections = keptSections
-	ed.rebuildSectionMap()
+	ResolveRelPaths(ed.doc, ed.repoRoot)
+	ed.rebuildIndexes()
 }

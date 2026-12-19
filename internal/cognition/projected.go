@@ -24,6 +24,13 @@ func ParseProjectedRoot(raw []byte) ([]Descriptor, []Finding) {
 	if !utf8.Valid(raw) {
 		return nil, []Finding{{Code: "root_utf8_invalid", AssetID: "root", Message: "Root must be valid UTF-8"}}
 	}
+	if layout, detectErr := DetectLayout(raw); detectErr != nil || layout != LayoutVolumesV1 {
+		message := "the Root marker must be the exact Volumes v1 marker on line 1"
+		if detectErr != nil {
+			message = detectErr.Error()
+		}
+		findings = append(findings, Finding{Code: "root_marker_invalid", AssetID: "root", Line: 1, Message: message})
+	}
 	findings = append(findings, validateRoot(raw)...)
 	lines := splitLines(raw)
 	seenID := map[string]int{}
@@ -201,8 +208,13 @@ func BuildProjectedSet(repositoryRoot string, rootRaw []byte, volumeRaw map[stri
 	// Load must not be refused here for lack of having read that declaration.
 	assetErrors := make([][]Finding, len(descriptors))
 	build := func(position int, descriptor Descriptor, fl frasValidationLimits) *Asset {
-		raw, present := volumeRaw[descriptor.ID]
 		asset := &Asset{Descriptor: descriptor, State: AssetInvalid}
+		if descriptor.State == machinecontract.CognitionVolumeDisabled {
+			asset.State = AssetAbsent
+			set.Volumes[descriptor.ID] = asset
+			return asset
+		}
+		raw, present := volumeRaw[descriptor.ID]
 		if !present {
 			asset.Findings = append(asset.Findings, Finding{Code: "candidate_volume_missing", AssetID: descriptor.ID, Message: "candidate bytes are missing for a declared Volume"})
 		} else {

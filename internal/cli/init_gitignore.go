@@ -139,6 +139,13 @@ func ensureHostConfigGitignore(
 	}
 
 	targetPath := filepath.Join(root, ".gitignore")
+	if info, statErr := os.Lstat(targetPath); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return "", errors.New(cliMessage("init.host_gitignore_read_error", errors.New("refusing symlink or non-regular .gitignore")))
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", errors.New(cliMessage("init.host_gitignore_read_error", statErr))
+	}
 	existing, readErr := os.ReadFile(targetPath)
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return "", errors.New(cliMessage("init.host_gitignore_read_error", readErr))
@@ -178,6 +185,15 @@ func ensureHostConfigGitignore(
 
 // trackedRepositoryPaths reads the set of paths Git currently tracks.
 func trackedRepositoryPaths(root string) (map[string]bool, error) {
+	// Require a real .git directory or regular gitfile at root itself so
+	// init --here inside a non-Git subdirectory never climbs to a parent repo.
+	dotGitInfo, err := os.Lstat(filepath.Join(root, ".git"))
+	if err != nil {
+		return nil, err
+	}
+	if dotGitInfo.Mode()&os.ModeSymlink != 0 || (!dotGitInfo.IsDir() && !dotGitInfo.Mode().IsRegular()) {
+		return nil, errors.New("unsafe .git entry")
+	}
 	command := fs.UntrustedRepositoryGitCommand(
 		root, "-c", "core.quotepath=false", "ls-files", "-z", "--cached",
 	)

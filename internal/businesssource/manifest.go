@@ -194,7 +194,7 @@ func buildLegacy(root string, cfg *config.Config, inventory *afs.SafeInventory, 
 		if profileErr != nil {
 			return nil, fmt.Errorf("business_source_curation_profile_invalid: %s", path)
 		}
-		excluded := afs.MatchExcludePattern(path, cfg.CurationExclude)
+		excluded := cfg.CurationExcluded(path)
 		if !excluded {
 			if decision, exists := decisions[path]; exists && decision.SourceSHA256 == profile.SourceSHA256 {
 				excluded = decision.Decision == curation.DecisionExclude

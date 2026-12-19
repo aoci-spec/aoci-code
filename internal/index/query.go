@@ -210,6 +210,7 @@ func BuildRuntimeRules(
 	machineValues ...int,
 ) (string, error) {
 	_ = doc
+	_ = textassets.ContractRuntimeRules
 	threshold := machinecontract.CognitionRefreshThresholdDefault
 	chunkTokens := machinecontract.OverviewChunkTokensDefault
 	if len(machineValues) > 0 {
@@ -226,9 +227,35 @@ func BuildRuntimeRules(
 		chunkTokens > machinecontract.OverviewChunkTokensMax {
 		return "", fmt.Errorf("invalid overview chunk tokens: %d", chunkTokens)
 	}
+	return BuildRuntimeRulesForLocale(doc, threshold, chunkTokens, textassets.ActiveLocale())
+}
 
+// BuildRuntimeRulesForLocale returns the session runtime rules rendered for
+// locale (falling back to textassets.ActiveLocale() if locale is empty or not
+// an official locale).
+func BuildRuntimeRulesForLocale(doc *Document, refreshThreshold, chunkTokens int, locale string) (string, error) {
+	_ = doc
+	threshold := refreshThreshold
+	if threshold == 0 {
+		threshold = machinecontract.CognitionRefreshThresholdDefault
+	}
+	if chunkTokens == 0 {
+		chunkTokens = machinecontract.OverviewChunkTokensDefault
+	}
+	if threshold < machinecontract.CognitionRefreshThresholdMin ||
+		threshold > machinecontract.CognitionRefreshThresholdMax {
+		return "", fmt.Errorf("invalid cognition refresh threshold: %d", threshold)
+	}
+	if chunkTokens < machinecontract.OverviewChunkTokensMin ||
+		chunkTokens > machinecontract.OverviewChunkTokensMax {
+		return "", fmt.Errorf("invalid overview chunk tokens: %d", chunkTokens)
+	}
+	effectiveLocale := textassets.ActiveLocale()
+	if textassets.IsOfficialLocale(locale) {
+		effectiveLocale = locale
+	}
 	rules, err := textassets.Load(
-		textassets.ActiveLocale(),
+		effectiveLocale,
 		textassets.ContractRuntimeRules,
 	)
 	if err != nil {

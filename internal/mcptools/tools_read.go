@@ -114,10 +114,11 @@ func registerReadTools(
 						return failResult(fail)
 					}
 
-					output, resourceErr := index.BuildRuntimeRules(
+					output, resourceErr := index.BuildRuntimeRulesForLocale(
 						loaded.set.Root.Document,
 						loaded.cfg.CognitionRefreshThreshold,
 						loaded.cfg.OverviewDelivery.ChunkTokens,
+						loaded.cfg.Locale,
 					)
 					if resourceErr != nil {
 						return errResult(

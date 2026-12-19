@@ -142,13 +142,18 @@ func (cn *conn) watchCancel(ctx context.Context) func() {
 }
 
 // unblockAfterFailedCancel ends a read still waiting on the main connection
-// when the CancelRequest could not reach the server. A black-holed network
-// otherwise held the query past its context until TCP keepalive gave up; the
-// cancel itself still never touches the main connection.
+// when the CancelRequest could not reach the server, or bounds it to a short
+// grace period even when the cancel connection succeeded so a hostile peer
+// that accepts and closes the cancel socket cannot hang the main socket forever.
 func (cn *conn) unblockAfterFailedCancel(cancelErr error) {
-	if cancelErr != nil && cn.c != nil {
-		_ = cn.c.SetDeadline(time.Now())
+	if cn.c == nil {
+		return
 	}
+	if cancelErr != nil {
+		_ = cn.c.SetDeadline(time.Now())
+		return
+	}
+	_ = cn.c.SetDeadline(time.Now().Add(watchCancelDialContextTimeout))
 }
 
 func (cn *conn) cancel(ctx context.Context) (err error) {

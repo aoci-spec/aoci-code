@@ -19,8 +19,14 @@ func CanonicalObjectRef(sourceID, namespace, table string) (string, error) {
 	if err := validateIdentifier("namespace", namespace); err != nil {
 		return "", err
 	}
+	if namespace == "." || namespace == ".." {
+		return "", fmt.Errorf("namespace must not be dot segment %q", namespace)
+	}
 	if err := validateIdentifier("table", table); err != nil {
 		return "", err
+	}
+	if table == "." || table == ".." {
+		return "", fmt.Errorf("table must not be dot segment %q", table)
 	}
 	return "database://" + sourceID + "/" + url.PathEscape(namespace) + "/" + url.PathEscape(table), nil
 }

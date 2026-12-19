@@ -325,7 +325,11 @@ func advanceLocaleSwitch(root string, intent *localeSwitchIntent, resuming bool)
 		case cognitiontxn.StatePreimage:
 			seenPreimage = true
 		case cognitiontxn.StatePostimage:
-			if seenPreimage {
+			// An unchanged participant (PreimageSHA256 == PostimageSHA256, e.g.
+			// repairing root_locale_mismatch when config.json already names the
+			// target locale) is simultaneously preimage and postimage and never
+			// violates publish order.
+			if seenPreimage && image.PreimageSHA256 != image.PostimageSHA256 {
 				return fmt.Errorf("locale_switch_publish_order_invalid: %s", image.Path)
 			}
 		default:

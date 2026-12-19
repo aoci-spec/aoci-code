@@ -573,8 +573,12 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 	// working alone is judged afresh by the next Maintain.
 	codebatch.ClearSoloBuild(root)
 	event := volumeRemoveTerminalEvent(source, transactionID, recovery)
-	if err := cognitiontxn.EnsureLedger(root, plan.rc.cfg.LedgerEnabled, event); err != nil {
-		return &Fail{Code: errInternal, Msg: "remove_ledger_completion_failed: " + localeSafeWriteDetail(err.Error()),
+	ledgerErr := cognitiontxn.EnsureLedger(root, plan.rc.cfg.LedgerEnabled, event)
+	if plan.resumingReceipt && ledgerErr != nil {
+		ledgerErr = cognitiontxn.EnsureLedgerForRecovery(root, plan.rc.cfg.LedgerEnabled, event)
+	}
+	if ledgerErr != nil {
+		return &Fail{Code: errInternal, Msg: "remove_ledger_completion_failed: " + localeSafeWriteDetail(ledgerErr.Error()),
 			Hint: writeMessage("remove.hint.retry_recovery")}
 	}
 	if err := removeRecoveryFile(removeRecoveryPath(root, plan.objectRef)); err != nil && !errors.Is(err, os.ErrNotExist) {

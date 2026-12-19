@@ -149,6 +149,9 @@ func Resume(root, transactionID string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	if result, resultErr := loadResult(absRoot, transactionID); resultErr == nil && result.Status == StatusRolledBack {
+		return nil, fmt.Errorf("database_bootstrap_rolled_back_cannot_resume")
+	}
 	if err := cognitiontxn.RejectOtherPending(absRoot, filepath.Base(intentPath(absRoot, transactionID))); err != nil {
 		return nil, err
 	}

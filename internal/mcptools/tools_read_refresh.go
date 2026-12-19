@@ -1051,9 +1051,9 @@ type currentDelivery struct {
 	beforeCompaction bool
 }
 
-// currentDeliveryMax bounds the memory. A scope evicted from it has no
-// current delivery, and nothing is sent that is not current.
-const currentDeliveryMax = 64
+// currentDeliveryMax bounds the memory across up to 64 live Host sessions
+// reading all five scopes concurrently without cross-host eviction.
+const currentDeliveryMax = 320
 
 // beginDelivery makes a fresh request's body the current delivery of its Host
 // session and scope, at the Chunk it just sent. Whatever was current there is
@@ -1080,8 +1080,18 @@ func (session *cognitionRefreshSession) beginDelivery(owner volumeDeliveryOwner,
 		session.reapClosedOwnersLocked()
 	}
 	for len(session.currentOrder) > currentDeliveryMax {
-		delete(session.currentDeliveries, session.currentOrder[0])
-		session.currentOrder = session.currentOrder[1:]
+		evictIdx := -1
+		for idx, candidate := range session.currentOrder {
+			if session.capacityStates == nil || session.capacityStates[candidate.owner] == nil || session.capacityStates[candidate.owner].attempt == nil {
+				evictIdx = idx
+				break
+			}
+		}
+		if evictIdx < 0 {
+			evictIdx = 0
+		}
+		delete(session.currentDeliveries, session.currentOrder[evictIdx])
+		session.currentOrder = append(session.currentOrder[:evictIdx], session.currentOrder[evictIdx+1:]...)
 	}
 }
 

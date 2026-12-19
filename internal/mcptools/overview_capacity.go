@@ -847,11 +847,38 @@ func (session *cognitionRefreshSession) deliveryChainID(owner volumeDeliveryOwne
 	if len(session.chainOrder) > 64 {
 		session.reapClosedOwnersLocked()
 	}
+	// Never evict a chain ID referenced by a live host's open compaction
+	// attempt or capacity blame; evict the oldest unpinned chain instead.
 	for len(session.chainOrder) > 64 {
-		delete(session.chains, session.chainOrder[0])
-		session.chainOrder = session.chainOrder[1:]
+		evictIdx := -1
+		for idx, candidate := range session.chainOrder {
+			chainID := session.chains[candidate]
+			if !session.isChainPinnedLocked(candidate.owner, chainID) {
+				evictIdx = idx
+				break
+			}
+		}
+		if evictIdx < 0 {
+			break
+		}
+		delete(session.chains, session.chainOrder[evictIdx])
+		session.chainOrder = append(session.chainOrder[:evictIdx], session.chainOrder[evictIdx+1:]...)
 	}
 	return id
+}
+
+func (session *cognitionRefreshSession) isChainPinnedLocked(owner volumeDeliveryOwner, chainID string) bool {
+	if chainID == "" || session.capacityStates == nil {
+		return false
+	}
+	st := session.capacityStates[owner]
+	if st == nil {
+		return false
+	}
+	if st.attempt != nil && st.attempt.ChainID == chainID {
+		return true
+	}
+	return st.verdict != nil && st.verdict.InterruptedChainID == chainID
 }
 
 func newDeliveryChainID() string {
