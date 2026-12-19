@@ -531,34 +531,39 @@ func LoadApplied(root string, plan *ParallelPlan) ([]AppliedReceipt, error) {
 }
 
 // Replay applies the operations of the applied receipts, in order, to the
-// preimage with the same editor the writes used, and returns the bytes.
+// preimage with the same editor semantics the writes use, and returns the bytes.
 func Replay(repoRoot string, preimage []byte, applied []AppliedReceipt) ([]byte, error) {
-	text := string(preimage)
+	if len(applied) == 0 {
+		return append([]byte{}, preimage...), nil
+	}
+	editor := index.NewBatchEditor(string(preimage), repoRoot)
+	currentText := string(preimage)
+	currentSHA := BytesSHA256(preimage)
 	for _, receipt := range applied {
-		if BytesSHA256([]byte(text)) != receipt.PreSHA256 {
+		if currentSHA != receipt.PreSHA256 {
 			return nil, fmt.Errorf("code_parallel_replay_preimage_mismatch")
 		}
 		for _, operation := range receipt.Operations {
-			var next string
 			var err error
 			switch operation.Change {
 			case "create":
-				next, err = index.InsertEntry(text, operation.Path, operation.NewEntry, repoRoot)
+				err = editor.Insert(operation.Path, operation.NewEntry)
 			case "delete":
-				next, err = index.RemoveEntryForPath(text, repoRoot, operation.Path, operation.OldEntry)
+				err = editor.RemoveForPath(operation.Path, operation.OldEntry)
 			default:
-				next, err = index.ReplaceEntryForPath(text, repoRoot, operation.Path, operation.OldEntry, operation.NewEntry)
+				err = editor.ReplaceForPath(operation.Path, operation.OldEntry, operation.NewEntry)
 			}
 			if err != nil {
 				return nil, fmt.Errorf("code_parallel_replay_failed")
 			}
-			text = next
 		}
-		if BytesSHA256([]byte(text)) != receipt.PostSHA256 {
+		currentText = editor.Text()
+		currentSHA = BytesSHA256([]byte(currentText))
+		if currentSHA != receipt.PostSHA256 {
 			return nil, fmt.Errorf("code_parallel_replay_postimage_mismatch")
 		}
 	}
-	return []byte(text), nil
+	return []byte(currentText), nil
 }
 
 // ReplayProves reports whether the plan preimage plus the applied siblings

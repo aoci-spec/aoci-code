@@ -4,6 +4,12 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- Added a single-parse `index.BatchEditor` for Code batch planning, parallel
+  sibling reprojection, and parallel replay (`codebatch.Replay`), replacing
+  per-entry full-document re-parses and re-joins with one parse and one
+  assembly per batch (byte-for-byte identical output). On a 24,000-entry Code
+  Volume with 47 edits this cuts batch editing from ~4.3 s / 2.45 GB allocated
+  to ~61 ms / 36 MB (~70x faster; Refs #224).
 - Reduced `aoci_update_entry` to a single locked inventory pass across create,
   update, mixed create+update, and Baseline-only Code batches (including
   parallel siblings and final aligned batches carrying `terminal_proof`):
