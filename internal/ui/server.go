@@ -73,14 +73,8 @@ var pageStringKeys = []string{
 	"ui.page.db_label", "ui.page.db_tables", "ui.page.db_none", "ui.page.coverage", "ui.page.ratio",
 	"ui.page.token_ratio", "ui.page.token_ratio_hint", "ui.page.line_ratio", "ui.page.line_ratio_hint",
 	"ui.page.bpe_tokens_hint", "ui.page.budget_tokens_note", "ui.page.observe_note", "ui.page.index_total_lines",
-	"ui.page.project_overview", "ui.page.global_invariants",
-	"ui.page.view_structured", "ui.page.view_raw", "ui.page.wrap_lines",
-	"ui.page.showcase_mode", "ui.page.exit_showcase",
-	"ui.page.theme_auto", "ui.page.theme_light", "ui.page.theme_dark",
-	"ui.page.filter_all", "ui.page.filter_core", "ui.page.filter_high", "ui.page.filter_biz", "ui.page.filter_db",
-	"ui.page.directories", "ui.page.all_directories", "ui.page.entries_shown", "ui.page.jump_back",
-	"ui.page.loading", "ui.page.importance_dist", "ui.page.scope_dist", "ui.page.search_structured",
-	"ui.page.collapse_ops", "ui.page.hide_ops",
+	"ui.page.wrap_lines", "ui.page.theme_auto", "ui.page.theme_light", "ui.page.theme_dark",
+	"ui.page.loading", "ui.page.importance_dist", "ui.page.scope_dist",
 }
 
 type server struct {

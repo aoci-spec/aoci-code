@@ -70,8 +70,6 @@ type Snapshot struct {
 	Assets            map[string]AssetInfo        `json:"assets,omitempty"`
 	RootText          string                      `json:"root_text,omitempty"`
 	MetaText          string                      `json:"meta_text,omitempty"`
-	ProjectSummary    string                      `json:"project_summary,omitempty"`
-	GlobalInvariants  string                      `json:"global_invariants,omitempty"`
 	OverviewText      string                      `json:"-"`
 	ChunkPlan         *mcptools.OverviewChunkPlan `json:"chunk_plan,omitempty"`
 	Guide             any                         `json:"guide,omitempty"`
@@ -125,7 +123,6 @@ func buildSnapshotWithStats(root string, options Options, running []Instance, so
 	}
 	snapshot.RootText = string(set.Root.Raw)
 	snapshot.MetaText = string(set.Meta.Raw)
-	snapshot.ProjectSummary, snapshot.GlobalInvariants = extractRootOverview(set.Root.Raw)
 	snapshot.Assets = map[string]AssetInfo{"root": assetInfo(set.Root), "meta": assetInfo(set.Meta)}
 	snapshot.volumeBytes = map[string][]byte{}
 	for _, id := range []string{cognition.ScopeCode, cognition.ScopeDatabase} {
@@ -378,25 +375,6 @@ func measureSourceFileInRoot(root, rel string, dirOK map[string]bool, sourceStat
 	return lines, size, bpeTokens, nil
 }
 
-func extractRootOverview(raw []byte) (project, invariants string) {
-	text := strings.TrimPrefix(string(raw), "\ufeff")
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if val, ok := strings.CutPrefix(line, "#Project:"); ok {
-			val = strings.TrimSpace(val)
-			if val != "" && val != "-" {
-				project = val
-			}
-		} else if val, ok := strings.CutPrefix(line, "#Global-Invariants:"); ok {
-			val = strings.TrimSpace(val)
-			if val != "" && val != "-" {
-				invariants = val
-			}
-		}
-	}
-	return project, invariants
-}
-
 func assetInfo(asset cognition.Asset) AssetInfo {
 	info := AssetInfo{Path: asset.Descriptor.Path, State: asset.State, SHA256: asset.SHA256,
 		Bytes: len(asset.Raw), Objects: asset.ObjectCount}
@@ -474,6 +452,7 @@ func suggestions(locale string, facts *volumegovernance.Facts, guide any) []Sugg
 		list = append(list, Suggestion{Label: message(locale, "ui.suggest.database"), Prompt: message(locale, "ui.prompt.database")})
 	}
 	list = append(list, Suggestion{Label: message(locale, "ui.suggest.recall"), Prompt: message(locale, "ui.prompt.recall")})
+	list = append(list, Suggestion{Label: message(locale, "ui.suggest.upgrade"), Prompt: message(locale, "ui.prompt.upgrade")})
 	return list
 }
 

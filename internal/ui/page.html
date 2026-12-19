@@ -10,11 +10,8 @@
     --line:#e2e8f0; --line-soft:#eef2f7; --accent:#3b5bdb; --accent-2:#5c7cfa; --accent-soft:#edf2ff;
     --ok:#0f766e; --ok-soft:#ecfdf5; --warn:#b45309; --warn-soft:#fffbeb; --bad:#be123c; --bad-soft:#fff1f2;
     --mark:#fef08a; --shadow:0 1px 2px rgba(15,23,42,.04),0 4px 12px rgba(15,23,42,.03);
-    --c9:#be123c; --c9-bg:#fff1f2; --c8:#3b5bdb; --c8-bg:#edf2ff; --c7:#0f766e; --c7-bg:#ecfdf5;
-    --c5:#475569; --c5-bg:#f1f5f9; --c3:#64748b; --c3-bg:#f8fafc;
-    --db:#7c3aed; --db-bg:#f5f3ff;
     --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
-    --radius:12px; --gap:16px; --pad:16px; --head-h:48px; --aside-w:380px;
+    --radius:12px; --gap:16px; --pad:16px; --head-h:48px; --aside-w:400px;
   }
   @media (prefers-color-scheme:dark){
     :root:not([data-theme="light"]){
@@ -22,9 +19,6 @@
       --line:#1f293b; --line-soft:#182132; --accent:#748ffc; --accent-2:#91a7ff; --accent-soft:#1a2342;
       --ok:#34d399; --ok-soft:#0d2b24; --warn:#fbbf24; --warn-soft:#2b210e; --bad:#fb7185; --bad-soft:#2d121a;
       --mark:#5b4a10; --shadow:0 1px 3px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.22);
-      --c9:#fda4af; --c9-bg:#2d121a; --c8:#91a7ff; --c8-bg:#1a2342; --c7:#5eead4; --c7-bg:#0d2b24;
-      --c5:#cbd5e1; --c5-bg:#1e293b; --c3:#94a3b8; --c3-bg:#161e2e;
-      --db:#c4b5fd; --db-bg:#231942;
     }
   }
   :root[data-theme="dark"]{
@@ -32,9 +26,6 @@
     --line:#1f293b; --line-soft:#182132; --accent:#748ffc; --accent-2:#91a7ff; --accent-soft:#1a2342;
     --ok:#34d399; --ok-soft:#0d2b24; --warn:#fbbf24; --warn-soft:#2b210e; --bad:#fb7185; --bad-soft:#2d121a;
     --mark:#5b4a10; --shadow:0 1px 3px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.22);
-    --c9:#fda4af; --c9-bg:#2d121a; --c8:#91a7ff; --c8-bg:#1a2342; --c7:#5eead4; --c7-bg:#0d2b24;
-    --c5:#cbd5e1; --c5-bg:#1e293b; --c3:#94a3b8; --c3-bg:#161e2e;
-    --db:#c4b5fd; --db-bg:#231942;
   }
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--ink);font-variant-numeric:tabular-nums;
@@ -58,27 +49,28 @@
   .ctl label{font-size:12px;color:var(--faint);white-space:nowrap}
   .ctl select{font-size:12px;padding:0 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);cursor:pointer;height:28px}
   .btn{font-size:12px;padding:0 11px;height:28px;border-radius:7px;border:1px solid var(--line);
-       background:var(--panel);color:var(--dim);cursor:pointer;white-space:nowrap;line-height:26px;font-weight:500;transition:border-color .15s,color .15s,background .15s}
+       background:var(--panel);color:var(--dim);cursor:pointer;white-space:nowrap;line-height:26px;font-weight:500;transition:border-color .15s,color .15s,background .15s,box-shadow .15s}
   .btn:hover{border-color:var(--accent);color:var(--accent)}
   .btn.primary{color:var(--accent);border-color:var(--accent);background:var(--accent-soft);font-weight:600}
-  .btn.active{background:var(--accent);color:#fff;border-color:var(--accent)}
-  .btn.done{color:var(--ok);border-color:var(--ok);background:var(--ok-soft)}
-  .btn.fail{color:var(--bad);border-color:var(--bad);background:var(--bad-soft)}
+  .btn.cta{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:650;padding:0 14px;height:30px;line-height:28px;box-shadow:0 2px 6px color-mix(in srgb,var(--accent) 32%,transparent)}
+  .btn.cta:hover{background:var(--accent-2);border-color:var(--accent-2);color:#fff}
+  .btn.done{color:var(--ok);border-color:var(--ok);background:var(--ok-soft);box-shadow:none}
+  .btn.fail{color:var(--bad);border-color:var(--bad);background:var(--bad-soft);box-shadow:none}
   .seg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden;height:28px;background:var(--panel-2)}
   .seg button{font-size:12px;padding:0 9px;border:0;cursor:pointer;background:transparent;color:var(--dim);white-space:nowrap;font-weight:500}
   .seg button:hover{color:var(--ink)}
   .seg button.on{background:var(--accent);color:#fff;font-weight:600}
 
-  /* ---------- hero KPI strip + overview banner ---------- */
+  /* ---------- hero KPI strip ---------- */
   .shell{max-width:1680px;margin:0 auto;padding:16px 20px 56px}
   .hero-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:14px}
   @media (max-width:1180px){ .hero-grid{grid-template-columns:repeat(2,minmax(0,1fr))} }
   @media (max-width:640px){ .hero-grid{grid-template-columns:minmax(0,1fr)} }
   .kpi{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:6px;min-width:0}
-  .kpi.accent{border-color:color-mix(in srgb,var(--accent) 40%,var(--line));background:linear-gradient(180deg,var(--accent-soft) 0%,var(--panel) 55%)}
+  .kpi.accent{border-color:color-mix(in srgb,var(--accent) 40%,var(--line));background:linear-gradient(180deg,var(--accent-soft) 0%,var(--panel) 58%)}
   .kpi-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
   .kpi-lbl{font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--faint)}
-  .kpi-main{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+  .kpi-main{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
   .kpi-val{font-size:26px;font-weight:750;letter-spacing:-.03em;line-height:1.1;color:var(--ink)}
   .kpi.accent .kpi-val{color:var(--accent)}
   .kpi-val.warn{color:var(--warn)} .kpi-val.bad{color:var(--bad)}
@@ -91,79 +83,29 @@
   .pill.bad{background:var(--bad-soft);border-color:color-mix(in srgb,var(--bad) 35%,transparent);color:var(--bad)}
   .tick{font-size:11.5px;color:var(--faint);white-space:nowrap}
 
-  .overview-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 16px;margin-bottom:14px;box-shadow:var(--shadow);display:grid;gap:8px}
-  .overview-card[hidden]{display:none}
-  .ov-row{display:grid;grid-template-columns:126px minmax(0,1fr);gap:10px;align-items:baseline;font-size:13px}
-  @media (max-width:720px){ .ov-row{grid-template-columns:minmax(0,1fr);gap:2px} }
-  .ov-k{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
-  .ov-v{color:var(--ink);line-height:1.55;overflow-wrap:anywhere}
-  .ov-v.inv{color:var(--dim);font-size:12.5px}
-
   /* ---------- two-column workspace ---------- */
   main{display:grid;grid-template-columns:minmax(0,1fr) var(--aside-w);gap:var(--gap);align-items:start}
   @media (max-width:1120px){ main{grid-template-columns:minmax(0,1fr)} aside{position:static !important;max-height:none !important} }
-  body.showcase main{grid-template-columns:minmax(0,1fr)}
-  body.showcase aside{display:none}
-  body.showcase .ops-only{display:none}
-
   section.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow);flex-shrink:0}
-  .head{display:flex;align-items:center;gap:10px;min-height:46px;padding:7px var(--pad);border-bottom:1px solid var(--line-soft);flex-wrap:wrap;background:var(--panel)}
+  .head{display:flex;align-items:center;gap:10px;min-height:48px;padding:7px var(--pad);border-bottom:1px solid var(--line-soft);flex-wrap:wrap;background:var(--panel)}
   .head h2{margin:0;font-size:11.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--faint);white-space:nowrap}
   .body{padding:var(--pad)}
   aside{position:sticky;display:flex;flex-direction:column;gap:var(--gap);overflow-y:auto;overscroll-behavior:contain;
         scrollbar-gutter:stable;padding-right:4px;margin-right:-4px}
 
   .tabs{display:flex;gap:4px;flex-wrap:wrap}
-  .tabs button{font-size:12px;padding:3px 10px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--dim);cursor:pointer;line-height:1.5;font-weight:500}
+  .tabs button{font-size:12.5px;padding:3px 10px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--dim);cursor:pointer;line-height:1.5;font-weight:500}
   .tabs button:hover{color:var(--ink);background:var(--panel-2)}
   .tabs button.on{background:var(--accent-soft);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,transparent);font-weight:600}
   .tabs button[disabled]{opacity:.35;cursor:default}
   .tools{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-  .tools input{font-size:12.5px;padding:0 10px;width:240px;height:28px;border:1px solid var(--line);border-radius:7px;background:var(--panel-2);color:var(--ink)}
+  .tools input{font-size:12.5px;padding:0 10px;width:230px;height:30px;border:1px solid var(--line);border-radius:7px;background:var(--panel-2);color:var(--ink)}
   .tools input:focus{outline:none;border-color:var(--accent);background:var(--panel)}
   .tools .count{font-size:11.5px;color:var(--faint);white-space:nowrap}
   .note{padding:8px var(--pad);font-size:12px;color:var(--dim);border-bottom:1px solid var(--line-soft);background:var(--panel-2)}
 
-  /* ---------- structured view ---------- */
-  .sbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:9px var(--pad);border-bottom:1px solid var(--line-soft);background:var(--panel-2)}
-  .chip{font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--dim);cursor:pointer;font-weight:500;display:inline-flex;align-items:center;gap:5px;transition:all .12s}
-  .chip:hover{border-color:var(--accent);color:var(--ink)}
-  .chip.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
-  .chip .n{font-size:11px;opacity:.78;font-family:var(--mono)}
-  .sgrid{display:grid;grid-template-columns:230px minmax(0,1fr);min-height:460px}
-  @media (max-width:860px){ .sgrid{grid-template-columns:minmax(0,1fr)} .dtree{border-right:0 !important;border-bottom:1px solid var(--line-soft);max-height:180px !important} }
-  .dtree{border-right:1px solid var(--line-soft);padding:10px 8px;max-height:76vh;overflow-y:auto;background:var(--panel-2)}
-  .dtree-title{font-size:10.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--faint);padding:2px 8px 8px}
-  .dtree button{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:left;padding:5px 8px;border:0;border-radius:7px;background:transparent;color:var(--dim);cursor:pointer;font-size:12px;font-family:var(--mono)}
-  .dtree button:hover{background:var(--panel);color:var(--ink)}
-  .dtree button.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
-  .dtree .dn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .dtree .dc{font-size:11px;color:var(--faint);flex-shrink:0}
-  .elist{padding:12px 14px 20px;display:flex;flex-direction:column;gap:10px;min-width:0}
-  .ecard{border:1px solid var(--line);border-radius:10px;padding:11px 13px;background:var(--panel);transition:border-color .15s,box-shadow .15s}
-  .ecard:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
-  .ecard.flash{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-  .ehead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:7px}
-  .epath{font-family:var(--mono);font-size:12.5px;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
-  .epath .dir{color:var(--faint);font-weight:400}
-  .etag{font-family:var(--mono);font-size:11px;font-weight:700;padding:1px 7px;border-radius:6px;border:1px solid transparent}
-  .etag.c9{color:var(--c9);background:var(--c9-bg)} .etag.c8{color:var(--c8);background:var(--c8-bg)}
-  .etag.c7{color:var(--c7);background:var(--c7-bg)} .etag.c5{color:var(--c5);background:var(--c5-bg)}
-  .etag.c3{color:var(--c3);background:var(--c3-bg)} .etag.db{color:var(--db);background:var(--db-bg)}
-  .ef{font-size:13.2px;color:var(--ink);line-height:1.55;margin-bottom:6px;overflow-wrap:anywhere}
-  .emeta{display:flex;flex-direction:column;gap:5px;font-size:12px}
-  .erow{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
-  .ek{font-family:var(--mono);font-size:10.5px;font-weight:700;color:var(--faint);width:16px;flex-shrink:0}
-  .erels{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
-  .rchip{font-family:var(--mono);font-size:11.2px;padding:1px 7px;border-radius:5px;border:1px solid var(--line);background:var(--panel-2);color:var(--dim);overflow-wrap:anywhere}
-  .rchip.link{cursor:pointer;color:var(--accent);border-color:color-mix(in srgb,var(--accent) 30%,var(--line));background:var(--accent-soft)}
-  .rchip.link:hover{background:var(--accent);color:#fff;border-color:var(--accent)}
-  .es{font-size:12.2px;color:var(--dim);line-height:1.5;background:var(--panel-2);border-left:3px solid var(--accent);border-radius:0 6px 6px 0;padding:5px 9px;overflow-wrap:anywhere}
-  .more-wrap{display:flex;justify-content:center;padding:8px 0 4px}
-  mark{background:var(--mark);color:inherit;border-radius:2px;padding:0 1px}
-
-  /* ---------- raw verbatim view ---------- */
-  pre.raw{margin:0;padding:12px var(--pad) 20px;overflow-x:auto;font-family:var(--mono);font-size:12.2px;line-height:1.62;white-space:pre;tab-size:4}
+  /* ---------- raw verbatim index pane ---------- */
+  pre.raw{margin:0;padding:12px var(--pad) 20px;overflow-x:auto;font-family:var(--mono);font-size:12.3px;line-height:1.65;white-space:pre;tab-size:4}
   #raw-host.wrap pre.raw{white-space:pre-wrap;overflow-wrap:anywhere}
   pre.raw .sec{display:block;color:var(--accent);font-weight:600;background:var(--accent-soft);border-left:3px solid var(--accent);margin:12px 0 4px;padding-left:9px}
   pre.raw .sec:first-child,pre.raw .asset:first-child{margin-top:0}
@@ -216,10 +158,9 @@
     <div class="brand" id="brand">AOCI</div>
     <div class="repos" id="repos"></div>
     <div class="ctl">
-      <label for="interval" id="interval-label" class="ops-only"></label>
-      <select id="interval" class="ops-only"></select>
+      <label for="interval" id="interval-label"></label>
+      <select id="interval"></select>
       <button class="btn" id="refresh-now"></button>
-      <button class="btn" id="showcase-btn"></button>
       <div class="seg" id="theme-ctl"></div>
       <div class="seg" id="lang"></div>
     </div>
@@ -228,27 +169,24 @@
 </header>
 <div class="shell">
   <div class="hero-grid" id="stats"></div>
-  <div class="overview-card" id="overview-card" hidden></div>
   <main>
     <section class="card" id="index-pane">
       <div class="head">
         <h2 id="index-title"></h2>
-        <div class="seg" id="view-switch"></div>
         <div class="tabs" id="asset-tabs"></div>
         <div class="tools">
           <input id="filter" autocomplete="off" spellcheck="false">
           <span class="count" id="filter-count"></span>
           <button class="btn" id="wrap-btn"></button>
-          <button class="btn" id="copy-all"></button>
+          <button class="btn cta" id="copy-all"></button>
         </div>
       </div>
       <div class="note" id="index-note" hidden></div>
-      <div id="structured-host" hidden></div>
       <div id="raw-host"><div class="empty" id="raw-empty"></div></div>
     </section>
     <aside id="aside">
+      <section class="card"><div class="head"><h2 id="command-title"></h2></div><div class="body" id="commands"></div></section>
       <section class="card"><div class="head"><h2 id="status-title"></h2></div><div class="body" id="status"></div></section>
-      <section class="card"><div class="head"><h2 id="command-title"></h2><button class="btn" id="cmd-toggle" style="margin-left:auto;height:24px;line-height:22px"></button></div><div class="body" id="commands"></div></section>
       <section class="card"><div class="head"><h2 id="env-title"></h2></div><div class="body" id="env"></div></section>
     </aside>
   </main>
@@ -295,16 +233,12 @@
   const ASSETS = [["all","ui.page.tab_all"],["root","ui.page.tab_root"],["meta","ui.page.tab_meta"],["code","ui.page.tab_code"],["database","ui.page.tab_database"]];
 
   let repos = [], current = null, snap = null, etag = "", asset = store.get("aoci.asset") || "all", filter = "";
-  let viewMode = store.get("aoci.view") || "structured"; if (viewMode !== "structured" && viewMode !== "raw") viewMode = "structured";
   let rawWrap = store.get("aoci.wrap") === "1";
   let theme = store.get("aoci.theme") || "auto"; if (!THEMES.some(x => x[0] === theme)) theme = "auto";
-  let showcase = store.get("aoci.showcase") === "1";
   let interval = Number(store.get("aoci.refresh") ?? 30); if (!INTERVALS.some(i => i[0] === interval)) interval = 30;
   let timer = null, filterTimer = null;
-  let rawCache = new Map(), entriesCache = new Map();
-  let refreshSequence = 0, rawSequence = 0, entriesSequence = 0;
-  let structC = "", structDir = "", structLimit = 120, jumpStack = [], flashPath = "";
-  let cmdExpanded = null;
+  let rawCache = new Map();
+  let refreshSequence = 0, rawSequence = 0;
 
   function applyTheme(){
     try {
@@ -314,16 +248,13 @@
       }
     } catch(e) {}
   }
-  function applyShowcase(){
-    try { if (document.body && document.body.classList) document.body.classList.toggle("showcase", showcase); } catch(e) {}
-  }
   function applyWrap(){
     const rh = $("raw-host");
     try { if (rh && rh.classList) rh.classList.toggle("wrap", rawWrap); } catch(e) {}
   }
-  applyTheme(); applyShowcase();
+  applyTheme();
 
-  // ---------- clipboard ----------
+  // ---------- clipboard: API first, selection fallback, visible outcome ----------
   async function copyText(text, button){
     let ok = false;
     try { await navigator.clipboard.writeText(text); ok = true; }
@@ -355,10 +286,9 @@
     const reposEl = $("repos");
     if (reposEl) {
       reposEl.innerHTML = repos.map(r =>
-        `<button data-root="${esc(r.root)}" class="${r.root===current?"on":""}" title="${esc(showcase ? r.name : r.root)}">${esc(r.name)}${r.running?`<span class="dot">●</span>`:""}</button>`).join("");
+        `<button data-root="${esc(r.root)}" class="${r.root===current?"on":""}" title="${esc(r.root)}">${esc(r.name)}${r.running?`<span class="dot">●</span>`:""}</button>`).join("");
       reposEl.querySelectorAll("button").forEach(b => b.onclick = () => {
-        current = b.dataset.root; etag = ""; snap = null; rawCache = new Map(); entriesCache = new Map();
-        structC = ""; structDir = ""; structLimit = 120; jumpStack = []; cmdExpanded = null;
+        current = b.dataset.root; etag = ""; snap = null; rawCache = new Map();
         renderChrome(); renderSkeleton(); refresh(true);
       });
     }
@@ -370,12 +300,6 @@
     }
     const rn = $("refresh-now");
     if (rn) { rn.textContent = t("ui.page.refresh_now"); rn.onclick = async () => { await loadRepos(); await refresh(true); schedule(); }; }
-    const sb = $("showcase-btn");
-    if (sb) {
-      sb.textContent = showcase ? t("ui.page.exit_showcase") : t("ui.page.showcase_mode");
-      if (sb.classList) sb.classList.toggle("active", showcase);
-      sb.onclick = () => { showcase = !showcase; store.set("aoci.showcase", showcase ? "1" : "0"); applyShowcase(); renderChrome(); renderAll(); };
-    }
     const tc = $("theme-ctl");
     if (tc) {
       tc.innerHTML = THEMES.map(([id,key]) => `<button data-th="${id}" class="${id===theme?"on":""}">${esc(t(key))}</button>`).join("");
@@ -386,19 +310,9 @@
       lg.innerHTML = Object.keys(I18N).map(l => `<button data-loc="${esc(l)}" class="${l===locale?"on":""}">${esc(LOCALE_NAMES[l]||l)}</button>`).join("");
       lg.querySelectorAll("button").forEach(b => b.onclick = () => setLocale(b.dataset.loc));
     }
-    const vs = $("view-switch");
-    if (vs) {
-      vs.innerHTML = [["structured","ui.page.view_structured"],["raw","ui.page.view_raw"]].map(([id,key]) =>
-        `<button data-v="${id}" class="${id===viewMode?"on":""}">${esc(t(key))}</button>`).join("");
-      vs.querySelectorAll("button").forEach(b => b.onclick = () => {
-        viewMode = b.dataset.v; store.set("aoci.view", viewMode);
-        renderChrome(); renderTabs(); renderMainView();
-      });
-    }
     const wb = $("wrap-btn");
     if (wb) {
       wb.textContent = t("ui.page.wrap_lines");
-      wb.hidden = viewMode !== "raw";
       if (wb.classList) wb.classList.toggle("primary", rawWrap);
       wb.onclick = () => { rawWrap = !rawWrap; store.set("aoci.wrap", rawWrap ? "1" : "0"); applyWrap(); renderChrome(); };
     }
@@ -408,9 +322,7 @@
     setTxt("command-title", "ui.page.command_pane");
     setTxt("env-title", "ui.page.env_pane");
     setTxt("copy-all", "ui.page.copy_all");
-    const flt = $("filter");
-    if (flt) flt.placeholder = viewMode === "structured" ? t("ui.page.search_structured") : t("ui.page.filter");
-    const ca = $("copy-all"); if (ca) ca.hidden = viewMode !== "raw";
+    const flt = $("filter"); if (flt) flt.placeholder = t("ui.page.filter");
     applyWrap();
     layout();
   }
@@ -429,11 +341,9 @@
     if (st && !snap) {
       st.innerHTML = [0,1,2,3].map(() => `<div class="kpi"><div class="skel" style="width:45%"></div><div class="skel" style="height:26px;width:72%"></div><div class="skel" style="width:90%"></div></div>`).join("");
     }
-    const sh = $("structured-host"), rh = $("raw-host");
-    if (!snap && sh && rh) {
-      const box = `<div class="skel-card"><div class="dim" style="font-size:12.5px">${esc(t("ui.page.loading"))}</div><div class="skel" style="width:65%"></div><div class="skel" style="width:92%"></div><div class="skel" style="width:78%"></div></div>`;
-      if (viewMode === "structured") { sh.hidden = false; rh.hidden = true; sh.innerHTML = box; }
-      else { sh.hidden = true; rh.hidden = false; rh.innerHTML = box; }
+    const rh = $("raw-host");
+    if (!snap && rh) {
+      rh.innerHTML = `<div class="skel-card"><div class="dim" style="font-size:12.5px">${esc(t("ui.page.loading"))}</div><div class="skel" style="width:65%"></div><div class="skel" style="width:92%"></div><div class="skel" style="width:78%"></div></div>`;
     }
   }
 
@@ -467,23 +377,11 @@
       if (!r.ok){ if (r.status === 401) showAccessNote(false); throw new Error("state HTTP " + r.status); }
       const next = await r.json();
       if (!isCurrent()) return;
-      etag = r.headers.get("ETag") || ""; snap = next; rawCache = new Map(); entriesCache = new Map();
+      etag = r.headers.get("ETag") || ""; snap = next; rawCache = new Map();
     } catch(e){ if (isCurrent()) renderTick(t("ui.page.disconnected")); return; }
     renderChrome(); renderAll();
   }
-  function renderAll(){ renderStats(); renderOverviewCard(); renderTabs(); renderMainView(); renderStatus(); renderCommands(); renderEnv(); layout(); }
-  function renderMainView(){
-    const sh = $("structured-host"), rh = $("raw-host");
-    if (viewMode === "structured") {
-      if (sh) sh.hidden = false;
-      if (rh) rh.hidden = true;
-      renderStructured();
-    } else {
-      if (sh) sh.hidden = true;
-      if (rh) rh.hidden = false;
-      renderRaw();
-    }
-  }
+  function renderAll(){ renderStats(); renderTabs(); renderRaw(); renderCommands(); renderStatus(); renderEnv(); layout(); }
 
   // ---------- Hero KPI strip: dual compression ratio, index, covered source, governance ----------
   function renderStats(){
@@ -529,16 +427,7 @@
     renderTick(t("ui.page.refreshed") + " " + new Date().toLocaleTimeString());
   }
 
-  function renderOverviewCard(){
-    const card = $("overview-card"); if (!card) return;
-    if (!snap || (!snap.project_summary && !snap.global_invariants)) { card.hidden = true; card.innerHTML = ""; return; }
-    card.hidden = false;
-    card.innerHTML =
-      (snap.project_summary ? `<div class="ov-row"><div class="ov-k">${esc(t("ui.page.project_overview"))}</div><div class="ov-v">${esc(snap.project_summary)}</div></div>` : "") +
-      (snap.global_invariants ? `<div class="ov-row"><div class="ov-k">${esc(t("ui.page.global_invariants"))}</div><div class="ov-v inv">${esc(snap.global_invariants)}</div></div>` : "");
-  }
-
-  // ---------- tabs & raw verbatim view ----------
+  // ---------- verbatim index pane: sections kept as === ----------
   function present(id){
     if (!snap) return false;
     if (id === "all") return !!(snap.chunk_plan && snap.chunk_plan.available);
@@ -547,13 +436,12 @@
   function renderTabs(){
     const tabsEl = $("asset-tabs");
     if (tabsEl) {
-      tabsEl.hidden = viewMode !== "raw";
       if (!present(asset)) { const first = ASSETS.map(a=>a[0]).find(present); if (first) asset = first; }
       tabsEl.innerHTML = ASSETS.map(([id,key]) => `<button data-a="${id}" class="${id===asset?"on":""}" ${present(id)?"":"disabled"}>${esc(t(key))}</button>`).join("");
       tabsEl.querySelectorAll("button:not([disabled])").forEach(b => b.onclick = () => { asset = b.dataset.a; store.set("aoci.asset", asset); renderTabs(); renderRaw(); });
     }
     const note = $("index-note");
-    if (note) { note.hidden = viewMode !== "raw" || asset !== "all"; note.textContent = t("ui.page.overview_hint"); }
+    if (note) { note.hidden = asset !== "all"; note.textContent = t("ui.page.overview_hint"); }
   }
   async function rawText(id){
     const root = current, cache = rawCache, key = JSON.stringify([root, id]);
@@ -610,158 +498,13 @@
                                            : t("ui.page.asset_meta", num(objects), num(rows.length), num(bytes));
   }
 
-  // ---------- structured cognition explorer (/api/entries) ----------
-  async function loadEntries(){
-    const root = current, cache = entriesCache, key = root;
-    if (cache.has(key)) return cache.get(key);
-    const r = await apiFetch(`/api/entries?repo=${encodeURIComponent(root)}`);
-    if (!r.ok) throw new Error("entries HTTP " + r.status);
-    const data = await r.json();
-    const list = Array.isArray(data && data.entries) ? data.entries : [];
-    if (cache === entriesCache) cache.set(key, list);
-    return list;
-  }
-  function entryDir(e){
-    if (e.kind === "table") {
-      const idx = e.path.lastIndexOf("/");
-      return idx > 0 ? e.path.slice(0, idx) : "database";
-    }
-    const idx = e.path.lastIndexOf("/");
-    return idx >= 0 ? e.path.slice(0, idx) : ".";
-  }
-  function hi(text, needle){
-    if (!needle) return esc(text);
-    const s = String(text ?? ""), lower = s.toLowerCase(), at = lower.indexOf(needle);
-    if (at < 0) return esc(s);
-    return esc(s.slice(0, at)) + "<mark>" + esc(s.slice(at, at + needle.length)) + "</mark>" + esc(s.slice(at + needle.length));
-  }
-  function tagClass(e){
-    if (e.kind === "table") return "db";
-    if (e.c === "9") return "c9";
-    if (e.c === "8") return "c8";
-    if (e.c === "7") return "c7";
-    if (e.c === "5") return "c5";
-    return "c3";
-  }
-  async function renderStructured(){
-    const host = $("structured-host"); if (!host) return;
-    if (!snap || !current){ host.innerHTML = `<div class="empty">${esc(t("ui.page.loading"))}</div>`; return; }
-    if (!present("code") && !present("database")) {
-      host.innerHTML = `<div class="empty">${esc(snap.error || t("ui.page.volume_absent"))}</div>`;
-      const fc = $("filter-count"); if (fc) fc.textContent = "";
-      return;
-    }
-    const root = current, cache = entriesCache, sequence = ++entriesSequence;
-    const isCurrent = () => root === current && cache === entriesCache && sequence === entriesSequence && viewMode === "structured";
-    let all;
-    try { all = await loadEntries(); }
-    catch(e){ if (isCurrent()) host.innerHTML = `<div class="empty">${esc(t("ui.page.disconnected"))}</div>`; return; }
-    if (!isCurrent()) return;
-
-    const pathSet = new Set(all.map(e => e.kind === "table" ? e.path : "code:" + e.path));
-    const counts = {all: all.length, "9": 0, "8": 0, "7": 0, db: 0};
-    const dirs = new Map();
-    all.forEach(e => {
-      if (e.kind === "table") counts.db++;
-      if (e.c === "9") counts["9"]++;
-      else if (e.c === "8") counts["8"]++;
-      else if (e.c === "7") counts["7"]++;
-      const d = entryDir(e);
-      dirs.set(d, (dirs.get(d) || 0) + 1);
-    });
-
-    const needle = filter.trim().toLowerCase();
-    const matched = all.filter(e => {
-      if (structC === "db" && e.kind !== "table") return false;
-      if (structC && structC !== "db" && e.c !== structC) return false;
-      if (structDir && entryDir(e) !== structDir) return false;
-      if (needle && !(e.path + " " + e.tag + " " + e.f + " " + e.r + " " + e.a + " " + e.s).toLowerCase().includes(needle)) return false;
-      return true;
-    });
-
-    const fc = $("filter-count");
-    if (fc) fc.textContent = t("ui.page.entries_shown", num(matched.length), num(all.length));
-
-    const chips = [
-      ["", t("ui.page.filter_all"), counts.all],
-      ["9", t("ui.page.filter_core"), counts["9"]],
-      ["8", t("ui.page.filter_high"), counts["8"]],
-      ["7", t("ui.page.filter_biz"), counts["7"]],
-      ...(counts.db > 0 ? [["db", t("ui.page.filter_db"), counts.db]] : []),
-    ];
-    const barHTML = `<div class="sbar">` +
-      chips.map(([v,lbl,n]) => `<button class="chip ${structC===v?"on":""}" data-c="${v}">${esc(lbl)}<span class="n">${num(n)}</span></button>`).join("") +
-      (jumpStack.length ? `<button class="btn" id="jump-back" style="margin-left:auto;height:26px;line-height:24px">${esc(t("ui.page.jump_back"))}</button>` : "") +
-      `</div>`;
-
-    const sortedDirs = Array.from(dirs.entries()).sort((a,b) => a[0].localeCompare(b[0]));
-    const dirHTML = `<div class="dtree"><div class="dtree-title">${esc(t("ui.page.directories"))}</div>` +
-      `<button class="${structDir===""?"on":""}" data-dir=""><span class="dn">${esc(t("ui.page.all_directories"))}</span><span class="dc">${num(all.length)}</span></button>` +
-      sortedDirs.map(([d,cnt]) => `<button class="${structDir===d?"on":""}" data-dir="${esc(d)}" title="${esc(d)}"><span class="dn">${esc(d)}</span><span class="dc">${num(cnt)}</span></button>`).join("") +
-      `</div>`;
-
-    const shown = matched.slice(0, structLimit);
-    const cardsHTML = shown.length ? shown.map(e => {
-      const idx = e.path.lastIndexOf("/");
-      const pathHTML = idx >= 0 ? `<span class="dir">${hi(e.path.slice(0, idx+1), needle)}</span>${hi(e.path.slice(idx+1), needle)}` : hi(e.path, needle);
-      const rels = (e.r && e.r !== "-") ? e.r.split(",").map(s => s.trim()).filter(Boolean) : [];
-      const apis = (e.a && e.a !== "-") ? e.a.split(",").map(s => s.trim()).filter(Boolean) : [];
-      const hasS = e.s && e.s !== "-";
-      const refKey = e.kind === "table" ? e.path : "code:" + e.path;
-      return `<div class="ecard ${flashPath===refKey?"flash":""}" data-ref="${esc(refKey)}">
-        <div class="ehead">
-          <span class="etag ${tagClass(e)}">${esc(e.tag || "-")}</span>
-          <span class="epath">${pathHTML}</span>
-        </div>
-        <div class="ef">${hi(e.f, needle)}</div>
-        <div class="emeta">
-          ${rels.length ? `<div class="erow"><span class="ek">R</span><div class="erels">${rels.map(rel => {
-            const target = rel.startsWith("code:") || rel.startsWith("database://") ? rel : "code:" + rel;
-            const clickable = pathSet.has(target);
-            return clickable ? `<button class="rchip link" data-jump="${esc(target)}" data-from="${esc(refKey)}">${hi(rel, needle)}</button>`
-                             : `<span class="rchip">${hi(rel, needle)}</span>`;
-          }).join("")}</div></div>` : ""}
-          ${apis.length ? `<div class="erow"><span class="ek">A</span><div class="erels">${apis.map(a => `<span class="rchip">${hi(a, needle)}</span>`).join("")}</div></div>` : ""}
-          ${hasS ? `<div class="es"><strong style="font-family:var(--mono);font-size:11px;margin-right:6px;color:var(--accent)">S</strong>${hi(e.s, needle)}</div>` : ""}
-        </div>
-      </div>`;
-    }).join("") + (matched.length > structLimit ? `<div class="more-wrap"><button class="btn primary" id="show-more">+ ${num(Math.min(150, matched.length - structLimit))} (${num(matched.length - structLimit)} remaining)</button></div>` : "")
-      : `<div class="empty">${esc(t("ui.page.no_match"))}</div>`;
-
-    host.innerHTML = barHTML + `<div class="sgrid">${dirHTML}<div class="elist">${cardsHTML}</div></div>`;
-    host.querySelectorAll(".chip[data-c]").forEach(b => b.onclick = () => { structC = b.dataset.c; structLimit = 120; renderStructured(); });
-    host.querySelectorAll(".dtree button[data-dir]").forEach(b => b.onclick = () => { structDir = b.dataset.dir; structLimit = 120; renderStructured(); });
-    host.querySelectorAll("button[data-jump]").forEach(b => b.onclick = () => jumpToRef(b.dataset.jump, b.dataset.from));
-    const jb = $("jump-back");
-    if (jb) jb.onclick = () => { const prev = jumpStack.pop(); if (prev) jumpToRef(prev, null); };
-    const sm = $("show-more");
-    if (sm) sm.onclick = () => { structLimit += 150; renderStructured(); };
-    if (flashPath) {
-      const targetEl = host.querySelector(`[data-ref="${flashPath.replace(/["\\]/g, "\\$&")}"]`);
-      if (targetEl && targetEl.scrollIntoView) targetEl.scrollIntoView({behavior: "smooth", block: "center"});
-      const fp = flashPath;
-      setTimeout(() => { if (flashPath === fp) { flashPath = ""; if (targetEl && targetEl.classList) targetEl.classList.remove("flash"); } }, 1800);
-    }
-  }
-  function jumpToRef(ref, from){
-    if (from) jumpStack.push(from);
-    structC = ""; structDir = ""; filter = "";
-    const flt = $("filter"); if (flt) flt.value = "";
-    const isTable = ref.startsWith("database://");
-    const bare = isTable ? ref : ref.replace(/^code:/, "");
-    const idx = bare.lastIndexOf("/");
-    structDir = idx >= 0 ? bare.slice(0, idx) : (isTable ? "database" : ".");
-    structLimit = 500;
-    flashPath = ref;
-    renderStructured();
-  }
-
   $("copy-all").onclick = async () => {
-    if (!present(asset)) return;
+    const target = present("all") ? "all" : asset;
+    if (!present(target)) return;
     const root = current, selected = asset, cache = rawCache;
     const isCurrent = () => root === current && selected === asset && cache === rawCache;
     let text;
-    try { text = await rawText(selected); }
+    try { text = await rawText(target); }
     catch(e){ if (isCurrent()) showCopyResult(false, $("copy-all")); return; }
     if (!isCurrent()) return;
     await copyText(text, $("copy-all"));
@@ -769,7 +512,7 @@
   $("filter").addEventListener("input", ev => {
     filter = ev.target.value;
     if (filterTimer) clearTimeout(filterTimer);
-    filterTimer = setTimeout(() => { structLimit = 120; renderMainView(); }, 80);
+    filterTimer = setTimeout(() => renderRaw(), 80);
   });
 
   // ---------- right column ----------
@@ -784,20 +527,11 @@
       ${s.command ? `<code>${esc(s.command)}</code>` : ""}
       ${s.prompt ? `<pre>${esc(s.prompt)}</pre>` : ""}
       ${s.note ? `<div class="lbl" style="margin:7px 0 0">${esc(s.note)}</div>` : ""}
-      ${payload ? `<div class="act"><button class="btn" data-copy="${esc(payload)}">${esc(t("ui.page.copy"))}</button></div>` : ""}
+      ${payload ? `<div class="act"><button class="btn primary" data-copy="${esc(payload)}">${esc(t("ui.page.copy"))}</button></div>` : ""}
     </div>`;
   }
   function renderCommands(){
-    const box = $("commands"), toggle = $("cmd-toggle");
-    if (!box) return;
-    const aligned = !!(snap && snap.facts && snap.facts.governance_aligned);
-    if (cmdExpanded === null) cmdExpanded = !aligned;
-    if (toggle) {
-      toggle.textContent = cmdExpanded ? t("ui.page.hide_ops") : t("ui.page.collapse_ops");
-      toggle.onclick = () => { cmdExpanded = !cmdExpanded; renderCommands(); };
-    }
-    box.hidden = !cmdExpanded;
-    if (!cmdExpanded) return;
+    const box = $("commands"); if (!box) return;
     const list = suggestionsFor();
     box.innerHTML = list.length ? list.map(stepHTML).join("") : `<div class="ok">${esc(t("ui.page.no_action"))}</div>`;
     box.querySelectorAll("button[data-copy]").forEach(b => b.onclick = () => copyText(b.dataset.copy, b));
@@ -858,7 +592,7 @@
       if (ev.key === "/" && document.activeElement !== flt && !/INPUT|TEXTAREA|SELECT/.test((document.activeElement && document.activeElement.tagName) || "")) {
         ev.preventDefault(); flt.focus();
       } else if (ev.key === "Escape" && document.activeElement === flt) {
-        flt.value = ""; filter = ""; flt.blur(); structLimit = 120; renderMainView();
+        flt.value = ""; filter = ""; flt.blur(); renderRaw();
       }
     });
   } catch(e) {}

@@ -42,14 +42,8 @@ func TestEstimateBPETokensAndStreamingBoundaryParity(t *testing.T) {
 	}
 }
 
-func TestCoverageDualCompressionRatiosAndRootOverviewExtraction(t *testing.T) {
+func TestCoverageDualCompressionRatiosAndUpgradeSuggestion(t *testing.T) {
 	root := buildVolumesRepo(t)
-	// Add Global-Invariants to Root and grow main.go so ratios are clearly > 1.
-	rootText := readFile(t, root, "aoci.txt")
-	rootText = strings.Replace(rootText, "#Project: ui fixture\n", "#Project: UI showcase fixture\n#Global-Invariants: Read-only panel never writes\n", 1)
-	if err := os.WriteFile(filepath.Join(root, "aoci.txt"), []byte(rootText), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	source := strings.Repeat("package main // deterministic line for ratio testing\n", 300)
 	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte(source), 0o644); err != nil {
 		t.Fatal(err)
@@ -64,11 +58,17 @@ func TestCoverageDualCompressionRatiosAndRootOverviewExtraction(t *testing.T) {
 	if err := json.Unmarshal(resp.Body.Bytes(), &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.ProjectSummary != "UI showcase fixture" {
-		t.Fatalf("project_summary = %q", snapshot.ProjectSummary)
-	}
-	if snapshot.GlobalInvariants != "Read-only panel never writes" {
-		t.Fatalf("global_invariants = %q", snapshot.GlobalInvariants)
+	for _, locale := range []string{"en-US", "zh-CN"} {
+		foundUpgrade := false
+		for _, s := range snapshot.Suggestions[locale] {
+			if strings.Contains(s.Prompt, "https://github.com/aoci-spec/aoci-code") {
+				foundUpgrade = true
+				break
+			}
+		}
+		if !foundUpgrade {
+			t.Fatalf("%s suggestions missing upgrade prompt: %+v", locale, snapshot.Suggestions[locale])
+		}
 	}
 	c := snapshot.Coverage
 	if c == nil {
