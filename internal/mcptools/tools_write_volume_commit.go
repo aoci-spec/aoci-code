@@ -586,8 +586,11 @@ func planCognitionVolumeUpdatesMode(
 		projected["database"] = databaseProjected
 	}
 	var codeContext *repoCtx
+	var codeEditor *index.BatchEditor
+	codeEdited := false
 	if volumes[cognition.ScopeCode] {
 		codeContext = volumeCodeRepoContext(root, loaded)
+		codeEditor = index.NewBatchEditor(codeContext.text, root)
 	}
 	for _, item := range landedRemovals {
 		// Gone already: reported as removed, with nothing left to transform.
@@ -601,14 +604,10 @@ func planCognitionVolumeUpdatesMode(
 			// The orphan's line goes by path, so a byte-identical twin in another
 			// directory section stays, exactly as aoci_remove_entry removes it.
 			object := cognitionObjectByRef(loaded.set.Volumes[cognition.ScopeCode], candidate.ObjectRef)
-			nextText, removeErr := index.RemoveEntryForPath(codeContext.text, root, item.rel, object.CanonicalLine)
-			if removeErr != nil {
+			if removeErr := codeEditor.RemoveForPath(item.rel, object.CanonicalLine); removeErr != nil {
 				return nil, &Fail{Code: errWriteConflict, Msg: writeMessage("remove.transform_failed", localeSafeWriteDetail(removeErr.Error()))}
 			}
-			projected["code"] = []byte(nextText)
-			codeContext.text = nextText
-			codeContext.doc, _ = index.Parse(nextText)
-			index.ResolveRelPaths(codeContext.doc, root)
+			codeEdited = true
 			outcomes = append(outcomes, &UpdateOutcome{Action: writeMessage("entry.write.action.remove"), Rel: item.rel,
 				Diff: renderEntryWriteDiff(object.CanonicalLine, ""), OldLine: object.CanonicalLine, Removed: true})
 			rels = append(rels, item.rel)
@@ -620,7 +619,7 @@ func planCognitionVolumeUpdatesMode(
 				return nil, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.volume.source_conflict", "code:"+item.rel), Hint: writeMessage("entry.batch.hint.refresh_binding"), ConflictKind: writeConflictPlanStale}
 			}
 			sourceFingerprints[item.rel] = fingerprint
-			outcome, nextText, itemFail := prepareUpdateEntry(root, item.rel, item.newEntry, codeContext)
+			outcome, _, itemFail := prepareUpdateEntryWithEditor(root, item.rel, item.newEntry, codeContext, codeEditor)
 			if itemFail != nil {
 				for index := range itemFail.Findings {
 					if itemFail.Findings[index].CandidateIndex == 0 {
@@ -642,10 +641,7 @@ func planCognitionVolumeUpdatesMode(
 				}
 				continue
 			}
-			projected["code"] = []byte(nextText)
-			codeContext.text = nextText
-			codeContext.doc, _ = index.Parse(nextText)
-			index.ResolveRelPaths(codeContext.doc, root)
+			codeEdited = true
 			outcomes = append(outcomes, outcome)
 			rels = append(rels, item.rel)
 			continue
@@ -663,6 +659,9 @@ func planCognitionVolumeUpdatesMode(
 	}
 	if repairs != nil {
 		return nil, repairs
+	}
+	if codeEdited && codeEditor != nil {
+		projected["code"] = []byte(codeEditor.Text())
 	}
 
 	for _, volumeID := range envelope.WriteSet {
@@ -2462,8 +2461,8 @@ func reprojectParallelSiblingUnderLock(root string, plan *atomicBatchPlan) *Fail
 		return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 	}
 	codeContext := volumeCodeRepoContext(root, loaded)
+	codeEditor := index.NewBatchEditor(codeContext.text, root)
 	outcomes := map[string]*UpdateOutcome{}
-	nextText := codeContext.text
 	for _, item := range plan.normalizedItems {
 		if item.rel == "" {
 			continue
@@ -2475,28 +2474,20 @@ func reprojectParallelSiblingUnderLock(root string, plan *atomicBatchPlan) *Fail
 			if object == nil {
 				return &Fail{Code: errWriteConflict, Msg: "code_candidate_volume_preimage_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 			}
-			text, removeErr := index.RemoveEntryForPath(codeContext.text, root, item.rel, object.CanonicalLine)
-			if removeErr != nil {
+			if removeErr := codeEditor.RemoveForPath(item.rel, object.CanonicalLine); removeErr != nil {
 				return &Fail{Code: errWriteConflict, Msg: writeMessage("remove.transform_failed", localeSafeWriteDetail(removeErr.Error()))}
 			}
-			nextText = text
-			codeContext.text = text
-			codeContext.doc, _ = index.Parse(text)
-			index.ResolveRelPaths(codeContext.doc, root)
 			outcomes[item.rel] = &UpdateOutcome{Action: writeMessage("entry.write.action.remove"), Rel: item.rel,
 				OldLine: object.CanonicalLine, Removed: true}
 			continue
 		}
-		outcome, text, itemFail := prepareUpdateEntry(root, item.rel, item.newEntry, codeContext)
+		outcome, _, itemFail := prepareUpdateEntryWithEditor(root, item.rel, item.newEntry, codeContext, codeEditor)
 		if itemFail != nil {
 			return itemFail
 		}
-		nextText = text
-		codeContext.text = text
-		codeContext.doc, _ = index.Parse(text)
-		index.ResolveRelPaths(codeContext.doc, root)
 		outcomes[item.rel] = outcome
 	}
+	nextText := codeEditor.Text()
 	if findings := cognition.ValidateProjectedObjectVolume(loaded.set, cognition.ScopeCode, []byte(nextText)); len(findings) > 0 {
 		return &Fail{Code: errImpactResolutionFailed, Msg: writeMessage("entry.volume.projected_invalid", findings[0].Code), Hint: writeMessage("entry.volume.hint.regenerate_candidate")}
 	}
@@ -2957,6 +2948,7 @@ func planAlreadyAppliedParallelSiblingLocked(
 		return nil, fail
 	}
 	codeContext := volumeCodeRepoContext(root, loaded)
+	codeEditor := index.NewBatchEditor(codeContext.text, root)
 	outcomes := make([]*UpdateOutcome, 0, len(ordered))
 	rels := make([]string, 0, len(ordered))
 	for _, item := range ordered {
@@ -2968,13 +2960,10 @@ func planAlreadyAppliedParallelSiblingLocked(
 			rels = append(rels, item.rel)
 			continue
 		}
-		outcome, nextText, itemFail := prepareUpdateEntry(root, item.rel, item.newEntry, codeContext)
+		outcome, _, itemFail := prepareUpdateEntryWithEditor(root, item.rel, item.newEntry, codeContext, codeEditor)
 		if itemFail != nil {
 			return nil, &Fail{Code: errWriteConflict, Msg: "code_candidate_batch_already_applied", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
 		}
-		codeContext.text = nextText
-		codeContext.doc, _ = index.Parse(nextText)
-		index.ResolveRelPaths(codeContext.doc, root)
 		outcomes = append(outcomes, outcome)
 		rels = append(rels, item.rel)
 	}

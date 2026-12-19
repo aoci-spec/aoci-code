@@ -245,6 +245,39 @@ project `.mcp.json` is not documented by Qoder, so paste it rather than assume.
 }
 ```
 
+## Antigravity
+
+```bash
+aoci --repo /absolute/path/to/repository init --agent antigravity
+```
+
+Antigravity discovers workspace MCP servers from
+`.agents/plugins/<plugin>/{plugin.json,mcp_config.json}` when opening a new
+conversation in the repository directory, and reads the repository-root
+`AGENTS.md` on its own.
+
+`init --agent antigravity`:
+
+- creates `.agents/plugins/aoci/plugin.json` (preserving an existing valid
+  manifest) and merges `mcpServers.aoci` into
+  `.agents/plugins/aoci/mcp_config.json` with exact absolute binary and
+  `--repo` paths;
+- keeps the plugin name (`aoci`) and server key (`aoci`) short so every
+  qualified tool name (`mcp_<plugin>_<server>_<tool>`, longest 26 characters)
+  stays well within Antigravity's 64-character tool-name ceiling;
+- sets `overview_delivery.chunk_tokens` to `12000` on a new configuration so
+  each chunk (~36 KiB body plus JSON receipt and `section_ordinals`) fits
+  inside Antigravity's 46,080-byte per-call `read_file` window when inline
+  output spills to a per-call file, while leaving
+  `maintain_transport_budget_bytes` at its default;
+- keeps both plugin files and their `.backup.*` files out of Git (`.gitignore`)
+  and Managed Scope before the first scan, refuses symlinked targets unread,
+  and installs no hook (`--hooks` is reported as ignored).
+
+`aoci doctor` inspects `.agents/plugins/aoci/mcp_config.json` read-only for
+binary-binding drift just as it checks `.mcp.json`, `.pi/mcp.json`,
+`.codex/config.toml`, and `opencode.json`.
+
 ## Several repositories in one Host session
 
 One `aoci mcp` process serves one repository. Its root is fixed when it

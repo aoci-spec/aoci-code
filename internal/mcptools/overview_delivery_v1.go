@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path"
 	"strconv"
 	"strings"
 
@@ -30,6 +31,7 @@ const (
 	hostDeliveryIncomplete          = "host_delivery_incomplete"
 	overviewChunkBodyMarker         = "<<<AOCI_OVERVIEW_CHUNK_BODY/v1>>>"
 	overviewEntryExceedsChunkBudget = "overview_entry_exceeds_chunk_budget"
+	overviewChunkSectionOrdinalsMax = 64
 )
 
 type overviewHostConfirmation struct {
@@ -625,10 +627,31 @@ func renderOverviewCognitionLevelMessage(level overviewCognitionLevel) string {
 	return fmt.Sprintf("cognition_level_message: %s\n", overviewMetadataLineValue(level.Message))
 }
 
+type overviewSectionOrdinalRange struct {
+	Section      string `json:"section"`
+	FirstOrdinal int    `json:"first_ordinal"`
+	LastOrdinal  int    `json:"last_ordinal"`
+}
+
+func overviewSectionForObjectIdentity(identity string) string {
+	if strings.HasPrefix(identity, "code:") {
+		return path.Dir(strings.TrimPrefix(identity, "code:"))
+	}
+	if strings.HasPrefix(identity, "database://") {
+		dir := path.Dir(strings.TrimPrefix(identity, "database://"))
+		if dir == "." || dir == "" {
+			return "database://"
+		}
+		return "database://" + dir
+	}
+	return path.Dir(identity)
+}
+
 type overviewChunkSpan struct {
-	Start, End   int
-	FirstOrdinal int
-	LastOrdinal  int
+	Start, End      int
+	FirstOrdinal    int
+	LastOrdinal     int
+	SectionOrdinals []overviewSectionOrdinalRange
 }
 
 func renderOverviewChunk(
@@ -745,7 +768,17 @@ func renderOverviewChunk(
 			ctx.Delta.chunkMetadata(metadata)
 		}
 	}
+	if ctx.Delta == nil && len(span.SectionOrdinals) > 0 && len(span.SectionOrdinals) <= overviewChunkSectionOrdinalsMax {
+		metadata["section_ordinals"] = span.SectionOrdinals
+	}
 	if completed {
+		// Repeat aggregate body-receipt and attestation-echo facts on the final
+		// Chunk so the Host has every confirmation and attestation input in the
+		// same response as the Challenge without scrolling back to Chunk 1.
+		metadata["body_utf8_bytes"] = body.Receipt.BodyUTF8Bytes
+		metadata["body_sha256"] = body.Receipt.BodySHA256
+		metadata["entry_count"] = ctx.EntryCount
+		metadata["estimated_tokens"] = ctx.EstimatedTokens
 		metadata["attestation_contract_version"] = modelCognitionAttestationV1
 		metadata["challenge_version"] = challenge.Version
 		metadata["challenge_index_sha256"] = challenge.IndexSHA256
@@ -834,6 +867,16 @@ func planOverviewChunks(
 					span.FirstOrdinal = formal
 				}
 				span.LastOrdinal = formal
+				sec := overviewSectionForObjectIdentity(sequence[ordinal].ObjectIdentity)
+				if n := len(span.SectionOrdinals); n > 0 && span.SectionOrdinals[n-1].Section == sec {
+					span.SectionOrdinals[n-1].LastOrdinal = formal
+				} else {
+					span.SectionOrdinals = append(span.SectionOrdinals, overviewSectionOrdinalRange{
+						Section:      sec,
+						FirstOrdinal: formal,
+						LastOrdinal:  formal,
+					})
+				}
 			}
 		}
 		spans = append(spans, span)

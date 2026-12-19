@@ -116,6 +116,12 @@ const (
 	MaintainTransportBudgetBytesClaudeCode = 40 << 10
 	OverviewChunkTokensClaudeCode          = 12000
 
+	// Antigravity spills large MCP tool responses to a per-call file whose
+	// read_file tool reads up to 46,080 bytes per call. A 12,000-token chunk
+	// (~36,000 body bytes plus JSON receipt and section_ordinals) fits in one
+	// read_file call with margin while keeping Overview chains compact.
+	OverviewChunkTokensAntigravity = 12000
+
 	// MaintainTransportListLimit bounds Maintain's advisory enumerations
 	// and the alignment findings of an unaligned ordinary Volumes Apply.
 	// The response keeps a leading sample and the complete count. Verify

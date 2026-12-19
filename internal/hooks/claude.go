@@ -248,6 +248,8 @@ func WriteTargets(agent string, withHooks bool) []string {
 		return []string{".mcp.json"}
 	case "pi":
 		return []string{".pi/mcp.json"}
+	case "antigravity":
+		return []string{antigravityPluginManifestRel, antigravityMCPConfigRel}
 	case "opencode":
 		return []string{"opencode.json"}
 	}
@@ -273,6 +275,8 @@ func MCPServersFile(agent string) string {
 		return ".mcp.json"
 	case "pi":
 		return ".pi/mcp.json"
+	case "antigravity":
+		return antigravityMCPConfigRel
 	}
 	return ""
 }

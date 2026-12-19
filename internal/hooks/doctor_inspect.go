@@ -67,6 +67,7 @@ func InspectHostBinaryBindings(root string) ([]HostBinaryBinding, string) {
 		{host: "Pi MCP", agent: "pi", configRel: ".pi/mcp.json", parse: parseMCPServersCommand},
 		{host: "Codex MCP", agent: "codex", configRel: ".codex/config.toml", parse: parseCodexMCPCommand},
 		{host: "OpenCode MCP", agent: "opencode", configRel: "opencode.json", parse: parseOpenCodeMCPCommand},
+		{host: "Antigravity MCP", agent: "antigravity", configRel: antigravityMCPConfigRel, parse: parseMCPServersCommand},
 	}
 
 	var bindings []HostBinaryBinding

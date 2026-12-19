@@ -60,6 +60,8 @@ func initAgentCandidatePaths(agent string) []string {
 		return []string{".mcp.json"}
 	case "pi":
 		return []string{".pi/mcp.json"}
+	case "antigravity":
+		return []string{".agents/plugins/aoci/plugin.json", ".agents/plugins/aoci/mcp_config.json"}
 	default:
 		return nil
 	}
@@ -133,9 +135,9 @@ func initAgentGuideCommand(
 		return "aoci index agent guide --agent " +
 			agent +
 			" --json"
-	case "qoder", "pi":
-		// The Guide has no Qoder- or Pi-specific text; both read an
-		// mcpServers file and the same AGENTS.md block as Claude Code.
+	case "qoder", "pi", "antigravity":
+		// The Guide has no Qoder-, Pi-, or Antigravity-specific text; all read
+		// an mcpServers file and the same AGENTS.md block as Claude Code.
 		return "aoci index agent guide --agent claude --json"
 	default:
 		return "aoci index agent guide --agent " +
@@ -173,7 +175,7 @@ func init() {
 				}
 			}
 			switch agent {
-			case "", "claude", "codex", "cursor", "opencode", "qoder", "pi", "all":
+			case "", "claude", "codex", "cursor", "opencode", "qoder", "pi", "antigravity", "all":
 			default:
 				return &ExitError{
 					Code: ExitConfig,

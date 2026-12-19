@@ -91,8 +91,9 @@ func buildSnapshot(root string, options Options, running []Instance) (Snapshot, 
 		"codex_mcp": hooks.IsCodexMCPInstalled(root), "opencode_mcp": hooks.IsOpenCodeMCPInstalled(root),
 		// Qoder CLI reads the same project .mcp.json Claude Code does, so its
 		// row shares the Claude Code check, as the doctor row does.
-		"qoder_mcp":    hooks.IsClaudeMCPInstalled(root),
-		"agents_block": hooks.IsAgentsBlockPresent(root),
+		"qoder_mcp":       hooks.IsClaudeMCPInstalled(root),
+		"antigravity_mcp": hooks.IsAntigravityMCPInstalled(root),
+		"agents_block":    hooks.IsAgentsBlockPresent(root),
 	}
 	// The viewer observes; it must not record a legacy Locale upgrade in this
 	// or any discovered repository.

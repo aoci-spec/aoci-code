@@ -4,6 +4,27 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- Added first-class Antigravity host integration (`aoci init --agent antigravity`):
+  writes a workspace plugin under `.agents/plugins/aoci/{plugin.json,mcp_config.json}`
+  with short plugin/server names (`aoci`/`aoci`) respecting Antigravity's 64-char
+  qualified MCP tool-name limit, guards against symlinked targets, keeps the
+  plugin files out of Git and Managed Scope before the first scan, sets
+  `overview_delivery.chunk_tokens=12000` on new configurations, and wires
+  detection, `aoci doctor` binary-binding checks, and the local status page.
+- Added additive Overview chunk-receipt ergonomics without changing formal body
+  bytes or `overview-chunk-receipt/v1`: the final Chunk (`completed=true`) now
+  repeats `body_sha256`, `body_utf8_bytes`, `entry_count`, and
+  `estimated_tokens` alongside the Challenge metadata so Hosts need not scroll
+  back to Chunk 1 before confirming and attesting, and full-delivery Chunks now
+  carry optional bounded `section_ordinals` (`section`, `first_ordinal`,
+  `last_ordinal`, up to 64 sections per Chunk, omitted on deltas) derived from
+  the exact formal Entry sequence.
+- Added a single-parse `index.BatchEditor` for Code batch planning, parallel
+  sibling reprojection, and parallel replay (`codebatch.Replay`), replacing
+  per-entry full-document re-parses and re-joins with one parse and one
+  assembly per batch (byte-for-byte identical output). On a 24,000-entry Code
+  Volume with 47 edits this cuts batch editing from ~4.3 s / 2.45 GB allocated
+  to ~61 ms / 36 MB (~70x faster; Refs #224).
 - Reduced `aoci_update_entry` to a single locked inventory pass across create,
   update, mixed create+update, and Baseline-only Code batches (including
   parallel siblings and final aligned batches carrying `terminal_proof`):

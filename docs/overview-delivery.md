@@ -9,8 +9,8 @@ no body.
 
 `overview_delivery.chunk_tokens` is the only delivery-size setting. It defaults
 to 7,000 tokens and accepts 4,000 through 24,000. Missing configuration also
-uses 7,000; `init --agent claude` writes 12,000 when it creates the
-configuration. An invalid value fails
+uses 7,000; `init --agent claude` and `init --agent antigravity` write 12,000
+when they create the configuration. An invalid value fails
 instead of being adjusted. This setting affects transport only; it does not
 change formal cognition or any governance identity.
 
@@ -31,7 +31,13 @@ in Chunk 1, and only the final Chunk has the end marker. A single Entry larger
 than the configured budget fails without truncation.
 
 The existing `overview-chunk-receipt/v1` proves Chunk order, Entry ordinals,
-bytes, token estimate, SHA, cursor, and completion. A reconstructable v1 cursor
+bytes, token estimate, SHA, cursor, and completion. The final Chunk also
+repeats `body_sha256`, `body_utf8_bytes`, `entry_count`, and `estimated_tokens`
+alongside the Challenge so the Host has every confirmation and attestation
+input in one place, and full-delivery Chunks include optional additive
+`section_ordinals` ranges (directory or database namespace to contiguous
+`first_ordinal`..`last_ordinal`, up to 64 sections per Chunk, omitted on
+deltas) without altering formal body bytes. A reconstructable v1 cursor
 carries the Index, Chunk budget, next Entry ordinal, and prior Chunk SHA; an
 opaque v2 cursor binds the same chain state through the server's retained
 delivery. Invalid, skipped,
