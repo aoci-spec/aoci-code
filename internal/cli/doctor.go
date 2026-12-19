@@ -249,7 +249,7 @@ func newDoctorCmd() *cobra.Command {
 			if len(detected) == 0 {
 				rep.line(stateInfo, cliMessage("doctor.label.detected_agents"), cliMessage("doctor.no_agents"))
 			} else {
-				rep.line(stateInfo, cliMessage("doctor.label.detected_agents"), fmt.Sprintf("%v", detected))
+				rep.line(stateInfo, cliMessage("doctor.label.detected_agents"), strings.Join(detected, ", "))
 			}
 
 			skippedConfigs := make(map[string]bool)
@@ -274,6 +274,9 @@ func newDoctorCmd() *cobra.Command {
 			}
 			if !skippedConfigs[".mcp.json"] {
 				markInstalled(rep, cliMessage("doctor.label.qoder_mcp"), hooks.IsClaudeMCPInstalled(root))
+			}
+			if !skippedConfigs[".agents/plugins/aoci/mcp_config.json"] {
+				markInstalled(rep, cliMessage("doctor.label.antigravity_mcp"), hooks.IsAntigravityMCPInstalled(root))
 			}
 
 			if isVolumesV1 {

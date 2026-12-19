@@ -207,7 +207,7 @@ func gitignoreAlreadyCovers(content, relativePath string) bool {
 		case relativePath, directoryForm:
 			return true
 		}
-		if directory := path.Dir(relativePath); directory != "." {
+		for directory := path.Dir(relativePath); directory != "." && directory != "/"; directory = path.Dir(directory) {
 			if trimmed == directory || trimmed == directory+"/" {
 				return true
 			}

@@ -338,6 +338,11 @@ func Detect(root string) []string {
 		fileExists(filepath.Join(root, ".opencode", "opencode.jsonc")) {
 		found = append(found, "opencode")
 	}
+	// antigravity: workspace .agents/plugins/ or user-level ~/.gemini/antigravity/
+	if dirExists(filepath.Join(root, ".agents", "plugins")) ||
+		(home != "" && dirExists(filepath.Join(home, ".gemini", "antigravity"))) {
+		found = append(found, "antigravity")
+	}
 	return found
 }
 
@@ -411,6 +416,8 @@ func Install(root, agent string, withHooks bool) (string, error) {
 		return strings.TrimRight(b.String(), "\n"), nil
 	case "opencode":
 		return InstallOpenCodeMCP(root)
+	case "antigravity":
+		return InstallAntigravityMCP(root)
 	case "cursor":
 		out, err := renderLocaleTemplate(
 			"codex-cursor-stubs.txt.tmpl",

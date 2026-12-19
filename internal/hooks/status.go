@@ -97,3 +97,10 @@ func IsOpenCodeMCPInstalled(root string) bool {
 	plan, err := prepareOpenCodeMCP(root)
 	return err == nil && plan.Current
 }
+
+// IsAntigravityMCPInstalled reports whether the Antigravity workspace plugin
+// under .agents/plugins/aoci/ has a valid plugin.json and configures mcpServers.aoci
+// in mcp_config.json.
+func IsAntigravityMCPInstalled(root string) bool {
+	return antigravityPluginManifestValid(root) && mcpServersFileHasAOCI(root, antigravityMCPConfigRel)
+}

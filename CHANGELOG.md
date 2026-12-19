@@ -4,6 +4,13 @@ All notable public changes to AOCI-CODE will be documented in this file.
 
 ## Unreleased
 
+- Added first-class Antigravity host integration (`aoci init --agent antigravity`):
+  writes a workspace plugin under `.agents/plugins/aoci/{plugin.json,mcp_config.json}`
+  with short plugin/server names (`aoci`/`aoci`) respecting Antigravity's 64-char
+  qualified MCP tool-name limit, guards against symlinked targets, keeps the
+  plugin files out of Git and Managed Scope before the first scan, sets
+  `overview_delivery.chunk_tokens=12000` on new configurations, and wires
+  detection, `aoci doctor` binary-binding checks, and the local status page.
 - Added additive Overview chunk-receipt ergonomics without changing formal body
   bytes or `overview-chunk-receipt/v1`: the final Chunk (`completed=true`) now
   repeats `body_sha256`, `body_utf8_bytes`, `entry_count`, and
