@@ -120,9 +120,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.1",
+    "version": "v0.2.2",
     "date": "2026-12-19",
-    "evidence": ".aoci/dev-tools/gates-021/upgrade-axis-released.log: released v0.2.1 linux binary (16 assets, SHA256SUMS, and RELEASE-MANIFEST.json verified), mcp_upgrade.py --versions v0.2.0,v0.2.1: RESULT 160 passed, 0 failed"
+    "evidence": ".aoci/dev-tools/gates-022/upgrade-axis-released.log: RESULT 160 passed, 0 failed (v0.2.1, v0.2.2)"
    }
   },
   {
