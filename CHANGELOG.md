@@ -2,7 +2,7 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
-## Unreleased
+## v0.2.1
 
 - Added first-class Antigravity host integration (`aoci init --agent antigravity`):
   writes a workspace plugin under `.agents/plugins/aoci/{plugin.json,mcp_config.json}`

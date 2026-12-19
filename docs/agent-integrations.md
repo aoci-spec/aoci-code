@@ -276,7 +276,10 @@ conversation in the repository directory, and reads the repository-root
 
 `aoci doctor` inspects `.agents/plugins/aoci/mcp_config.json` read-only for
 binary-binding drift just as it checks `.mcp.json`, `.pi/mcp.json`,
-`.codex/config.toml`, and `opencode.json`.
+`.codex/config.toml`, and `opencode.json`. When opening a workspace directory in
+Antigravity for the first time, if the very first conversation begins before
+the workspace plugin MCP server finishes launching, open a fresh conversation
+in that workspace once the server is running.
 
 ## Several repositories in one Host session
 

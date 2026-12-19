@@ -156,9 +156,9 @@
     "release-rehearsal.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: RESULT 80 passed, 0 failed"
+    "version": "v0.2.1",
+    "date": "2026-12-19",
+    "evidence": ".aoci/dev-tools/gates-021/axis-self.log: RESULT 80 passed, 0 failed (as v0.2.1)"
    }
   },
   {
@@ -173,9 +173,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/realrepo/summary.json (build/aoci-020: six legs pass, 0 regressions against gates-020rc16/realrepo, both MySQL legs ran)"
+    "version": "v0.2.1",
+    "date": "2026-12-19",
+    "evidence": ".aoci/dev-tools/gates-021/realrepo/summary.json (six legs pass, 0 regressions against gates-020/realrepo, both MySQL legs ran; first_build -70.8% on ruoyi-fetch, -74.4% on excalidraw-fetch, -74.7%/-80.2% on RuoYi MySQL legs)"
    }
   },
   {
@@ -205,9 +205,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/perf-scale.log (6002 files, 1/10/50 repos, git counts recorded)"
+    "version": "v0.2.1",
+    "date": "2026-12-19",
+    "evidence": ".aoci/dev-tools/gates-021/perf-scale.log (6000 files, 1/10/50 repos, git counts 5/41/201 recorded)"
    }
   },
   {
@@ -403,9 +403,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0-rc16",
-    "date": "2026-12-11",
-    "evidence": "day2 on RuoYi-Vue-Plus with a MySQL source (one table dropped), Claude Code host, Sonnet 5.5, about 7 minutes, no human intervention: verify/check aligned, database verify unchanged=82, 2 Maintain, 1 applied update batch (12 items) after one zero-write R budget repair, Overview 13 chunks attestation 10/10; business compile passed in a Maven container; no AOCI defect, frictions were wording items"
+    "version": "v0.2.1",
+    "date": "2026-12-19",
+    "evidence": "day2 on RuoYi-Vue-Plus with a MySQL source (one table dropped, one added, one altered), Antigravity host (workspace plugin MCP), Gemini Neon, about 10 minutes, zero human intervention: hosttest collect --strict exit 0 with 0 mismatches, verify/check aligned (978 Code + 82 Database), database verify unchanged=82, 2 Maintain, 1 remove_entry (database orphan), 1 applied cross-volume update batch (12 items, 527 ms, terminal_proof.aligned=true), Overview 13 chunks (1058 entries) with section_ordinals and final-chunk summary attestation 10/10; 21-module Maven JDK 21 compile passed; no AOCI defect"
    }
   }
  ]
