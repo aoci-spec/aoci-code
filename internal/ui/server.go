@@ -71,6 +71,16 @@ var pageStringKeys = []string{
 	"ui.page.index_label", "ui.page.cov_label", "ui.page.cov_files", "ui.page.cov_lines", "ui.page.cov_lines_small",
 	"ui.page.cov_tokens", "ui.page.cov_ratio", "ui.page.cov_unreadable", "ui.page.cov_hint", "ui.page.ratio_hint",
 	"ui.page.db_label", "ui.page.db_tables", "ui.page.db_none", "ui.page.coverage", "ui.page.ratio",
+	"ui.page.token_ratio", "ui.page.token_ratio_hint", "ui.page.line_ratio", "ui.page.line_ratio_hint",
+	"ui.page.bpe_tokens_hint", "ui.page.budget_tokens_note", "ui.page.observe_note", "ui.page.index_total_lines",
+	"ui.page.project_overview", "ui.page.global_invariants",
+	"ui.page.view_structured", "ui.page.view_raw", "ui.page.wrap_lines",
+	"ui.page.showcase_mode", "ui.page.exit_showcase",
+	"ui.page.theme_auto", "ui.page.theme_light", "ui.page.theme_dark",
+	"ui.page.filter_all", "ui.page.filter_core", "ui.page.filter_high", "ui.page.filter_biz", "ui.page.filter_db",
+	"ui.page.directories", "ui.page.all_directories", "ui.page.entries_shown", "ui.page.jump_back",
+	"ui.page.loading", "ui.page.importance_dist", "ui.page.scope_dist", "ui.page.search_structured",
+	"ui.page.collapse_ops", "ui.page.hide_ops",
 }
 
 type server struct {
@@ -255,15 +265,28 @@ func (s *server) running() []Instance {
 	return discoverRunningServers()
 }
 
+func (s *server) effectiveRoots(running []Instance) []string {
+	roots := append([]string(nil), s.roots...)
+	if s.options.Discover {
+		for _, instance := range running {
+			if instance.Root != "" {
+				roots = appendRoot(roots, instance.Root)
+			}
+		}
+	}
+	return roots
+}
+
 func (s *server) serveRepos(w http.ResponseWriter, _ *http.Request) {
 	running := s.running()
+	roots := s.effectiveRoots(running)
 	type repo struct {
 		Root    string `json:"root"`
 		Name    string `json:"name"`
 		Running int    `json:"running"`
 	}
-	list := make([]repo, 0, len(s.roots))
-	for _, root := range s.roots {
+	list := make([]repo, 0, len(roots))
+	for _, root := range roots {
 		entry := repo{Root: root, Name: filepath.Base(root)}
 		for _, instance := range running {
 			if filepath.Clean(instance.Root) == root {
@@ -277,8 +300,9 @@ func (s *server) serveRepos(w http.ResponseWriter, _ *http.Request) {
 
 func (s *server) lookup(w http.ResponseWriter, r *http.Request) (*cacheEntry, bool) {
 	requested := r.URL.Query().Get("repo")
+	allRunning := s.running()
 	root := ""
-	for _, candidate := range s.roots {
+	for _, candidate := range s.effectiveRoots(allRunning) {
 		if candidate == filepath.Clean(requested) {
 			root = candidate
 		}
@@ -288,7 +312,7 @@ func (s *server) lookup(w http.ResponseWriter, r *http.Request) (*cacheEntry, bo
 		return nil, false
 	}
 	running := []Instance{}
-	for _, instance := range s.running() {
+	for _, instance := range allRunning {
 		if filepath.Clean(instance.Root) == root {
 			running = append(running, instance)
 		}

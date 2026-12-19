@@ -52,9 +52,18 @@ type cacheEntry struct {
 	entries     []EntryView
 }
 
+type sourceStatEntry struct {
+	size      int64
+	mtimeNS   int64
+	lines     int
+	bpeTokens int
+	checkedAt time.Time
+}
+
 type repoSlot struct {
-	mu    sync.Mutex
-	entry *cacheEntry
+	mu          sync.Mutex
+	entry       *cacheEntry
+	sourceStats map[string]sourceStatEntry
 }
 
 type repoCache struct {
@@ -68,7 +77,7 @@ func (c *repoCache) slot(root string) *repoSlot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries[root] == nil {
-		c.entries[root] = &repoSlot{}
+		c.entries[root] = &repoSlot{sourceStats: map[string]sourceStatEntry{}}
 	}
 	return c.entries[root]
 }
@@ -104,7 +113,10 @@ func (c *repoCache) get(root string, options Options, running []Instance, force 
 	if !force && previous != nil && previous.fingerprint == current && now.Sub(previous.checkedAt) < cacheRecheckInterval {
 		return previous, nil
 	}
-	snapshot, entries := buildSnapshot(root, options, running)
+	if slot.sourceStats == nil {
+		slot.sourceStats = map[string]sourceStatEntry{}
+	}
+	snapshot, entries := buildSnapshotWithStats(root, options, running, slot.sourceStats)
 	generatedAt := snapshot.GeneratedAt
 	if previous != nil {
 		snapshot.GeneratedAt = previous.snapshot.GeneratedAt
