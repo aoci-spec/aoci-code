@@ -31,9 +31,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/make-verify.log (build/aoci-020 at 9ea12e8, Go 1.26.12: make full constituents and coverage-floors green, three black-box suites and axis-self passed)"
+    "version": "v0.2.2",
+    "date": "2026-12-19",
+    "evidence": "make verify BUILD_BIN=build/aoci-v022: all deterministic gates passed (full + coverage-floors 13/13 + conformance 62/62 + scenarios 124/124 + lifecycle + axis-self 80/80)"
    }
   },
   {
@@ -50,9 +50,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: RESULT 62 passed, 0 failed"
+    "version": "v0.2.2",
+    "date": "2026-12-19",
+    "evidence": "make verify BUILD_BIN=build/aoci-v022: RESULT 62 passed, 0 failed"
    }
   },
   {
@@ -70,9 +70,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: SCENARIOS 118 PASS, 0 CHARACTERIZED, 0 FAIL"
+    "version": "v0.2.2",
+    "date": "2026-12-19",
+    "evidence": "make verify BUILD_BIN=build/aoci-v022: SCENARIOS 124 PASS, 0 CHARACTERIZED, 0 FAIL"
    }
   },
   {
@@ -86,9 +86,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: LIFECYCLE PASS 98, CHAR 2"
+    "version": "v0.2.2",
+    "date": "2026-12-19",
+    "evidence": "make verify BUILD_BIN=build/aoci-v022: bringup, incremental, governance, scale passed"
    }
   },
   {
@@ -156,9 +156,9 @@
     "release-rehearsal.yml"
    ],
    "last_verified": {
-    "version": "v0.2.1",
+    "version": "v0.2.2",
     "date": "2026-12-19",
-    "evidence": ".aoci/dev-tools/gates-021/axis-self.log: RESULT 80 passed, 0 failed (as v0.2.1)"
+    "evidence": ".aoci/dev-tools/gates-022/axis-self.log: RESULT 80 passed, 0 failed (as v0.2.2)"
    }
   },
   {
@@ -173,9 +173,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.1",
+    "version": "v0.2.2",
     "date": "2026-12-19",
-    "evidence": ".aoci/dev-tools/gates-021/realrepo/summary.json (six legs pass, 0 regressions against gates-020/realrepo, both MySQL legs ran; first_build -70.8% on ruoyi-fetch, -74.4% on excalidraw-fetch, -74.7%/-80.2% on RuoYi MySQL legs)"
+    "evidence": ".aoci/dev-tools/gates-022/realrepo/summary.json (six legs pass, 0 regressions against gates-021/realrepo, both MySQL legs ran)"
    }
   },
   {
@@ -320,9 +320,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: clean-room smoke inside make full passed"
+    "version": "v0.2.2",
+    "date": "2026-12-19",
+    "evidence": "make verify BUILD_BIN=build/aoci-v022: clean-room-smoke passed"
    }
   },
   {

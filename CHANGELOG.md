@@ -2,7 +2,7 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
-## Unreleased
+## v0.2.2
 
 - Hardened symlink, path, and shell boundaries across host integration,
   initialization, runtime assets, cognition loading, E-scale line counting, and
