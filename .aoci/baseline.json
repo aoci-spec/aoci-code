@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-19T05:44:50Z",
+  "updated_at": "2026-12-19T08:26:51Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -9164,9 +9164,9 @@
     },
     "textassets/en-US/contracts/ui/messages.json": {
       "role": "observe",
-      "sha256": "80e0bdb9e8521618f77119bf85eca6e8dc994c9c2067216bd41c8623cb07d9dc",
-      "size": 187636,
-      "normalized_sha256": "80e0bdb9e8521618f77119bf85eca6e8dc994c9c2067216bd41c8623cb07d9dc"
+      "sha256": "6e79b2f30a47c8d0df26dc347a1a84ca89d100dff1bf4fd3c992fd9b04a71e6a",
+      "size": 187703,
+      "normalized_sha256": "6e79b2f30a47c8d0df26dc347a1a84ca89d100dff1bf4fd3c992fd9b04a71e6a"
     },
     "textassets/en-US/prompts/database-entry-authoring-rules.txt": {
       "role": "observe",
@@ -9778,9 +9778,9 @@
     },
     "textassets/zh-CN/contracts/ui/messages.json": {
       "role": "observe",
-      "sha256": "8e4a6b15201aa98ba55bb00331f3894d8c017e05cb35c11df0925d2cab2a148e",
-      "size": 174691,
-      "normalized_sha256": "8e4a6b15201aa98ba55bb00331f3894d8c017e05cb35c11df0925d2cab2a148e"
+      "sha256": "0b1c6367b57469c32f5179345a3e2bbc64518de147e11cb310cb62c027442080",
+      "size": 174757,
+      "normalized_sha256": "0b1c6367b57469c32f5179345a3e2bbc64518de147e11cb310cb62c027442080"
     },
     "textassets/zh-CN/prompts/database-entry-authoring-rules.txt": {
       "role": "observe",
