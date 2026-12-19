@@ -120,9 +120,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": "~/.cache/aoci-axis-020-released.log: AOCI_BIN=released v0.2.0 linux binary (16 assets and manifest verified), mcp_upgrade.py --versions v0.2.0-rc16,v0.2.0: RESULT 160 passed, 0 failed"
+    "version": "v0.2.1",
+    "date": "2026-12-19",
+    "evidence": ".aoci/dev-tools/gates-021/upgrade-axis-released.log: released v0.2.1 linux binary (16 assets, SHA256SUMS, and RELEASE-MANIFEST.json verified), mcp_upgrade.py --versions v0.2.0,v0.2.1: RESULT 160 passed, 0 failed"
    }
   },
   {
@@ -188,9 +188,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/perf.log (deepseek-harness 11.52 s under load average ~50 from other projects; rerun alone at load ~6: 6.45 s vs rc16 6.15 s; no Go change since rc16)"
+    "version": "v0.2.1",
+    "date": "2026-12-19",
+    "evidence": ".aoci/dev-tools/gates-021/perf-track.log (released v0.2.1 linux binary: RuoYi 0.77s, excalidraw 1.00s, umami 1.23s, hoppscotch 1.57s, deepseek-harness 5.83s across 13850 files vs v0.2.0 6.45s)"
    }
   },
   {
