@@ -2,6 +2,7 @@ package pq
 
 import (
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -520,7 +521,7 @@ func (cn *conn) errRecover(err *error) {
 
 	default:
 		cn.err.set(driver.ErrBadConn)
-		panic(fmt.Sprintf("unknown error: %#v", e))
+		*err = fmt.Errorf("pq: unexpected protocol error: %v", e)
 	}
 
 	// Any time we return ErrBadConn, we need to remember it since *Tx doesn't
@@ -563,16 +564,35 @@ type parseConfigError struct {
 	err        error
 }
 
+var (
+	redactQuotedDSNRe          = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*'(?:\\.|[^'])*'`)
+	redactDoubleQuotedDSNRe    = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*"(?:\\.|[^"])*"`)
+	redactUnterminatedSingleRe = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*'(?:\\.|[^'])*$`)
+	redactUnterminatedDoubleRe = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*"(?:\\.|[^"])*$`)
+	redactPlainDSNRe           = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*\S+`)
+	redactBrokenURLRe          = regexp.MustCompile(`:[^:@/\s]+?@`)
+	redactQueryParamRe         = regexp.MustCompile(`(?i)([?&](?:ssl)?password=)[^&\s#]*`)
+)
+
 func (e *parseConfigError) Error() string {
 	connString := redactPW(e.connString)
 	if e.err == nil {
 		return fmt.Sprintf("cannot parse `%s`: %s", connString, e.msg)
 	}
-	return fmt.Sprintf("cannot parse `%s`: %s (%s)", connString, e.msg, e.err.Error())
+	errMsg := redactErrorMessage(e.err)
+	return fmt.Sprintf("cannot parse `%s`: %s (%s)", connString, e.msg, errMsg)
 }
 
 func (e *parseConfigError) Unwrap() error {
 	return e.err
+}
+
+func redactErrorMessage(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr != nil {
+		return fmt.Sprintf("%s %q: %v", urlErr.Op, redactPW(urlErr.URL), urlErr.Err)
+	}
+	return redactPW(err.Error())
 }
 
 func redactPW(connString string) string {
@@ -582,14 +602,13 @@ func redactPW(connString string) string {
 			return redactURL(u)
 		}
 	}
-	quotedDSN := regexp.MustCompile(`(?i)\bpassword\s*=\s*'(?:\\.|[^'])*'`)
-	connString = quotedDSN.ReplaceAllLiteralString(connString, "password=xxxxx")
-	doubleQuotedDSN := regexp.MustCompile(`(?i)\bpassword\s*=\s*"(?:\\.|[^"])*"`)
-	connString = doubleQuotedDSN.ReplaceAllLiteralString(connString, "password=xxxxx")
-	plainDSN := regexp.MustCompile(`(?i)\bpassword\s*=\s*\S+`)
-	connString = plainDSN.ReplaceAllLiteralString(connString, "password=xxxxx")
-	brokenURL := regexp.MustCompile(`:[^:@/\s]+?@`)
-	connString = brokenURL.ReplaceAllLiteralString(connString, ":xxxxxx@")
+	connString = redactQuotedDSNRe.ReplaceAllString(connString, "${1}=xxxxx")
+	connString = redactDoubleQuotedDSNRe.ReplaceAllString(connString, "${1}=xxxxx")
+	connString = redactUnterminatedSingleRe.ReplaceAllString(connString, "${1}=xxxxx")
+	connString = redactUnterminatedDoubleRe.ReplaceAllString(connString, "${1}=xxxxx")
+	connString = redactPlainDSNRe.ReplaceAllString(connString, "${1}=xxxxx")
+	connString = redactQueryParamRe.ReplaceAllString(connString, "${1}xxxxx")
+	connString = redactBrokenURLRe.ReplaceAllLiteralString(connString, ":xxxxxx@")
 	return connString
 }
 
@@ -604,7 +623,7 @@ func redactURL(u *url.URL) string {
 		q := u.Query()
 		changed := false
 		for key := range q {
-			if strings.EqualFold(key, "password") {
+			if strings.EqualFold(key, "password") || strings.EqualFold(key, "sslpassword") {
 				q.Set(key, "xxxxx")
 				changed = true
 			}

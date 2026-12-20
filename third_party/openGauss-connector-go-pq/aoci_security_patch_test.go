@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -510,12 +511,21 @@ func TestAOCIRedactPWCoversAllForms(t *testing.T) {
 		{"opengauss://u:UrlSecret456@127.0.0.1:5432/db?sslmode=disable", "UrlSecret456"},
 		{"host=127.0.0.1 password = SpacedSecret789 user=u", "SpacedSecret789"},
 		{`host=127.0.0.1 password='esc\'QuoteSecret' user=u`, "QuoteSecret"},
+		{`host=127.0.0.1 sslpassword='SSLSecret001' user=u`, "SSLSecret001"},
+		{`host=127.0.0.1 password='UnterminatedSecret002`, "UnterminatedSecret002"},
+		{"opengauss://u@127.0.0.1:5432/db?sslpassword=QuerySSLSecret003", "QuerySSLSecret003"},
+		{"postgres://u:BrokenURLSecret004@127.0.0.1:badport/db", "BrokenURLSecret004"},
 	}
 	for _, tc := range cases {
 		got := redactPW(tc.in)
 		if strings.Contains(got, tc.secret) {
 			t.Fatalf("redactPW(%q) leaked secret %q: %q", tc.in, tc.secret, got)
 		}
+	}
+	urlErr := &url.Error{Op: "parse", URL: "postgres://u:NestedURLErrSecret005@127.0.0.1:badport/db", Err: errors.New("invalid port")}
+	cfgErr := &parseConfigError{connString: urlErr.URL, msg: "cannot parse URL", err: urlErr}
+	if strings.Contains(cfgErr.Error(), "NestedURLErrSecret005") {
+		t.Fatalf("parseConfigError leaked secret from *url.Error: %q", cfgErr.Error())
 	}
 }
 
@@ -564,5 +574,51 @@ func TestAOCIUnblockAfterCancelSetsGraceDeadlineOnNilError(t *testing.T) {
 	cn.unblockAfterFailedCancel(nil)
 	if rec.deadline.IsZero() || rec.deadline.Before(before) || rec.deadline.After(before.Add(watchCancelDialContextTimeout+time.Second)) {
 		t.Fatalf("expected bounded grace deadline, got %v (before=%v)", rec.deadline, before)
+	}
+}
+
+func TestAOCIErrRecoverConvertsNonErrorPanicAndRejectsInvalidColumnFormat(t *testing.T) {
+	cn := &conn{}
+	var err error
+	func() {
+		defer cn.errRecover(&err)
+		panic("not reached")
+	}()
+	if err == nil || !strings.Contains(err.Error(), "unexpected protocol error") {
+		t.Fatalf("expected non-error panic converted to driver error, got %v", err)
+	}
+	if cn.err.get() != driver.ErrBadConn {
+		t.Fatalf("expected connection marked bad, got %v", cn.err.get())
+	}
+
+	// Build a RowDescription frame with 1 column and an invalid format code (99).
+	var buf bytes.Buffer
+	buf.Write([]byte{0, 1})        // 1 column
+	buf.WriteString("col\x00")     // name
+	buf.Write(make([]byte, 6))     // tableOID + attrNum
+	buf.Write([]byte{0, 0, 0, 25}) // OID text
+	buf.Write([]byte{0xff, 0xff})  // len
+	buf.Write([]byte{0, 0, 0, 0})  // mod
+	buf.Write([]byte{0, 99})       // invalid format code 99
+	rb := readBuf(buf.Bytes())
+
+	cn2 := &conn{}
+	var parseErr error
+	func() {
+		defer cn2.errRecover(&parseErr)
+		_ = parsePortalRowDescribe(&rb)
+	}()
+	if parseErr == nil || !strings.Contains(parseErr.Error(), "unknown column format code 99") {
+		t.Fatalf("expected unknown column format code error, got %v", parseErr)
+	}
+}
+
+func TestAOCICloseTxnClearsTxnFinish(t *testing.T) {
+	calls := 0
+	cn := &conn{txnFinish: func() { calls++ }}
+	cn.closeTxn()
+	cn.closeTxn()
+	if calls != 1 || cn.txnFinish != nil {
+		t.Fatalf("closeTxn must invoke txnFinish once and clear it: calls=%d nil=%t", calls, cn.txnFinish == nil)
 	}
 }

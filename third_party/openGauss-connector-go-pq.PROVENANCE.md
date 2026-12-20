@@ -19,9 +19,9 @@ official openGauss release artifact.
 ## AOCI patch identity
 
 - Canonical patch: `third_party/patches/openGauss-connector-go-pq-v1.0.8-aoci.patch`
-- Canonical patch SHA-256: `282bb727fdf43c3cbd1b25bb0a1ea81225a52969cf796a0e53ec8690438097d5`
+- Canonical patch SHA-256: `e28f2d3bc0902a08729f7bfc27f356131e922e1b9b754f050d39247ad7021685`
 - Checked-in patched tree: `third_party/openGauss-connector-go-pq`
-- Patched tree manifest SHA-256: `01a589edb3bf92b7eff4d8ca9b826c116223a668d5fef3c92b28b02769f36360`
+- Patched tree manifest SHA-256: `557b3d47b057fe14cfa12d9c0c133751491f28a2ae71046849abc9ef8ee87094`
 
 The patch is limited to AOCI's production safety boundary: deterministic
 allowlisted connection parsing without ambient files, strict TLS with no

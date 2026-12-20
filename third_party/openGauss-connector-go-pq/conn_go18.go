@@ -81,11 +81,15 @@ func (cn *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, 
 		mode += " READ WRITE"
 	}
 
+	finish := cn.watchCancel(ctx)
 	tx, err := cn.begin(mode)
 	if err != nil {
+		if finish != nil {
+			finish()
+		}
 		return nil, err
 	}
-	cn.txnFinish = cn.watchCancel(ctx)
+	cn.txnFinish = finish
 	return tx, nil
 }
 

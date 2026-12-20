@@ -32,6 +32,14 @@ the following narrowly scoped production hardening:
   escaped-quote password forms in `redactPW`/`redactURL`;
 - refuse a connection string whose quoted value ends in a backslash instead of
   stepping past the end of the input, which panicked in every parser entry
-  point (found by fuzzing `ParseConfigStrict`).
+  point (found by fuzzing `ParseConfigStrict`);
+- validate backend column format codes (`formatText`/`formatBinary`) in
+  `parsePortalRowDescribe`, replace `encode.go`'s `panic("not reached")` with
+  `errorf`, and convert non-`error` panics in `conn.errRecover` into driver
+  errors on a bad connection instead of crashing the host process;
+- redact `*url.Error` messages, `sslpassword`, and unterminated quoted password
+  values in `parseConfigError`/`redactPW`/`redactURL`;
+- arm `watchCancel(ctx)` before `cn.begin(mode)` in `BeginTx` so transaction
+  startup honors context cancellation, and clear `cn.txnFinish` in `closeTxn`.
 
 The upstream `LICENSE.md` remains authoritative for this vendored module.

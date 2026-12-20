@@ -285,6 +285,7 @@ func (cn *conn) begin(mode string) (_ driver.Tx, err error) {
 
 func (cn *conn) closeTxn() {
 	if finish := cn.txnFinish; finish != nil {
+		cn.txnFinish = nil
 		finish()
 	}
 }
@@ -1666,7 +1667,11 @@ func parsePortalRowDescribe(r *readBuf) rowsHeader {
 		colTyps[i].OID = r.oid()
 		colTyps[i].Len = r.int16()
 		colTyps[i].Mod = r.int32()
-		colFmts[i] = format(r.int16())
+		colFmt := format(r.int16())
+		if colFmt != formatText && colFmt != formatBinary {
+			errorf("unknown column format code %d", colFmt)
+		}
+		colFmts[i] = colFmt
 	}
 	return rowsHeader{
 		colNames: colNames,
