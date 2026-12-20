@@ -186,33 +186,36 @@ func parseMCPServersCommand(data []byte) (string, bool) {
 }
 
 func parseCodexMCPCommand(data []byte) (string, bool) {
-	text := strings.TrimPrefix(string(data), codexUTF8BOM)
 	inAOCITable := false
-	for _, raw := range strings.Split(text, "\n") {
-		line := strings.TrimSpace(raw)
+	found := ""
+	ok := false
+	scanTOMLCodeLines(string(data), func(line string) bool {
 		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+			return true
 		}
 		if strings.HasPrefix(line, "[") {
 			inAOCITable = codexMCPTableHeader.MatchString(line)
-			continue
+			return true
 		}
 		if !inAOCITable {
-			continue
+			return true
 		}
 		if codexTopLevelKey(line) != "command" {
-			continue
+			return true
 		}
 		idx := strings.IndexByte(line, '=')
 		if idx < 0 {
-			continue
+			return true
 		}
 		val := strings.TrimSpace(line[idx+1:])
-		if parsed, ok := parseTOMLStringScalar(val); ok {
-			return strings.TrimSpace(parsed), true
+		if parsed, parsedOK := parseTOMLStringScalar(val); parsedOK {
+			found = strings.TrimSpace(parsed)
+			ok = true
+			return false
 		}
-	}
-	return "", false
+		return true
+	})
+	return found, ok
 }
 
 func parseTOMLStringScalar(raw string) (string, bool) {

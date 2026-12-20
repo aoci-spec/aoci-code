@@ -193,19 +193,21 @@ func DatabaseStructuralFRASRefs(facts *Facts) []string {
 		seen[finding.Target] = true
 		refs = append(refs, finding.Target)
 	}
-	// Under cognition-budget-policy/v2, per-field limits are reported through
-	// Budget.Violations rather than AssessStructuralFRASFindings. Surface
-	// over-limit Database Entries here so Maintain issues a governed repair
-	// receipt instead of deadlocking when transitioning to v2 enforce.
-	for _, violation := range facts.Budget.Violations {
-		if !cognition.IsCanonicalDatabaseRef(violation.Path) {
-			continue
+	// Under cognition-budget-policy/v2 enforce, per-field limits are reported
+	// through Budget.Violations rather than AssessStructuralFRASFindings.
+	// Surface over-limit Database Entries here only under enforce mode so
+	// observe mode stays aligned with Verify/Check (T1-02).
+	if facts.Budget.Mode == machinecontract.BudgetModeEnforce {
+		for _, violation := range facts.Budget.Violations {
+			if !cognition.IsCanonicalDatabaseRef(violation.Path) {
+				continue
+			}
+			if !currentItems[violation.Path] || seen[violation.Path] {
+				continue
+			}
+			seen[violation.Path] = true
+			refs = append(refs, violation.Path)
 		}
-		if !currentItems[violation.Path] || seen[violation.Path] {
-			continue
-		}
-		seen[violation.Path] = true
-		refs = append(refs, violation.Path)
 	}
 	sort.Strings(refs)
 	return refs
@@ -487,11 +489,17 @@ type Facts struct {
 // Bootstrap preflight. Database Evidence does not establish Code readiness.
 func (facts *Facts) CodeReadyForDatabaseBootstrap() bool {
 	drift := facts.CodeDrift
-	return facts.StructureValid && facts.Code.AssetState == cognition.AssetPresent &&
+	return facts.StructureValid && !facts.RecoveryPending &&
+		facts.Code.AssetState == cognition.AssetPresent &&
+		facts.CodeDriftStatus != machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker &&
+		facts.CodeDriftStatus != machinecontract.CodeDriftStatusNotApplicable &&
 		facts.ManagedScope.Aligned && facts.ManagedScope.ObservedPendingReview == 0 &&
 		len(drift.Missing)+len(drift.Orphan)+len(drift.Stale)+len(drift.Unbaselined) == 0 &&
 		!slices.ContainsFunc(facts.Findings, func(finding Finding) bool {
 			return finding.Code == "code_volume_unbaselined" ||
+				finding.Code == "root_locale_mismatch" ||
+				finding.Code == "cognition_budget_exceeded" ||
+				finding.Code == "cognition_budget_policy_invalid" ||
 				(finding.Domain == cognition.ScopeCode && IsStructuralFRASFinding(finding.Code))
 		})
 }
@@ -861,7 +869,12 @@ func assess(root string, cfg *config.Config, set *cognition.Set, preloaded *mana
 	}
 
 	facts.Budget = AssessProjectedBudget(cfg, set)
-	if facts.Budget.Mode == machinecontract.BudgetModeEnforce && len(facts.Budget.Violations) > 0 {
+	if len(facts.Budget.Violations) > 0 && facts.Budget.Violations[0].Code == "cognition_budget_policy_invalid" {
+		// An invalid budget policy fails closed regardless of Mode (T1-08).
+		facts.Findings = append(facts.Findings, Finding{
+			Code: "cognition_budget_policy_invalid",
+		})
+	} else if facts.Budget.Mode == machinecontract.BudgetModeEnforce && len(facts.Budget.Violations) > 0 {
 		// The code alone left the operator to guess. Only Entry fields over their
 		// C band reach here, and the bands are a project-owned policy, so both
 		// levers are named: re-author the named Entries, or raise the band
@@ -1126,6 +1139,7 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 	ownershipOrphans = sortedUnique(ownershipOrphans)
 	facts.CodeDrift.Orphan = ownershipOrphans
 	if managed == nil {
+		facts.ManagedScope.Aligned = false
 		facts.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
 		facts.CodeDriftStatusReason = machinecontract.CodeDriftReasonManagedScopeInvalid
 		facts.Findings = append(facts.Findings, Finding{Code: "managed_scope_invalid", Domain: cognition.ScopeCode})
@@ -1819,16 +1833,22 @@ func (facts *Facts) BlockingRemediation() (string, string) {
 		}
 	}
 	if facts != nil && len(facts.Findings) > 0 {
+		dbAuthorable := databaseAuthorableSet(facts)
+		for _, finding := range facts.Findings {
+			if isBlockingFinding(finding, dbAuthorable) {
+				return finding.Code, machinecontract.MaintainActionResolveBlocker
+			}
+		}
 		return facts.Findings[0].Code, machinecontract.MaintainActionResolveBlocker
 	}
 	return "", machinecontract.MaintainActionResolveBlocker
 }
 
-func finalize(facts *Facts) {
-	blocked, otherBlocked, evidence, authoring := false, false, false, false
-	observedPending := false
-	domains := map[string]bool{}
+func databaseAuthorableSet(facts *Facts) map[string]bool {
 	dbAuthorable := map[string]bool{}
+	if facts == nil {
+		return dbAuthorable
+	}
 	for _, item := range facts.DatabaseCognition.Items {
 		switch item.State {
 		case machinecontract.DatabaseCognitionCurrent,
@@ -1838,8 +1858,36 @@ func finalize(facts *Facts) {
 			dbAuthorable[item.ObjectRef] = true
 		}
 	}
+	return dbAuthorable
+}
+
+func isEvidenceFinding(code string) bool {
+	return strings.HasPrefix(code, "database_evidence") ||
+		strings.Contains(code, "evidence_unavailable") ||
+		strings.Contains(code, "evidence_invalid")
+}
+
+func isAuthoringFinding(finding Finding, dbAuthorable map[string]bool) bool {
+	return finding.Code == "code_missing" || finding.Code == "code_stale" || finding.Code == "code_unbaselined" || finding.Code == "code_orphan" ||
+		strings.HasPrefix(finding.Code, "database_missing") || strings.HasPrefix(finding.Code, "database_stale") || strings.HasPrefix(finding.Code, "database_unbaselined") ||
+		strings.HasPrefix(finding.Code, "database_cognition_missing") || strings.HasPrefix(finding.Code, "database_cognition_stale") || strings.HasPrefix(finding.Code, "database_cognition_unbaselined") ||
+		(IsStructuralFRASFinding(finding.Code) && (finding.Domain == cognition.ScopeCode || dbAuthorable[finding.Target]))
+}
+
+func isBlockingFinding(finding Finding, dbAuthorable map[string]bool) bool {
+	if Informational(finding.Code) || finding.Code == "observed_pending" || isEvidenceFinding(finding.Code) || isAuthoringFinding(finding, dbAuthorable) {
+		return false
+	}
+	return true
+}
+
+func finalize(facts *Facts) {
+	blocked, otherBlocked, evidence, authoring := false, false, false, false
+	observedPending := false
+	domains := map[string]bool{}
+	dbAuthorable := databaseAuthorableSet(facts)
 	for _, finding := range facts.Findings {
-		if finding.Domain != "" {
+		if finding.Domain != "" && !Informational(finding.Code) {
 			domains[finding.Domain] = true
 		}
 		switch {
@@ -1850,15 +1898,12 @@ func finalize(facts *Facts) {
 		case Informational(finding.Code):
 		case finding.Code == "observed_pending":
 			observedPending = true
-		case strings.HasPrefix(finding.Code, "database_evidence") || strings.Contains(finding.Code, "evidence_unavailable") || strings.Contains(finding.Code, "evidence_invalid"):
+		case isEvidenceFinding(finding.Code):
 			evidence = true
 		// A Code orphan is cleared in the same aoci_update_entry batch as the
 		// authoring work (removals), so it is authoring, not a stop; a Database
 		// orphan still goes through aoci_remove_entry and stays blocked below.
-		case finding.Code == "code_missing" || finding.Code == "code_stale" || finding.Code == "code_unbaselined" || finding.Code == "code_orphan" ||
-			strings.HasPrefix(finding.Code, "database_missing") || strings.HasPrefix(finding.Code, "database_stale") || strings.HasPrefix(finding.Code, "database_unbaselined") ||
-			strings.HasPrefix(finding.Code, "database_cognition_missing") || strings.HasPrefix(finding.Code, "database_cognition_stale") || strings.HasPrefix(finding.Code, "database_cognition_unbaselined") ||
-			(IsStructuralFRASFinding(finding.Code) && (finding.Domain == cognition.ScopeCode || dbAuthorable[finding.Target])):
+		case isAuthoringFinding(finding, dbAuthorable):
 			authoring = true
 		default:
 			blocked = true

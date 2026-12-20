@@ -15,6 +15,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/aoci-spec/aoci-code/textassets"
@@ -169,11 +170,17 @@ func InstallClaudeHook(root string) (string, error) {
 		return "", err
 	}
 	scriptPath := filepath.Join(root, ".aoci", "hooks", "claude-pretool.sh")
-	if err := BackupThenWrite(scriptPath, []byte(script)); err != nil {
-		return "", err
+	scriptBytes := []byte(script)
+	needScriptWrite := true
+	if existing, rerr := os.ReadFile(scriptPath); rerr == nil && string(existing) == script {
+		if info, serr := os.Lstat(scriptPath); serr == nil && (info.Mode().Perm()&0o111 != 0 || runtime.GOOS == "windows") {
+			needScriptWrite = false
+		}
 	}
-	if err := os.Chmod(scriptPath, 0755); err != nil {
-		return "", err
+	if needScriptWrite {
+		if err := BackupThenWriteMode(scriptPath, scriptBytes, 0o755); err != nil {
+			return "", err
+		}
 	}
 
 	// 3) Merge-register .claude/settings.json

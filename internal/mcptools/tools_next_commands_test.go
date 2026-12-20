@@ -191,9 +191,11 @@ func TestMergedVolumeStopNamesTheRestore(t *testing.T) {
 	if commands = blockedNextCommands(root, facts, nil); len(commands) != 1 || !strings.Contains(commands[0], "aoci.database.txt") {
 		t.Fatalf("an enabled Database Volume belongs to the set: %v", commands)
 	}
-	// A Volume Git hides needs scan, not a restore: nothing is offered.
+	// A Volume Git hides needs scan, not a restore: nothing is offered, and
+	// BlockingRemediation names the actual blocking finding rather than an
+	// earlier authoring finding (T1-04).
 	facts.Findings[1].Cause = "hidden_from_git"
-	if code, action := blockingFinding(facts, nil); action != machinecontract.MaintainActionResolveBlocker || code != "code_missing" {
+	if code, action := blockingFinding(facts, nil); action != machinecontract.MaintainActionResolveBlocker || code != "code_volume_unbaselined" {
 		t.Fatalf("a hidden Volume is not the restore stop: %s %s", code, action)
 	}
 	if commands = blockedNextCommands(root, facts, nil); commands != nil {

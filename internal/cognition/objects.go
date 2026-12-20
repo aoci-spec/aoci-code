@@ -147,7 +147,7 @@ func parseDatabaseVolume(raw []byte, fl frasValidationLimits) ([]Object, []Findi
 			}
 			namespace = strings.TrimSuffix(match[2], "/")
 			parts := strings.Split(strings.TrimPrefix(namespace, "database://"), "/")
-			if len(parts) != 2 || !databaseNamePattern.MatchString(parts[0]) || !databaseNamePattern.MatchString(parts[1]) {
+			if len(parts) != 2 || !databaseNamePattern.MatchString(parts[0]) || !isCanonicalDatabaseSegment(parts[1]) {
 				findings = append(findings, Finding{Code: "database_namespace_invalid", AssetID: "database", Line: lineNumber, Message: "database namespace must be database://source/namespace"})
 				namespace, section = "", ""
 				continue
@@ -160,7 +160,7 @@ func parseDatabaseVolume(raw []byte, fl frasValidationLimits) ([]Object, []Findi
 			findings = append(findings, Finding{Code: "database_entry_invalid", AssetID: "database", Line: lineNumber, Message: "database business content must be a table FRAS Entry inside a database section"})
 			continue
 		}
-		if !databaseNamePattern.MatchString(entry.Filename) {
+		if !isCanonicalDatabaseSegment(entry.Filename) {
 			findings = append(findings, Finding{Code: "database_table_name_invalid", AssetID: "database", Line: lineNumber, Message: "Database v1 object_name must be one unqualified table name"})
 			continue
 		}

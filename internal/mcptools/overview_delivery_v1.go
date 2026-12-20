@@ -373,8 +373,11 @@ func renderOverviewDelivery(ctx overviewRenderContext, input overviewIn, chunkTo
 		}
 		framed = frameOverviewBody(ctx.Root, ctx.EffectiveScope, ctx.ScopeIdentity, ctx.EntryCount, ctx.Content)
 	}
+	// T3-02: Zero-entry deltas (deletion-only OR header-only Root/Meta changes)
+	// carry no Entries to challenge; permit attestation to pass when delivery
+	// is confirmed and governance is aligned.
 	challenge.deletionOnlyDelta = ctx.Delta != nil && ctx.Delta.ObjectCount == 0 &&
-		len(ctx.Delta.RemovedIdentities) > 0 && !ctx.Delta.HeaderIncluded
+		(len(ctx.Delta.RemovedIdentities) > 0 || ctx.Delta.HeaderIncluded)
 	hostStatus := hostDeliveryStatus(input.HostConfirmation, framed)
 	report := input.ModelAttestation
 	body := framed.Receipt.BodySHA256

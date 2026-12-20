@@ -80,7 +80,20 @@ func TestHumanApprovalSessionlessRoundsBindTheAnswerToTheDialog(t *testing.T) {
 	}
 	noApproval("an undecided form")
 
-	approved := outcome(call(map[string]any{"inputResponses": approve, "requestState": state}))
+	// T3-03: Once a round state has been answered (even dismissed/rejected), it
+	// is atomically consumed and cannot be replayed to record an approval.
+	replayed := outcome(call(map[string]any{"inputResponses": approve, "requestState": state}))
+	if replayed["status"] != machinecontract.HumanApprovalStatusStale || replayed["next_action"] != machinecontract.HumanApprovalActionAskAgain {
+		t.Fatalf("a spent state was replayed into an approval: %v", replayed)
+	}
+	noApproval("a replayed state")
+
+	second := call(nil)
+	state2, _ := second["requestState"].(string)
+	if !strings.HasPrefix(state2, "v1:") || state2 == state {
+		t.Fatalf("second round did not issue a fresh state: %v", second)
+	}
+	approved := outcome(call(map[string]any{"inputResponses": approve, "requestState": state2}))
 	if approved["status"] != machinecontract.HumanApprovalStatusApproved {
 		t.Fatalf("the issued state with an approval was not recorded: %v", approved)
 	}

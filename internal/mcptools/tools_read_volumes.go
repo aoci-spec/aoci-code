@@ -384,6 +384,13 @@ func handleVolumeOverview(
 				renderCtx.FallbackReason = fallbackReason
 				renderCtx.DeliveryID = ""
 				renderCtx.Session = refreshSession
+				// T3-01: Recompute framed, estimatedTokens, and governanceKey
+				// for the full-scope fallback so governance snapshot binding
+				// and ledger metrics match the delivered full body.
+				framed = frameOverviewBody(root, view.EffectiveScope, view.ScopeIdentity, len(fullSeq), fullBody)
+				estimatedTokens = fullTokens
+				fallbackKeyDigest := sha256.Sum256([]byte(view.ScopeIdentity + "\x00" + framed.Receipt.BodySHA256))
+				governanceKey = hex.EncodeToString(fallbackKeyDigest[:])
 				delivery, renderErr = renderOverviewDelivery(renderCtx, input, loaded.cfg.OverviewDelivery.ChunkTokens)
 				if renderErr != nil {
 					return errResult(errBadArgs, renderErr.Error(), "")

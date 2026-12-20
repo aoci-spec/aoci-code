@@ -174,7 +174,11 @@ func ApplyStrictPolicyJSON(data []byte, current Policy) (Policy, error) {
 			return Policy{}, fmt.Errorf("cognition_budget_policy_invalid: %w", err)
 		}
 	}
-	explicitVersionSwitch := incomingVersion != "" && incomingVersion != current.Version
+	currentVersion := current.Version
+	if currentVersion == "" {
+		currentVersion = machinecontract.CognitionBudgetPolicyV1
+	}
+	explicitVersionSwitch := incomingVersion != "" && incomingVersion != currentVersion
 	if explicitVersionSwitch {
 		var replaced Policy
 		if err := json.Unmarshal(trimmed, &replaced); err != nil {

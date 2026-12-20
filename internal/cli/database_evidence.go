@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"time"
 
@@ -123,10 +122,13 @@ func newDatabaseEvidenceBundleCmd() *cobra.Command {
 		Use:   "bundle",
 		Short: cliMessage("cli.short.database_evidence_bundle"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			trimmedObject := strings.TrimSpace(objectRef)
 			resolvedSource := strings.TrimSpace(sourceID)
-			if resolvedSource == "" {
-				if inferred, ok := inferDatabaseSourceFromObjectRef(objectRef); ok {
+			if inferred, ok := inferDatabaseSourceFromObjectRef(trimmedObject); ok {
+				if resolvedSource == "" {
 					resolvedSource = inferred
+				} else if resolvedSource != inferred {
+					return &ExitError{Code: ExitConfig, MachineCode: "database_object_not_found", Msg: cliMessage("database.error.object_not_found", trimmedObject)}
 				}
 			}
 			root, source, err := configuredDatabaseSource(resolvedSource)
@@ -145,19 +147,19 @@ func newDatabaseEvidenceBundleCmd() *cobra.Command {
 			}
 			var record *dbevidence.SnapshotTable
 			for index := range snapshot.Tables {
-				if snapshot.Tables[index].ObjectRef == objectRef {
+				if snapshot.Tables[index].ObjectRef == trimmedObject {
 					record = &snapshot.Tables[index]
 					break
 				}
 			}
 			if record == nil {
-				return &ExitError{Code: ExitConfig, MachineCode: "database_object_not_found", Msg: cliMessage("database.error.object_not_found", objectRef)}
+				return &ExitError{Code: ExitConfig, MachineCode: "database_object_not_found", Msg: cliMessage("database.error.object_not_found", trimmedObject)}
 			}
 			table, err := dbevidence.LoadTableEvidence(root, *record)
 			if err != nil {
 				return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_invalid", Msg: cliMessage("database.error.evidence_invalid", resolvedSource)}
 			}
-			existingEntry, codeRefs, err := databaseCognitionContext(root, objectRef)
+			existingEntry, codeRefs, err := databaseCognitionContext(root, trimmedObject)
 			if err != nil {
 				return &ExitError{Code: ExitInvalid, MachineCode: "database_cognition_invalid", Msg: cliMessage("database.error.cognition_invalid")}
 			}
@@ -172,7 +174,7 @@ func newDatabaseEvidenceBundleCmd() *cobra.Command {
 }
 
 func databaseCognitionContext(root, objectRef string) (*string, []string, error) {
-	cfg, err := config.Load(root)
+	cfg, err := config.LoadReadOnly(root)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -224,9 +226,5 @@ func inferDatabaseSourceFromObjectRef(objectRef string) (string, bool) {
 	if len(parts) != 3 || parts[0] == "" {
 		return "", false
 	}
-	decoded, err := url.PathUnescape(parts[0])
-	if err != nil || strings.TrimSpace(decoded) == "" {
-		return "", false
-	}
-	return decoded, true
+	return parts[0], true
 }

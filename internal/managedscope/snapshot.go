@@ -31,7 +31,6 @@ func SnapshotReusing(repositoryRoot string, evaluation *Evaluation, prior map[st
 	// covers every index and observe path, so entries for paths that left the
 	// policy are pruned when it is saved.
 	cache := baseline.OpenFingerprintCache(repositoryRoot)
-	defer cache.Save(true)
 	for _, group := range [][]PathEvaluation{evaluation.Index, evaluation.Observe} {
 		for _, item := range group {
 			if item.SafetyStatus == "high_risk_exact_opt_in" && !approved {
@@ -47,5 +46,8 @@ func SnapshotReusing(repositoryRoot string, evaluation *Evaluation, prior map[st
 			}
 		}
 	}
+	// Persist and prune the stat cache only after the full walk succeeds so an
+	// early read/approval error never drops valid entries for unvisited paths.
+	cache.Save(true)
 	return result, nil
 }

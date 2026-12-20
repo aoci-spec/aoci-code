@@ -550,21 +550,36 @@ func ValidateProjected(repositoryRoot string, current, projected []byte, policy 
 	if err != nil {
 		return nil, err
 	}
+	// T1-11: Index every entry in the projected document (not just Top-10
+	// LargestEntries/LargestR/LargestS) so violating entries outside the top 10
+	// and F-field violations are always represented in SuggestedCompression.
+	costByPath := map[string]EntryCost{}
+	if doc, _ := index.Parse(string(projected)); doc != nil {
+		index.ResolveRelPaths(doc, repositoryRoot)
+		for _, section := range doc.Sections {
+			for _, entry := range section.Entries {
+				cost := EntryCost{
+					Path:        entry.RelPath,
+					Importance:  entryImportance(entry),
+					FTokens:     len([]byte(entry.F)) / 3,
+					RTokens:     len([]byte(entry.R)) / 3,
+					ATokens:     len([]byte(entry.Api)) / 3,
+					STokens:     len([]byte(entry.S)) / 3,
+					TotalTokens: len([]byte(entry.FullLine)) / 3,
+				}
+				costByPath[cost.Path] = cost
+			}
+		}
+	}
 	suggested := []EntryCost{}
 	seen := map[string]bool{}
-	allLargest := append([]EntryCost{}, projectedReport.LargestEntries...)
-	allLargest = append(allLargest, projectedReport.LargestR...)
-	allLargest = append(allLargest, projectedReport.LargestS...)
 	for _, violation := range projectedReport.Violations {
 		if violation.Path == "" || seen[violation.Path] {
 			continue
 		}
-		for _, entry := range allLargest {
-			if entry.Path == violation.Path {
-				suggested = append(suggested, entry)
-				seen[entry.Path] = true
-				break
-			}
+		if entry, ok := costByPath[violation.Path]; ok {
+			suggested = append(suggested, entry)
+			seen[entry.Path] = true
 		}
 	}
 	for _, entry := range projectedReport.LargestEntries {

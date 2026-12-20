@@ -160,8 +160,8 @@ func newDoctorCmd() *cobra.Command {
 			}
 			rep.line(statePass, cliMessage("doctor.label.repo_root"), root)
 
-			// Configuration load
-			cfg, cfgErr := config.Load(root)
+			// Configuration load (read-only: doctor never materializes config writes)
+			cfg, cfgErr := config.LoadReadOnly(root)
 			if cfgErr != nil {
 				rep.line(stateFail, cliMessage("doctor.label.config"), cliMessage("doctor.config_failed", cfgErr))
 				// With a broken configuration the later AI checks are moot, but the repository/index checks go on, so the defaults stand in
@@ -274,6 +274,9 @@ func newDoctorCmd() *cobra.Command {
 			}
 			if !skippedConfigs[".mcp.json"] {
 				markInstalled(rep, cliMessage("doctor.label.qoder_mcp"), hooks.IsClaudeMCPInstalled(root))
+			}
+			if !skippedConfigs[".pi/mcp.json"] {
+				markInstalled(rep, cliMessage("doctor.label.pi_mcp"), hooks.IsPiMCPInstalled(root))
 			}
 			if !skippedConfigs[".agents/plugins/aoci/mcp_config.json"] {
 				markInstalled(rep, cliMessage("doctor.label.antigravity_mcp"), hooks.IsAntigravityMCPInstalled(root))

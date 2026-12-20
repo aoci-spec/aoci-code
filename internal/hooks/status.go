@@ -56,8 +56,17 @@ func mcpServersFileHasAOCI(root, relativePath string) bool {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return false // corrupt JSON = treated as not installed (never misreported as installed)
 	}
-	_, ok := doc.MCPServers["aoci"]
-	return ok
+	raw, ok := doc.MCPServers["aoci"]
+	if !ok {
+		return false
+	}
+	var entry struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return false
+	}
+	return strings.TrimSpace(entry.Command) != ""
 }
 
 // IsClaudeHookInstalled reports whether .claude/settings.json already holds aoci's PreToolUse hook.
