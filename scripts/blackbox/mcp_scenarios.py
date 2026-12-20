@@ -4144,7 +4144,7 @@ def group_u_detach():
     g = "U"
     fx = make_fixture("ui-detach", 5)
     env = dict(os.environ, AOCI_UI_REGISTRY_DIR=os.path.join(WORK, "ui-registry"))
-    want = os.path.normcase(os.path.normpath(fx))
+    want = os.path.normcase(os.path.realpath(fx))
 
     def run(*extra):
         p = subprocess.run([BIN, "ui", "--repo", fx, "--discover=false", "--json", *extra],
@@ -4159,7 +4159,7 @@ def group_u_detach():
     def answers(url):
         try:
             _, body = ui_get(url, "/api/repos")
-            return any(os.path.normcase(os.path.normpath(item.get("root", ""))) == want
+            return any(item.get("root") and os.path.normcase(os.path.realpath(item["root"])) == want
                        for item in json.loads(body))
         except Exception:
             return False
