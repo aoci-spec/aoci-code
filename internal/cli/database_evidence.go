@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -122,19 +123,25 @@ func newDatabaseEvidenceBundleCmd() *cobra.Command {
 		Use:   "bundle",
 		Short: cliMessage("cli.short.database_evidence_bundle"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			root, source, err := configuredDatabaseSource(sourceID)
+			resolvedSource := strings.TrimSpace(sourceID)
+			if resolvedSource == "" {
+				if inferred, ok := inferDatabaseSourceFromObjectRef(objectRef); ok {
+					resolvedSource = inferred
+				}
+			}
+			root, source, err := configuredDatabaseSource(resolvedSource)
 			if err != nil {
 				return err
 			}
-			manifest, snapshot, exists, err := dbevidence.LoadSnapshot(root, sourceID)
+			manifest, snapshot, exists, err := dbevidence.LoadSnapshot(root, resolvedSource)
 			if err != nil {
-				return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_invalid", Msg: cliMessage("database.error.evidence_invalid", sourceID)}
+				return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_invalid", Msg: cliMessage("database.error.evidence_invalid", resolvedSource)}
 			}
 			if !exists {
-				return &ExitError{Code: ExitConfig, MachineCode: "database_snapshot_missing", Msg: cliMessage("database.error.snapshot_missing", sourceID)}
+				return &ExitError{Code: ExitConfig, MachineCode: "database_snapshot_missing", Msg: cliMessage("database.error.snapshot_missing", resolvedSource)}
 			}
 			if !dbevidence.SourceConfigMatchesManifest(source, manifest) {
-				return databaseSnapshotSelectionMismatch(sourceID)
+				return databaseSnapshotSelectionMismatch(resolvedSource)
 			}
 			var record *dbevidence.SnapshotTable
 			for index := range snapshot.Tables {
@@ -148,7 +155,7 @@ func newDatabaseEvidenceBundleCmd() *cobra.Command {
 			}
 			table, err := dbevidence.LoadTableEvidence(root, *record)
 			if err != nil {
-				return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_invalid", Msg: cliMessage("database.error.evidence_invalid", sourceID)}
+				return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_invalid", Msg: cliMessage("database.error.evidence_invalid", resolvedSource)}
 			}
 			existingEntry, codeRefs, err := databaseCognitionContext(root, objectRef)
 			if err != nil {
@@ -206,4 +213,20 @@ func relationContains(raw, target string) bool {
 		}
 	}
 	return false
+}
+
+func inferDatabaseSourceFromObjectRef(objectRef string) (string, bool) {
+	if !cognition.IsCanonicalDatabaseRef(objectRef) {
+		return "", false
+	}
+	rest := strings.TrimPrefix(objectRef, "database://")
+	parts := strings.Split(rest, "/")
+	if len(parts) != 3 || parts[0] == "" {
+		return "", false
+	}
+	decoded, err := url.PathUnescape(parts[0])
+	if err != nil || strings.TrimSpace(decoded) == "" {
+		return "", false
+	}
+	return decoded, true
 }

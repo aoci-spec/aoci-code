@@ -723,6 +723,29 @@ func TestDatabaseEvidenceBundleContainsFactsButNoSemanticCandidate(t *testing.T)
 			t.Fatalf("bundle contained generated semantic field %s", forbidden)
 		}
 	}
+
+	// Omitting --source infers the source ID from a canonical database:// ref.
+	stdout.Reset()
+	stderr.Reset()
+	inferredArgs := []string{"--repo", root, "--json", "database", "evidence", "bundle", "--object", objectRef}
+	if code := executeCLI(inferredArgs, &stdout, &stderr); code != ExitOK {
+		t.Fatalf("bundle without --source failed: code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	var inferred dbevidence.EvidenceBundle
+	if err := json.Unmarshal(stdout.Bytes(), &inferred); err != nil {
+		t.Fatal(err)
+	}
+	if inferred.TableEvidenceSHA256 != bundle.TableEvidenceSHA256 || inferred.ObjectRef != objectRef {
+		t.Fatalf("inferred bundle mismatch: got=%+v want=%+v", inferred, bundle)
+	}
+
+	// Omitting --source with a non-canonical --object still fails with database_source_required.
+	stdout.Reset()
+	stderr.Reset()
+	invalidArgs := []string{"--repo", root, "--json", "database", "evidence", "bundle", "--object", "not-a-canonical-ref"}
+	if code := executeCLI(invalidArgs, &stdout, &stderr); code != ExitConfig || !strings.Contains(stdout.String(), "database_source_required") {
+		t.Fatalf("expected database_source_required, got code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
 }
 
 func TestDatabaseHelpFollowsBothOfficialLocales(t *testing.T) {
