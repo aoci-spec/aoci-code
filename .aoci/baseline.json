@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-20T06:09:28Z",
+  "updated_at": "2026-12-20T06:30:36Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -8412,9 +8412,9 @@
     },
     "scripts/blackbox/ladder.json": {
       "role": "index",
-      "sha256": "a1eb9d178b664f8d966788a1cfcba9e9f8231a839c7a0521ead6f8c113096a7d",
-      "size": 17817,
-      "normalized_sha256": "a1eb9d178b664f8d966788a1cfcba9e9f8231a839c7a0521ead6f8c113096a7d"
+      "sha256": "dec394eecc070af80dedc9fc82588696df406c9628491789045791fbc3f7cce5",
+      "size": 17709,
+      "normalized_sha256": "dec394eecc070af80dedc9fc82588696df406c9628491789045791fbc3f7cce5"
     },
     "scripts/blackbox/ladder.py": {
       "role": "index",
