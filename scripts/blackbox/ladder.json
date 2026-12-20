@@ -188,9 +188,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.2",
+    "version": "v0.2.3",
     "date": "2026-12-20",
-    "evidence": ".aoci/dev-tools/gates-022/perf-track.log (released v0.2.2 linux binary: RuoYi 0.80s, excalidraw 1.02s, umami 1.28s, hoppscotch 1.62s, deepseek-harness 6.27s across 13850 files)"
+    "evidence": ".aoci/dev-tools/gates-023/perf-track.log: RuoYi 0.74s, excalidraw 0.98s, umami 1.34s, hoppscotch 1.67s, deepseek-harness 5.95s"
    }
   },
   {
@@ -205,9 +205,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.2",
+    "version": "v0.2.3",
     "date": "2026-12-20",
-    "evidence": ".aoci/dev-tools/gates-022/perf-scale.log (released v0.2.2 linux binary: 6000 files, 1/10/50 repos, git counts 5/41/201 equal to v0.2.1, Compare pass with 0 regressions)"
+    "evidence": ".aoci/dev-tools/gates-023/perf-scale.log: 6000 files x 1/10/50 repos Compare (pass) vs 022, git 5/41/201 equal"
    }
   },
   {
