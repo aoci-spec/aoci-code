@@ -143,6 +143,9 @@ func stopUI(cmd *cobra.Command, registry, root string) error {
 // two agents asking for a panel should share one, not spawn one each — and
 // otherwise starts the same command as a detached child.
 func detachUI(cmd *cobra.Command, registry, root string, port int, host string, discover bool, also []string, open bool) error {
+	if lock, lockErr := ui.AcquireDetachLock(registry, root, 25*time.Second); lockErr == nil {
+		defer lock.Release()
+	}
 	if reg, ok := ui.Registered(registry, root); ok && ui.Live(reg, time.Second) {
 		if err := refuseLiveLegacyPage(reg, true); err != nil {
 			return err

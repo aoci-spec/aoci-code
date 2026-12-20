@@ -2,6 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
@@ -46,7 +51,8 @@ func verifySignatureBundle(path string, descriptor envelopeDescriptor, checksumD
 	if bundle.MediaType != sigstoreBundleMediaType || bundle.MessageSignature == nil {
 		return errors.New("signature bundle is incomplete or unsupported")
 	}
-	if err := verifyBundleCertificate(bundle.VerificationMaterial, descriptor.CertificateIdentity, descriptor.OIDCIssuer); err != nil {
+	leaf, err := verifyBundleCertificate(bundle.VerificationMaterial, descriptor.CertificateIdentity, descriptor.OIDCIssuer)
+	if err != nil {
 		return fmt.Errorf("signature bundle certificate: %w", err)
 	}
 	if bundle.MessageSignature.MessageDigest.Algorithm != "SHA2_256" || bundle.MessageSignature.Signature == "" {
@@ -62,6 +68,13 @@ func verifySignatureBundle(path string, descriptor envelopeDescriptor, checksumD
 	}
 	if !bytes.Equal(digest, expected) {
 		return fmt.Errorf("signature bundle subject digest does not match %s", checksumAssetPath)
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(bundle.MessageSignature.Signature)
+	if err != nil {
+		return fmt.Errorf("decode message signature: %w", err)
+	}
+	if err := verifyLeafDigestSignature(leaf, digest, sigBytes); err != nil {
+		return fmt.Errorf("signature bundle cryptographic verification failed: %w", err)
 	}
 	return nil
 }
@@ -116,7 +129,8 @@ func verifyProvenanceBundle(path string, manifest releaseManifest, manifestPath 
 	if bundle.MediaType != sigstoreBundleMediaType || bundle.DSSEEnvelope == nil {
 		return errors.New("provenance bundle is incomplete or unsupported")
 	}
-	if err := verifyBundleCertificate(bundle.VerificationMaterial, publisherCertificateIdentity(*manifest.Publisher), githubOIDCIssuer); err != nil {
+	leaf, err := verifyBundleCertificate(bundle.VerificationMaterial, publisherCertificateIdentity(*manifest.Publisher), githubOIDCIssuer)
+	if err != nil {
 		return fmt.Errorf("provenance bundle certificate: %w", err)
 	}
 	if bundle.DSSEEnvelope.PayloadType != "application/vnd.in-toto+json" || len(bundle.DSSEEnvelope.Signatures) == 0 || bundle.DSSEEnvelope.Signatures[0].Sig == "" {
@@ -125,6 +139,15 @@ func verifyProvenanceBundle(path string, manifest releaseManifest, manifestPath 
 	payload, err := base64.StdEncoding.DecodeString(bundle.DSSEEnvelope.Payload)
 	if err != nil {
 		return fmt.Errorf("decode provenance payload: %w", err)
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(bundle.DSSEEnvelope.Signatures[0].Sig)
+	if err != nil {
+		return fmt.Errorf("decode provenance signature: %w", err)
+	}
+	pae := dssePAE(bundle.DSSEEnvelope.PayloadType, payload)
+	paeDigest := sha256.Sum256(pae)
+	if err := verifyLeafMessageOrDigestSignature(leaf, pae, paeDigest[:], sigBytes); err != nil {
+		return fmt.Errorf("provenance bundle cryptographic verification failed: %w", err)
 	}
 	var statement provenanceStatement
 	decoder := json.NewDecoder(bytes.NewReader(payload))
@@ -182,48 +205,94 @@ func verifyProvenanceBundle(path string, manifest releaseManifest, manifestPath 
 	return nil
 }
 
-var fulcioOIDCIssuerOID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 1}
+var (
+	fulcioOIDCIssuerOID   = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 1}
+	fulcioOIDCIssuerV2OID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 8}
+)
 
-func verifyBundleCertificate(material bundleVerificationMaterial, expectedIdentity, expectedIssuer string) error {
+// dssePAE encodes a DSSE Pre-Authentication Encoding message:
+// "DSSEv1 " + len(payloadType) + " " + payloadType + " " + len(payload) + " " + payload.
+func dssePAE(payloadType string, payload []byte) []byte {
+	var buf bytes.Buffer
+	fmt.Fprintf(&buf, "DSSEv1 %d %s %d ", len(payloadType), payloadType, len(payload))
+	buf.Write(payload)
+	return buf.Bytes()
+}
+
+func verifyLeafDigestSignature(leaf *x509.Certificate, digest, sig []byte) error {
+	switch pub := leaf.PublicKey.(type) {
+	case *ecdsa.PublicKey:
+		if !ecdsa.VerifyASN1(pub, digest, sig) {
+			return errors.New("ecdsa signature mismatch")
+		}
+		return nil
+	case *rsa.PublicKey:
+		return rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, sig)
+	default:
+		return fmt.Errorf("unsupported leaf public key type %T for digest signature", leaf.PublicKey)
+	}
+}
+
+func verifyLeafMessageOrDigestSignature(leaf *x509.Certificate, message, digest, sig []byte) error {
+	if pub, ok := leaf.PublicKey.(ed25519.PublicKey); ok {
+		if !ed25519.Verify(pub, message, sig) {
+			return errors.New("ed25519 signature mismatch")
+		}
+		return nil
+	}
+	return verifyLeafDigestSignature(leaf, digest, sig)
+}
+
+func extractFulcioOIDCIssuer(certificate *x509.Certificate) string {
+	var v1Issuer string
+	for _, extension := range certificate.Extensions {
+		if extension.Id.Equal(fulcioOIDCIssuerV2OID) {
+			var decoded string
+			if rest, err := asn1.Unmarshal(extension.Value, &decoded); err == nil && len(rest) == 0 && decoded != "" {
+				return decoded
+			}
+		}
+		if extension.Id.Equal(fulcioOIDCIssuerOID) {
+			v1Issuer = string(extension.Value)
+		}
+	}
+	return v1Issuer
+}
+
+func verifyBundleCertificate(material bundleVerificationMaterial, expectedIdentity, expectedIssuer string) (*x509.Certificate, error) {
 	certificates, err := bundleCertificates(material)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parsed := make([]*x509.Certificate, 0, len(certificates))
 	for _, encoded := range certificates {
 		raw, err := base64.StdEncoding.DecodeString(encoded.RawBytes)
 		if err != nil {
-			return fmt.Errorf("decode certificate: %w", err)
+			return nil, fmt.Errorf("decode certificate: %w", err)
 		}
 		certificate, err := x509.ParseCertificate(raw)
 		if err != nil {
-			return fmt.Errorf("parse certificate: %w", err)
+			return nil, fmt.Errorf("parse certificate: %w", err)
 		}
 		parsed = append(parsed, certificate)
 	}
 	certificate := parsed[0]
 	if certificate.IsCA {
-		return errors.New("first certificate in bundle is not a leaf")
+		return nil, errors.New("first certificate in bundle is not a leaf")
 	}
 	for _, parent := range parsed[1:] {
 		if !parent.IsCA {
-			return errors.New("bundle contains more than one leaf certificate")
+			return nil, errors.New("bundle contains more than one leaf certificate")
 		}
 	}
 	if len(certificate.URIs) != 1 || certificate.URIs[0].String() != expectedIdentity {
-		return fmt.Errorf("identity does not match %q", expectedIdentity)
+		return nil, fmt.Errorf("identity does not match %q", expectedIdentity)
 	}
-	issuer := ""
-	for _, extension := range certificate.Extensions {
-		if extension.Id.Equal(fulcioOIDCIssuerOID) {
-			issuer = string(extension.Value)
-			break
-		}
-	}
+	issuer := extractFulcioOIDCIssuer(certificate)
 	if issuer != expectedIssuer {
-		return fmt.Errorf("OIDC issuer does not match %q", expectedIssuer)
+		return nil, fmt.Errorf("OIDC issuer does not match %q", expectedIssuer)
 	}
-	return nil
+	return certificate, nil
 }
 
 func bundleCertificates(material bundleVerificationMaterial) ([]bundleCertificate, error) {

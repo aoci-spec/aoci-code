@@ -59,6 +59,13 @@ func LogPath(dir, root string) string {
 	return strings.TrimSuffix(registrationPath(dir, root), ".json") + ".log"
 }
 
+// AcquireDetachLock serializes concurrent `aoci ui --detach` check-then-spawn
+// attempts for the same repository root across processes (T4-12).
+func AcquireDetachLock(dir, root string, timeout time.Duration) (*fs.Lock, error) {
+	lockPath := strings.TrimSuffix(registrationPath(dir, root), ".json") + ".detach.lock"
+	return fs.AcquireLockFile(lockPath, timeout, fs.DefaultLockStale)
+}
+
 // Register writes the registration atomically (temp file, then rename).
 func Register(dir string, reg Registration) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {

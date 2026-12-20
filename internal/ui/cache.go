@@ -82,6 +82,29 @@ func (c *repoCache) slot(root string) *repoSlot {
 	return c.entries[root]
 }
 
+const repoCacheIdleEvictTTL = 5 * time.Minute
+
+// prune drops cached slots for roots that are no longer active (configured or
+// currently running an aoci mcp server) once idle past repoCacheIdleEvictTTL,
+// preventing unbounded memory growth on long-running panels (T4-15).
+func (c *repoCache) prune(activeRoots map[string]bool) {
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for root, slot := range c.entries {
+		if activeRoots[root] {
+			continue
+		}
+		if slot.mu.TryLock() {
+			idle := slot.entry == nil || now.Sub(slot.entry.checkedAt) >= repoCacheIdleEvictTTL
+			slot.mu.Unlock()
+			if idle {
+				delete(c.entries, root)
+			}
+		}
+	}
+}
+
 func fingerprint(root string, running []Instance) string {
 	digest := sha256.New()
 	for _, name := range watchedFiles {

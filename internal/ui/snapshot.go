@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/config"
@@ -89,6 +90,9 @@ func buildSnapshot(root string, options Options, running []Instance) (Snapshot, 
 }
 
 func buildSnapshotWithStats(root string, options Options, running []Instance, sourceStats map[string]sourceStatEntry) (Snapshot, []EntryView) {
+	// Guarantee read-only snapshot builds never mutate .aoci/fingerprints.json
+	// even when invoked directly outside Serve() (T4-16).
+	defer baseline.DisableFingerprintCacheWrites()()
 	snapshot := Snapshot{Root: root, Name: filepath.Base(root), GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		BinaryVersion: options.BinaryVersion, Integrations: map[string]bool{}, Running: running, Suggestions: map[string][]Suggestion{}}
 	snapshot.Integrations = map[string]bool{
@@ -97,6 +101,7 @@ func buildSnapshotWithStats(root string, options Options, running []Instance, so
 		// Qoder CLI reads the same project .mcp.json Claude Code does, so its
 		// row shares the Claude Code check, as the doctor row does.
 		"qoder_mcp":       hooks.IsClaudeMCPInstalled(root),
+		"pi_mcp":          hooks.IsPiMCPInstalled(root),
 		"antigravity_mcp": hooks.IsAntigravityMCPInstalled(root),
 		"agents_block":    hooks.IsAgentsBlockPresent(root),
 	}
@@ -206,18 +211,8 @@ const sourceStatRacyWindow = 2 * time.Second
 // window. A file that cannot be read is counted as unreadable rather than
 // guessed, so the published line count is never larger than what was measured.
 func measureCoverage(root string, set *cognition.Set, facts *volumegovernance.Facts, indexTokens int, sourceStats map[string]sourceStatEntry) *Coverage {
-	asset := set.Volumes[cognition.ScopeCode]
-	if asset == nil {
-		return nil
-	}
-	codeInfo := assetInfo(*asset)
 	cov := &Coverage{
-		IndexTokens:        indexTokens,
-		CodeIndexObjects:   codeInfo.Objects,
-		CodeIndexLines:     codeInfo.Lines,
-		CodeIndexBytes:     codeInfo.Bytes,
-		CodeIndexTokens:    cognitionbudget.EstimateTokensOfSize(codeInfo.Bytes),
-		CodeIndexBPETokens: estimateBPETokens(asset.Raw),
+		IndexTokens: indexTokens,
 	}
 	if facts != nil {
 		cov.ObserveFiles = facts.ManagedScope.ObserveCount
@@ -231,6 +226,16 @@ func measureCoverage(root string, set *cognition.Set, facts *volumegovernance.Fa
 		cov.TotalIndexBytes += info.Bytes
 		cov.IndexBPETokens += estimateBPETokens(formal.Raw)
 	}
+	asset := set.Volumes[cognition.ScopeCode]
+	if asset == nil {
+		return cov
+	}
+	codeInfo := assetInfo(*asset)
+	cov.CodeIndexObjects = codeInfo.Objects
+	cov.CodeIndexLines = codeInfo.Lines
+	cov.CodeIndexBytes = codeInfo.Bytes
+	cov.CodeIndexTokens = cognitionbudget.EstimateTokensOfSize(codeInfo.Bytes)
+	cov.CodeIndexBPETokens = estimateBPETokens(asset.Raw)
 	now := time.Now()
 	dirOK := map[string]bool{}
 	seen := make(map[string]struct{}, len(asset.Objects))
@@ -494,6 +499,9 @@ func guideProjection(guide any) (commands map[string]string, stop map[string]str
 func (s Snapshot) String() string {
 	if s.Error != "" {
 		return fmt.Sprintf("%s: %s", s.Root, s.Error)
+	}
+	if s.Facts == nil {
+		return fmt.Sprintf("%s: unavailable", s.Root)
 	}
 	return fmt.Sprintf("%s: %s aligned=%v", s.Root, s.Facts.Result, s.Facts.GovernanceAligned)
 }

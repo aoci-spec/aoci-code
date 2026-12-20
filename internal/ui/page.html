@@ -267,10 +267,19 @@
   }
   function showCopyResult(ok, button){
     if (!button) return;
-    const was = button.textContent;
+    if (!button.dataset) button.dataset = {};
+    if (!button.dataset.origLabel) button.dataset.origLabel = button.textContent;
+    if (button._copyTimer) clearTimeout(button._copyTimer);
     button.textContent = ok ? t("ui.page.copied") : t("ui.page.copy_failed");
-    if (button.classList) button.classList.add(ok ? "done" : "fail");
-    setTimeout(() => { button.textContent = was; if (button.classList) button.classList.remove("done", "fail"); }, ok ? 1400 : 3200);
+    if (button.classList) { button.classList.remove("done", "fail"); button.classList.add(ok ? "done" : "fail"); }
+    button._copyTimer = setTimeout(() => {
+      if (button.dataset && button.dataset.origLabel) {
+        button.textContent = button.dataset.origLabel;
+        delete button.dataset.origLabel;
+      }
+      button._copyTimer = null;
+      if (button.classList) button.classList.remove("done", "fail");
+    }, ok ? 1400 : 3200);
   }
 
   function setLocale(next){ locale = next; store.set("aoci.locale", next); document.documentElement.lang = next; document.title = t("ui.page.title"); renderChrome(); renderAll(); }
@@ -358,7 +367,13 @@
           typeof r.name === "string" && Number.isInteger(r.running) && r.running >= 0)) return;
       repos = next;
     } catch(e){ return; }
-    if (!current || !repos.some(r => r.root === current)) current = repos.length ? repos[0].root : null;
+    if (!current || !repos.some(r => r.root === current)) {
+      const nextRoot = repos.length ? repos[0].root : null;
+      if (nextRoot !== current) {
+        current = nextRoot;
+        etag = ""; snap = null; rawCache = new Map();
+      }
+    }
   }
   let lastTick = "";
   function renderTick(text){ if (text !== undefined) lastTick = text; const st = $("stats"); const el = st && st.querySelector ? st.querySelector(".tick") : null; if (el) el.textContent = lastTick; }
@@ -388,30 +403,33 @@
     const st = $("stats"); if (!st) return;
     if (!snap){ st.innerHTML = ""; return; }
     const f = snap.facts || {}, b = f.budget || {}, c = snap.chunk_plan || {}, code = (snap.assets||{}).code || {}, cov = snap.coverage, d = f.database_cognition || {};
+    const hasFacts = !!(snap.facts && !snap.error);
     const budgetTokens = c.estimated_tokens ?? b.whole_index_tokens ?? 0;
     const bpeIdxTokens = (cov && cov.index_bpe_tokens > 0) ? cov.index_bpe_tokens : budgetTokens;
     const bpeSrcTokens = (cov && cov.estimated_bpe_tokens > 0) ? cov.estimated_bpe_tokens : (cov ? cov.estimated_tokens : 0);
-    const tokenRatio = (cov && cov.token_ratio > 0) ? cov.token_ratio : (cov ? cov.ratio : 0);
-    const lineRatio = (cov && cov.line_ratio > 0) ? cov.line_ratio : 0;
-    const entryLineRatio = (cov && cov.entry_line_ratio > 0) ? cov.entry_line_ratio : 0;
+    const hasCodeCoverage = !!(cov && cov.files > 0);
+    const tokenRatio = hasCodeCoverage ? (cov.token_ratio || 0) : 0;
+    const tokenRatioLabel = hasCodeCoverage ? (tokenRatio > 0 ? `${tokenRatio} : 1` : "< 0.1 : 1") : "—";
+    const lineRatio = (hasCodeCoverage && cov.line_ratio > 0) ? cov.line_ratio : 0;
+    const entryLineRatio = (hasCodeCoverage && cov.entry_line_ratio > 0) ? cov.entry_line_ratio : 0;
     const totalLines = (cov && cov.total_index_lines > 0) ? cov.total_index_lines : (code.lines || 0);
     const totalBytes = (cov && cov.total_index_bytes > 0) ? cov.total_index_bytes : (c.body_utf8_bytes || code.bytes || 0);
-    const cls = b.status === "healthy" ? "" : (budgetTokens > (b.max_tokens||Infinity) ? "bad" : "warn");
-    const gov = f.governance_aligned ? "ok" : (f.result === "blocked" ? "bad" : "warn");
+    const cls = !hasFacts ? "" : (b.status === "healthy" ? "" : (budgetTokens > (b.max_tokens||Infinity) ? "bad" : "warn"));
+    const gov = f.governance_aligned ? "ok" : ((f.result === "blocked" || snap.error) ? "bad" : "warn");
 
-    const ratioCard = cov ? `<div class="kpi accent">
+    const ratioCard = hasCodeCoverage ? `<div class="kpi accent">
       <div class="kpi-head"><span class="kpi-lbl">${esc(t("ui.page.token_ratio"))}</span>${lineRatio ? `<span class="pill accent" title="${esc(t("ui.page.line_ratio_hint", entryLineRatio))}">${esc(t("ui.page.line_ratio"))} ${esc(lineRatio)} : 1</span>` : ""}</div>
-      <div class="kpi-main" title="${esc(t("ui.page.token_ratio_hint"))}"><span class="kpi-val">${esc(tokenRatio)} : 1</span></div>
+      <div class="kpi-main" title="${esc(t("ui.page.token_ratio_hint"))}"><span class="kpi-val">${esc(tokenRatioLabel)}</span></div>
       <div class="kpi-sub"><span><b>${esc(fmtTokens(bpeSrcTokens))}</b> → <b>${esc(fmtTokens(cov.code_index_bpe_tokens || bpeIdxTokens))}</b> tokens</span>${entryLineRatio ? `<span>· <b>${esc(entryLineRatio)}</b> ${esc(t("ui.page.cov_lines_small","").trim())} / Entry</span>` : ""}</div>
-    </div>` : `<div class="kpi"><div class="kpi-head"><span class="kpi-lbl">${esc(t("ui.page.ratio"))}</span></div><div class="kpi-val">—</div></div>`;
+    </div>` : `<div class="kpi"><div class="kpi-head"><span class="kpi-lbl">${esc(t("ui.page.token_ratio"))}</span></div><div class="kpi-val">—</div></div>`;
 
-    const indexCard = `<div class="kpi">
+    const indexCard = hasFacts ? `<div class="kpi">
       <div class="kpi-head"><span class="kpi-lbl">${esc(t("ui.page.index_label"))}</span><span class="pill">${esc(t("ui.page.stat_chunks", num(c.chunk_count), kilo(c.chunk_tokens).replace(/\.0$/, "")))}</span></div>
       <div class="kpi-main" title="${esc(t("ui.page.bpe_tokens_hint", fmtTokens(budgetTokens)))}"><span class="kpi-val ${cls}">≈ ${esc(fmtTokens(bpeIdxTokens))}</span><span class="dim" style="font-size:13px">tokens</span></div>
       <div class="kpi-sub"><span><b>${esc(t("ui.page.stat_objects", num(c.entry_count ?? f.code_entry_count)))}</b></span><span>· ${esc(t("ui.page.index_total_lines", num(totalLines)))}</span><span>· ${esc(t("ui.page.stat_size", kib(totalBytes)))}</span></div>
-    </div>`;
+    </div>` : `<div class="kpi"><div class="kpi-head"><span class="kpi-lbl">${esc(t("ui.page.index_label"))}</span></div><div class="kpi-val">—</div></div>`;
 
-    const coveredCard = cov ? `<div class="kpi" title="${esc(t("ui.page.cov_hint"))}">
+    const coveredCard = hasCodeCoverage ? `<div class="kpi" title="${esc(t("ui.page.cov_hint"))}">
       <div class="kpi-head"><span class="kpi-lbl">${esc(t("ui.page.cov_label"))}</span>${cov.observe_files ? `<span class="pill">${esc(t("ui.page.observe_note", num(cov.observe_files)))}</span>` : ""}</div>
       <div class="kpi-main"><span class="kpi-val">${esc(lines(cov.lines))}</span></div>
       <div class="kpi-sub"><span><b>${esc(t("ui.page.cov_files", num(cov.files)))}</b></span><span>· ≈ <b>${esc(fmtTokens(bpeSrcTokens))}</b> tokens</span>${cov.unreadable ? `<span class="warn">· ${esc(t("ui.page.cov_unreadable", num(cov.unreadable)))}</span>` : ""}</div>
@@ -420,7 +438,7 @@
     const govCard = `<div class="kpi">
       <div class="kpi-head"><span class="kpi-lbl">${esc(t("ui.page.governance"))}</span><span class="tick"></span></div>
       <div class="kpi-main"><span class="pill ${gov}" style="font-size:14px;padding:4px 12px">${esc(f.result || snap.error || "-")}</span></div>
-      <div class="kpi-sub"><span>${esc(t("ui.page.db_label"))}: ${d.configured_sources ? `<b>${esc(t("ui.page.db_tables", num(d.evidence_table_count)))}</b>` : `<span class="faint">${esc(t("ui.page.db_none"))}</span>`}</span><span>· ${esc(t("ui.page.budget_tokens_note", fmtTokens(budgetTokens)))}</span></div>
+      <div class="kpi-sub"><span>${esc(t("ui.page.db_label"))}: ${d.configured_sources ? `<b>${esc(t("ui.page.db_tables", num(d.evidence_table_count)))}</b>` : `<span class="faint">${esc(t("ui.page.db_none"))}</span>`}</span>${hasFacts ? `<span>· ${esc(t("ui.page.budget_tokens_note", fmtTokens(budgetTokens)))}</span>` : ""}</div>
     </div>`;
 
     st.innerHTML = ratioCard + indexCard + coveredCard + govCard;
@@ -501,8 +519,8 @@
   $("copy-all").onclick = async () => {
     const target = present("all") ? "all" : asset;
     if (!present(target)) return;
-    const root = current, selected = asset, cache = rawCache;
-    const isCurrent = () => root === current && selected === asset && cache === rawCache;
+    const root = current;
+    const isCurrent = () => root === current;
     let text;
     try { text = await rawText(target); }
     catch(e){ if (isCurrent()) showCopyResult(false, $("copy-all")); return; }
@@ -552,19 +570,22 @@
       const p = row.entries > 0 ? Math.round(100 * row.s_present / row.entries) : 0;
       return `<div class="dist-row"><span>${esc(lbl)}</span><div class="dist-track"><div class="dist-fill" style="width:${p}%"></div></div><span style="text-align:right">${row.s_present}/${row.entries}</span></div>`;
     }).join("")}</div>` : "";
-    const tokenRatio = (cov && cov.token_ratio > 0) ? cov.token_ratio : (cov ? cov.ratio : 0);
+    const hasFacts = !!(snap.facts && !snap.error);
+    const hasCodeCoverage = !!(cov && cov.files > 0);
+    const tokenRatioLabel = hasCodeCoverage ? (cov.token_ratio > 0 ? `${cov.token_ratio} : 1` : "< 0.1 : 1") : "—";
+    const idText = snap.composite_identity ? `${snap.composite_identity.slice(0,24)}…` : "—";
     st.innerHTML = `
       <dl class="kv">
         <dt>${esc(t("ui.page.repository"))}</dt><dd class="mono">${esc(snap.root||"")}</dd>
         <dt>${esc(t("ui.page.governance"))}</dt><dd><span class="tag ${cls}">${esc(f.result||snap.error||"-")}</span></dd>
-        <dt>${esc(t("ui.page.composite_identity"))}</dt><dd class="mono faint">${esc((snap.composite_identity||"").slice(0,24))}…</dd>
-        <dt>${esc(t("ui.page.objects"))}</dt><dd>${num(f.code_entry_count)} / ${num(f.code_source_count)} <span class="faint">${esc(t("ui.page.sources"))}</span></dd>
+        <dt>${esc(t("ui.page.composite_identity"))}</dt><dd class="mono faint">${esc(idText)}</dd>
+        ${hasFacts ? `<dt>${esc(t("ui.page.objects"))}</dt><dd>${num(f.code_entry_count)} / ${num(f.code_source_count)} <span class="faint">${esc(t("ui.page.sources"))}</span></dd>
         <dt>${esc(t("ui.page.tokens"))}</dt><dd>${num(b.whole_index_tokens)} / ${num(b.max_tokens)} <span class="faint">${esc(b.status||"")}</span>
             <div class="bar ${b.status==="healthy"?"":"warn"}"><i style="width:${pct}%"></i></div></dd>
-        <dt>${esc(t("ui.page.chunks"))}</dt><dd>${num(c.chunk_count)} × ${num(c.chunk_tokens)}</dd>
-        ${cov ? `<dt>${esc(t("ui.page.token_ratio"))}</dt><dd title="${esc(t("ui.page.token_ratio_hint"))}"><b>${esc(tokenRatio)} : 1</b> <span class="faint">(${esc(fmtTokens(cov.estimated_bpe_tokens || cov.estimated_tokens))} → ${esc(fmtTokens(cov.code_index_bpe_tokens || cov.index_tokens))})</span></dd>
+        <dt>${esc(t("ui.page.chunks"))}</dt><dd>${num(c.chunk_count)} × ${num(c.chunk_tokens)}</dd>` : ""}
+        ${hasCodeCoverage ? `<dt>${esc(t("ui.page.token_ratio"))}</dt><dd title="${esc(t("ui.page.token_ratio_hint"))}"><b>${esc(tokenRatioLabel)}</b> <span class="faint">(${esc(fmtTokens(cov.estimated_bpe_tokens || cov.estimated_tokens))} → ${esc(fmtTokens(cov.code_index_bpe_tokens || cov.index_tokens))})</span></dd>
         ${cov.line_ratio ? `<dt>${esc(t("ui.page.line_ratio"))}</dt><dd title="${esc(t("ui.page.line_ratio_hint", cov.entry_line_ratio))}"><b>${esc(cov.line_ratio)} : 1</b> <span class="faint">(${num(cov.lines)} → ${num(cov.code_index_lines)})</span></dd>` : ""}` : ""}
-        <dt>${esc(t("ui.page.scope_dist"))}</dt><dd class="dim">${num(ms.index_count)} / ${num(ms.observe_count)} / ${num(ms.exclude_count)}${scopeBar}</dd>
+        ${hasFacts ? `<dt>${esc(t("ui.page.scope_dist"))}</dt><dd class="dim">${num(ms.index_count)} / ${num(ms.observe_count)} / ${num(ms.exclude_count)}${scopeBar}</dd>` : ""}
         ${distHTML ? `<dt>${esc(t("ui.page.importance_dist"))}</dt><dd>${distHTML}</dd>` : ""}
         <dt>${esc(t("ui.page.database_index"))}</dt><dd>${d.configured_sources ? `${num(d.configured_sources)} ${esc(t("ui.page.sources"))} · ${esc(t("ui.page.db_tables", num(d.evidence_table_count)))} · ${num(f.database_entry_count)}` : `<span class="faint">${esc(t("ui.page.db_none"))}</span>`}</dd>
         ${driftRow ? `<dt>${esc(t("ui.page.drift"))}</dt><dd class="warn mono">${esc(driftRow)}</dd>` : ""}
@@ -578,7 +599,7 @@
     const procs = running.length ? running.map(i =>
         `<tr><td>PID ${i.pid}</td><td class="mono">${esc((i.executable||"").split("/").pop())}${i.executable_replaced_on_disk?` <span class="warn">${esc(t("ui.page.replaced_on_disk"))}</span>`:""}</td></tr>`).join("")
       : `<tr><td colspan="2" class="faint">${esc(t("ui.page.no_running_server"))}</td></tr>`;
-    const keys = ["claude_mcp","claude_hook","codex_mcp","opencode_mcp","qoder_mcp","antigravity_mcp","agents_block"];
+    const keys = ["claude_mcp","claude_hook","codex_mcp","opencode_mcp","qoder_mcp","pi_mcp","antigravity_mcp","agents_block"];
     envEl.innerHTML = `<table class="env">${procs}` + keys.map((k, i) =>
       `<tr class="${i===0?"sep":""}"><td>${i===0?esc(t("ui.page.integrations")):""}</td><td><span class="ig ${ig[k]?"ok":"faint"}">${ig[k]?"●":"○"}</span>${esc(t("ui.page.integration."+k))}</td></tr>`).join("") + `</table>`;
   }

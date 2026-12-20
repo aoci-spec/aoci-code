@@ -78,7 +78,7 @@ func discoverRunningServersFrom(procRoot string, effectiveUID uint32) []Instance
 			// Relative --repo paths belong to the server, not this status page.
 			instance.Root = filepath.Join(cwd, instance.Root)
 		}
-		instance.Root = filepath.Clean(instance.Root)
+		instance.Root = canonicalRootPath(instance.Root)
 		instance.StartedAt = info.ModTime().UTC().Format(time.RFC3339)
 		instances = append(instances, instance)
 	}
