@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,11 +52,14 @@ func FingerprintCacheWritesEnabled() bool {
 }
 
 // DisableFingerprintCacheWrites temporarily disables cache saves in a
-// race-free, panic-safe, re-entrant scope and returns a restore callback.
+// race-free, panic-safe, re-entrant scope and returns an idempotent restore callback (T3-12).
 func DisableFingerprintCacheWrites() func() {
 	fingerprintCacheDisableDepth.Add(1)
+	var once sync.Once
 	return func() {
-		fingerprintCacheDisableDepth.Add(-1)
+		once.Do(func() {
+			fingerprintCacheDisableDepth.Add(-1)
+		})
 	}
 }
 

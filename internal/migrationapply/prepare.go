@@ -227,10 +227,23 @@ func validateRuntimeBoundary(root string, boundary *FormalPostimage) error {
 		return fmt.Errorf("migration_runtime_boundary_wrong_type")
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || sha256Hex(data) != boundary.PostSHA256 {
+	if err != nil {
 		return fmt.Errorf("migration_runtime_boundary_conflict")
 	}
-	return nil
+	if sha256Hex(data) == boundary.PostSHA256 {
+		return nil
+	}
+	if manifest, mErr := textassets.ReadManifest(); mErr == nil {
+		for _, officialLocale := range manifest.OfficialLocales {
+			if officialContent, loadErr := textassets.Load(officialLocale, textassets.TemplateAOCIGitignore); loadErr == nil && string(data) == officialContent {
+				boundary.Content = officialContent
+				boundary.PostSHA256 = sha256Hex(data)
+				boundary.ByteSize = int64(len(data))
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("migration_runtime_boundary_conflict")
 }
 
 func requireAbsent(root, relative string) error {

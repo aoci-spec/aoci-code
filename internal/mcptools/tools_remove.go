@@ -407,8 +407,12 @@ func closeSupersededRemove(root, source string, p *removePlan, objectAbsent func
 	if p.volumeMode {
 		// Volumes completion is a terminal Ledger event, as its ordinary commit
 		// writes; Legacy never required the Ledger and keeps the tolerant append.
-		if err := cognitiontxn.EnsureLedger(root, p.rc.cfg.LedgerEnabled, event); err != nil {
-			return &Fail{Code: errInternal, Msg: "remove_ledger_completion_failed: " + localeSafeWriteDetail(err.Error()),
+		ledgerErr := cognitiontxn.EnsureLedger(root, p.rc.cfg.LedgerEnabled, event)
+		if ledgerErr != nil {
+			ledgerErr = cognitiontxn.EnsureLedgerForRecovery(root, p.rc.cfg.LedgerEnabled, event)
+		}
+		if ledgerErr != nil {
+			return &Fail{Code: errInternal, Msg: "remove_ledger_completion_failed: " + localeSafeWriteDetail(ledgerErr.Error()),
 				Hint: writeMessage("remove.hint.retry_recovery")}
 		}
 	} else {

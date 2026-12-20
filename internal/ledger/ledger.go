@@ -368,11 +368,21 @@ func newEventID() string {
 // It returns (event list, corrupt line count); a missing file returns an empty list with zero corruption.
 // A positive n bounds retained events while still counting corruption across the whole file; n <= 0 reads all events.
 func Recent(root string, n int) ([]Event, int) {
-	file, err := os.Open(ledgerPath(root))
+	// T6-10: Refuse symlinks and non-regular files (e.g. FIFOs) before opening.
+	target := ledgerPath(root)
+	info, statErr := os.Lstat(target)
+	if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return []Event{}, 0
+	}
+	file, err := os.Open(target)
 	if err != nil {
 		return []Event{}, 0
 	}
 	defer file.Close()
+	opened, fstatErr := file.Stat()
+	if fstatErr != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return []Event{}, 0
+	}
 
 	var all []Event
 	next := 0

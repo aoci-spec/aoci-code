@@ -29,10 +29,6 @@ func AutoBootstrap(root string, now time.Time) (*Result, *Deferred, error) {
 	if err != nil || cfg.EffectiveAutomationMode() != config.AutomationModeAuto {
 		return nil, nil, err
 	}
-	set, err := cognition.Load(root, cfg.IndexPath)
-	if err != nil || set == nil || set.LayoutMode != cognition.LayoutVolumesV1 || set.Volumes[cognition.ScopeDatabase] != nil {
-		return nil, nil, nil
-	}
 	pending, err := Pending(root)
 	if err != nil {
 		return nil, nil, err
@@ -43,6 +39,10 @@ func AutoBootstrap(root string, now time.Time) (*Result, *Deferred, error) {
 		}
 		result, err := Resume(root, pending[0])
 		return result, nil, err
+	}
+	set, err := cognition.Load(root, cfg.IndexPath)
+	if err != nil || set == nil || set.LayoutMode != cognition.LayoutVolumesV1 || set.Volumes[cognition.ScopeDatabase] != nil {
+		return nil, nil, nil
 	}
 	preview, err := Prepare(root, now)
 	if errors.Is(err, ErrNotReady) {

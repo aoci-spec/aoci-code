@@ -418,6 +418,29 @@ func validateVolumeRemoveGuards(root string, plan *removePlan, allowTargetPostim
 	return nil
 }
 
+func revalidateVolumeRemoveOrphanUnderLock(root string, plan *removePlan) *Fail {
+	loaded, fail := loadCognitionCtx(root)
+	if fail != nil {
+		return &Fail{Code: errWriteConflict, Msg: "remove_volume_cognition_guard_unavailable"}
+	}
+	facts, orphanFail := proveVolumeOrphan(root, loaded, plan.objectRef, plan.volumeID)
+	if orphanFail != nil {
+		return orphanFail
+	}
+	finding, proofFail := proveVolumeOwnershipRepair(root, loaded.set, facts, plan.objectRef, plan.volumeID)
+	if proofFail != nil {
+		return proofFail
+	}
+	if plan.out.OwnershipRepair {
+		if finding == nil || finding.ExpectedOwner != plan.out.PreservedOwner {
+			return &Fail{Code: errWriteConflict, Msg: "remove_ownership_repair_proof_changed"}
+		}
+	} else if finding != nil {
+		return &Fail{Code: errWriteConflict, Msg: "remove_ownership_repair_proof_changed"}
+	}
+	return nil
+}
+
 func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
@@ -459,9 +482,44 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 	if guardFail := validateVolumeRemoveGuards(root, plan, true); guardFail != nil {
 		return guardFail
 	}
-	// The stale receipt goes only now, after the guards have passed and
-	// immediately before the fresh receipt takes its place, so a commit that
-	// refuses leaves the receipt where it was.
+	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
+	if !plan.resumingReceipt {
+		// Fresh removal with no existing receipt naming these targets: only
+		// delete-only settlement is permitted, BEFORE preimage verification or
+		// saving any new receipt.
+		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(plan.rc.paths.IndexPath); err != nil {
+			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", plan.rc.cfg.IndexPath), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
+		}
+		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(baselinePath); err != nil {
+			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", ".aoci/baseline.json"), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
+		}
+		// T2-01: Verify both Volume and Baseline preimages under .aoci/lock
+		// BEFORE discarding any stale receipt or persisting a new recovery receipt
+		// so a concurrent Baseline advance cannot strand an unrecoverable receipt.
+		volumePreRaw, readErr := os.ReadFile(plan.rc.paths.IndexPath)
+		if readErr != nil {
+			return &Fail{Code: errInternal, Msg: "remove_volume_read_failed"}
+		}
+		if indexTextHash(string(volumePreRaw)) != plan.indexHash {
+			return &Fail{Code: errWriteConflict, Msg: "remove_volume_third_party_conflict", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+		}
+		baselinePreRaw, baselineErr := os.ReadFile(baselinePath)
+		if baselineErr != nil {
+			return &Fail{Code: errInternal, Msg: "remove_baseline_read_failed"}
+		}
+		if indexTextHash(string(baselinePreRaw)) != plan.baselinePreSHA256 {
+			return &Fail{Code: errWriteConflict, Msg: "remove_baseline_third_party_conflict", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+		}
+		// T2-02: Re-prove orphan status and ownership-repair proof under .aoci/lock
+		// so a file restored between planning and lock acquisition is never silently
+		// removed from the Volume and Baseline.
+		if proofFail := revalidateVolumeRemoveOrphanUnderLock(root, plan); proofFail != nil {
+			return proofFail
+		}
+	}
+	// The stale receipt goes only now, after the guards, preimages, and locked
+	// orphan proof have passed and immediately before the fresh receipt takes its
+	// place, so a commit that refuses leaves the receipt where it was.
 	if plan.staleReceipt != nil {
 		if fail := discardStaleReceipt(root, source, plan); fail != nil {
 			return fail
@@ -494,17 +552,6 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 		PreservedOwner:      plan.out.PreservedOwner,
 		LedgerTransactionID: transactionID,
 	}
-	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
-	if !plan.resumingReceipt {
-		// Fresh removal with no existing receipt naming these targets: only
-		// delete-only settlement is permitted, BEFORE saving any new receipt.
-		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(plan.rc.paths.IndexPath); err != nil {
-			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", plan.rc.cfg.IndexPath), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
-		}
-		if _, err := afs.SettlePendingAtomicWriteCASDeleteOnly(baselinePath); err != nil {
-			return &Fail{Code: errWriteConflict, Msg: writeMessage("entry.batch.pending_atomic_write", ".aoci/baseline.json"), Hint: writeMessage("entry.batch.hint.pending_atomic_write"), ConflictKind: writeConflictPendingAtomicWrite}
-		}
-	}
 	if err := saveRemoveRecovery(root, recovery); err != nil {
 		return &Fail{Code: errInternal, Msg: writeMessage("remove.recovery_save_failed", localeSafeWriteDetail(err.Error()))}
 	}
@@ -522,6 +569,20 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 	}
 	volumeSHA := indexTextHash(string(volumeRaw))
 	if volumeSHA == recovery.PreIndexSHA256 {
+		if plan.resumingReceipt {
+			// Resuming a zero-write receipt: verify Baseline preimage and orphan
+			// proof under lock before mutating the Volume.
+			baselineCheckRaw, baselineCheckErr := os.ReadFile(baselinePath)
+			if baselineCheckErr != nil {
+				return &Fail{Code: errInternal, Msg: "remove_baseline_read_failed"}
+			}
+			if indexTextHash(string(baselineCheckRaw)) != recovery.BaselinePreSHA256 {
+				return &Fail{Code: errWriteConflict, Msg: "remove_baseline_third_party_conflict"}
+			}
+			if proofFail := revalidateVolumeRemoveOrphanUnderLock(root, plan); proofFail != nil {
+				return proofFail
+			}
+		}
 		if err := writeRemoveIndex(plan.rc.paths.IndexPath, []byte(recovery.VolumePostimage), recovery.PreIndexSHA256); err != nil {
 			// The receipt is the only way to finish a write that did land, so
 			// it goes only when the Volume provably still holds its preimage
@@ -539,6 +600,9 @@ func commitVolumeRemove(root, source string, plan *removePlan) *Fail {
 			return &Fail{Code: errWriteConflict, Msg: writeMessage("remove.index_write_failed", detail)}
 		}
 	} else if volumeSHA != recovery.PostIndexSHA256 {
+		if !plan.resumingReceipt {
+			_ = removeRecoveryFile(removeRecoveryPath(root, plan.objectRef))
+		}
 		return &Fail{Code: errWriteConflict, Msg: "remove_volume_third_party_conflict"}
 	}
 	baselineRaw, baselineErr := os.ReadFile(baselinePath)

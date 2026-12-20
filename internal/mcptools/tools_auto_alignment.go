@@ -2,14 +2,19 @@
 package mcptools
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/codebatch"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
+	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/curation"
 	"github.com/aoci-spec/aoci-code/internal/dbcognition"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
@@ -211,6 +216,13 @@ func reusableManagedStateForAlignment(
 	if err != nil || !slices.Equal(excluded, snap.curationExclusions) {
 		return nil, ""
 	}
+	if snap.treeStateSHA256 == "" {
+		return nil, ""
+	}
+	liveTreeSHA, ok := snapshotRepoTreeDigest(root, snap.treeSkipDirs)
+	if !ok || liveTreeSHA != snap.treeStateSHA256 {
+		return nil, ""
+	}
 	// Verify every business source file in the committed snapshot still matches
 	// disk (regular file, unchanged raw digest/size) without running Git so a
 	// concurrent external source edit between commit and alignment forces a
@@ -236,6 +248,148 @@ func reusableManagedStateForAlignment(
 	rebound := *snap.managed
 	rebound.Baseline = state
 	return &rebound, snap.businessSourceSHA256
+}
+
+const alignmentTreeMaxEntries = 65536
+
+func buildAlignmentTreeSkipDirs(cfg *config.Config, snapshot map[string]baseline.Fingerprint) map[string]bool {
+	skip := map[string]bool{}
+	if cfg == nil {
+		return skip
+	}
+	snapshotComponents := map[string]bool{}
+	snapshotRootDirs := map[string]bool{}
+	for rel := range snapshot {
+		parts := strings.Split(rel, "/")
+		if len(parts) > 1 {
+			snapshotRootDirs[parts[0]] = true
+		}
+		for _, part := range parts[:max(0, len(parts)-1)] {
+			snapshotComponents[part] = true
+		}
+	}
+	for _, name := range cfg.ExcludeDirs {
+		name = strings.TrimSpace(name)
+		if name == "" || strings.ContainsAny(name, `/\`) || snapshotComponents[name] {
+			continue
+		}
+		skip["any:"+name] = true
+	}
+	for _, name := range cfg.ExcludeRootDirs {
+		name = strings.TrimSpace(name)
+		if name == "" || strings.ContainsAny(name, `/\`) || snapshotRootDirs[name] {
+			continue
+		}
+		skip["root:"+name] = true
+	}
+	return skip
+}
+
+// snapshotRepoTreeDigest hashes the repository's directory membership (entry
+// names and file types), ignore/submodule manifests (.gitignore, .gitmodules),
+// and Git index/HEAD metadata via pure filesystem reads (zero git subprocesses)
+// so alignment reuse detects files, directories, ignore rules, or submodules
+// created or altered between commit unlock and alignment lock.
+func snapshotRepoTreeDigest(root string, skipDirs map[string]bool) (string, bool) {
+	h := sha256.New()
+	writeField := func(tag, val string) {
+		fmt.Fprintf(h, "%s:%d:%s\n", tag, len(val), val)
+	}
+	hashGitDirOrFile := func(relLabel, gitAbs string) bool {
+		info, err := os.Lstat(gitAbs)
+		if err != nil {
+			if os.IsNotExist(err) {
+				writeField("git_absent", relLabel)
+				return true
+			}
+			return false
+		}
+		writeField("git_mode", relLabel+"|"+info.Mode().Type().String())
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, linkErr := os.Readlink(gitAbs)
+			if linkErr != nil {
+				return false
+			}
+			writeField("git_link", target)
+			return true
+		}
+		if info.Mode().IsRegular() {
+			sha, ok := optionalRegularFileSHA256(gitAbs)
+			if !ok {
+				return false
+			}
+			writeField("git_file", relLabel+"|"+sha)
+			return true
+		}
+		if !info.IsDir() {
+			return true
+		}
+		for _, meta := range []string{"HEAD", "index", "packed-refs", filepath.Join("info", "exclude")} {
+			sha, ok := optionalRegularFileSHA256(filepath.Join(gitAbs, meta))
+			if !ok {
+				return false
+			}
+			writeField("git_meta", relLabel+"/"+filepath.ToSlash(meta)+"|"+sha)
+		}
+		return true
+	}
+	if !hashGitDirOrFile(".git", filepath.Join(root, ".git")) {
+		return "", false
+	}
+	visited := 0
+	var walk func(relDir, absDir string) bool
+	walk = func(relDir, absDir string) bool {
+		entries, err := os.ReadDir(absDir)
+		if err != nil {
+			return false
+		}
+		writeField("dir", relDir)
+		for _, entry := range entries {
+			visited++
+			if visited > alignmentTreeMaxEntries {
+				return false
+			}
+			name := entry.Name()
+			rel := name
+			if relDir != "" {
+				rel = relDir + "/" + name
+			}
+			entryType := entry.Type()
+			writeField("e", rel+"|"+entryType.String())
+			if name == ".aoci" && relDir == "" {
+				continue
+			}
+			if name == ".git" {
+				if relDir != "" {
+					if !hashGitDirOrFile(rel, filepath.Join(absDir, name)) {
+						return false
+					}
+				}
+				continue
+			}
+			if name == ".gitignore" || name == ".gitmodules" {
+				sha, ok := optionalRegularFileSHA256(filepath.Join(absDir, name))
+				if !ok {
+					return false
+				}
+				writeField("ctl", rel+"|"+sha)
+				continue
+			}
+			if entryType == os.ModeDir {
+				if skipDirs["any:"+name] || (relDir == "" && skipDirs["root:"+name]) {
+					continue
+				}
+				if !walk(rel, filepath.Join(absDir, name)) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if !walk("", root) {
+		return "", false
+	}
+	return hex.EncodeToString(h.Sum(nil)), true
 }
 
 func inspectCognitionVolumeAlignmentWithSemantic(

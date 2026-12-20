@@ -203,10 +203,14 @@ func (ed *BatchEditor) ReplaceForPath(relPath, oldLine, newLine string) (retErr 
 	if parsed, ok := ParseEntryLine(newLine, target.LineNo); ok {
 		parsed.RelPath = target.RelPath
 		*target = *parsed
+		ed.entriesByTrimmed[newTrimmed] = append(ed.entriesByTrimmed[newTrimmed], target)
 	} else {
-		target.FullLine = newLine
+		// T2-12: Replacing an Entry with a non-Entry line removes it from the
+		// parsed Entry universe; re-parse and rebuild lookup indexes to match Parse(Text()).
+		ed.doc, _ = Parse(ed.Text())
+		ResolveRelPaths(ed.doc, ed.repoRoot)
+		ed.rebuildIndexes()
 	}
-	ed.entriesByTrimmed[newTrimmed] = append(ed.entriesByTrimmed[newTrimmed], target)
 	ed.mutated = true
 	return nil
 }

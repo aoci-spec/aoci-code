@@ -939,16 +939,17 @@ func Abort(root string) (*Session, error) {
 		return nil, err
 	}
 	if session.TransactionState != "not_started" || session.ApprovalArtifact != "" {
-		// Allow aborting a rolled-back session that has no recorded apply
-		// result and no active pending transaction on disk.
+		// Allow aborting a rolled-back session ONLY when this session's own
+		// transaction has rolled back, has no recorded apply result, and no
+		// active pending transaction remains on disk.
 		allowAfterRollback := false
 		if session.TransactionState == "apply_pending" && session.ResultArtifact == "" {
 			if session.Operation == cognitionplan.OperationBootstrap {
-				if pending, pErr := bootstrapapply.Pending(root); pErr == nil && len(pending) == 0 && hasRolledBackBootstrap(root) {
+				if pending, pErr := bootstrapapply.Pending(root); pErr == nil && len(pending) == 0 && hasRolledBackSessionTransaction(root, session) {
 					allowAfterRollback = true
 				}
 			} else {
-				if pending, pErr := migrationapply.Pending(root); pErr == nil && len(pending) == 0 && hasRolledBackMigration(root) {
+				if pending, pErr := migrationapply.Pending(root); pErr == nil && len(pending) == 0 && hasRolledBackSessionTransaction(root, session) {
 					allowAfterRollback = true
 				}
 			}
@@ -961,9 +962,25 @@ func Abort(root string) (*Session, error) {
 	if err := os.MkdirAll(abortDir, 0o700); err != nil {
 		return nil, err
 	}
-	target := filepath.Join(abortDir, session.OnboardingSessionID+".json")
+	baseName := session.OnboardingSessionID
+	target := filepath.Join(abortDir, baseName+".json")
+	if _, statErr := os.Lstat(target); statErr == nil {
+		baseName = fmt.Sprintf("%s-%d", session.OnboardingSessionID, time.Now().UTC().UnixNano())
+		target = filepath.Join(abortDir, baseName+".json")
+	}
 	if err := os.Rename(SessionPath(root), target); err != nil {
 		return nil, err
+	}
+	// Move the aborted session's immutable artifacts directory out of the way so
+	// restarting onboarding on the same repository and editing candidates never
+	// collides with prior aborted artifacts (T4-03).
+	sessionArtifactsDir := filepath.Join(root, ".aoci", "onboarding", session.OnboardingSessionID)
+	if info, statErr := os.Lstat(sessionArtifactsDir); statErr == nil && info.IsDir() {
+		archivedArtifactsDir := filepath.Join(abortDir, baseName)
+		if _, existsErr := os.Lstat(archivedArtifactsDir); existsErr == nil {
+			archivedArtifactsDir = filepath.Join(abortDir, fmt.Sprintf("%s-%d", session.OnboardingSessionID, time.Now().UTC().UnixNano()))
+		}
+		_ = os.Rename(sessionArtifactsDir, archivedArtifactsDir)
 	}
 	session.NextAction = "aborted"
 	return session, nil
@@ -1172,28 +1189,44 @@ func ensureRuntimeBoundary(root, locale string) error {
 	return afs.AtomicCreateCAS(path, []byte(content))
 }
 
-func hasRolledBackTxDir(root, prefix string) bool {
-	entries, err := os.ReadDir(filepath.Join(root, ".aoci", "transactions"))
+func hasRolledBackSessionTransaction(root string, session *Session) bool {
+	if session == nil || session.EnvelopeArtifact == "" || session.ApprovalArtifact == "" {
+		return false
+	}
+	envelopeData, err := readArtifact(root, session.EnvelopeArtifact)
 	if err != nil {
 		return false
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), prefix) {
-			continue
-		}
-		if info, statErr := os.Lstat(filepath.Join(root, ".aoci", "transactions", entry.Name(), "rollback.json")); statErr == nil && info.Mode().IsRegular() {
-			return true
-		}
+	approvalData, err := readArtifact(root, session.ApprovalArtifact)
+	if err != nil {
+		return false
 	}
-	return false
-}
-
-func hasRolledBackBootstrap(root string) bool {
-	return hasRolledBackTxDir(root, "bootstrap-")
-}
-
-func hasRolledBackMigration(root string) bool {
-	return hasRolledBackTxDir(root, "migration-")
+	var dirName string
+	if session.Operation == cognitionplan.OperationBootstrap {
+		envelope, envErr := bootstrapapply.DecodeApplyEnvelope(envelopeData)
+		approval, appErr := bootstrapapply.DecodeApproval(approvalData)
+		if envErr != nil || appErr != nil {
+			return false
+		}
+		txID := bootstrapapply.TransactionID(envelope, approval)
+		if txID == "" {
+			return false
+		}
+		dirName = "bootstrap-" + txID
+	} else {
+		envelope, envErr := migrationapply.DecodeApplyEnvelope(envelopeData)
+		approval, appErr := migrationapply.DecodeApproval(approvalData)
+		if envErr != nil || appErr != nil {
+			return false
+		}
+		txID := migrationapply.TransactionID(envelope, approval)
+		if txID == "" {
+			return false
+		}
+		dirName = "migration-" + txID
+	}
+	info, statErr := os.Lstat(filepath.Join(root, ".aoci", "transactions", dirName, "rollback.json"))
+	return statErr == nil && info.Mode().IsRegular()
 }
 
 var _ = errors.Is

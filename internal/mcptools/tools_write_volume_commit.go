@@ -71,6 +71,8 @@ type committedManagedSnapshot struct {
 	configSHA256         string
 	curationSHA256       string
 	curationExclusions   []string
+	treeStateSHA256      string
+	treeSkipDirs         map[string]bool
 }
 
 type cognitionVolumeBatchPlan struct {
@@ -2063,6 +2065,11 @@ func captureCommittedManagedSnapshot(root string, plan *atomicBatchPlan) *commit
 	if err != nil {
 		return nil
 	}
+	skipDirs := buildAlignmentTreeSkipDirs(plan.rc.cfg, managed.Snapshot)
+	treeStateSHA256, ok := snapshotRepoTreeDigest(root, skipDirs)
+	if !ok {
+		return nil
+	}
 	return &committedManagedSnapshot{
 		managed:              managed,
 		businessSourceSHA256: plan.volumePlan.lockedBusinessSourceSHA,
@@ -2074,6 +2081,8 @@ func captureCommittedManagedSnapshot(root string, plan *atomicBatchPlan) *commit
 		configSHA256:         configSHA,
 		curationSHA256:       curationSHA,
 		curationExclusions:   excluded,
+		treeStateSHA256:      treeStateSHA256,
+		treeSkipDirs:         skipDirs,
 	}
 }
 
@@ -2766,8 +2775,8 @@ func recordRecoveredParallelSiblingApplied(root string, plan *atomicBatchPlan) s
 			return ""
 		}
 	}
-	preDoc, parseErr := index.Parse(string(recoveryAsset.Preimage))
-	if parseErr != nil {
+	preDoc, _ := index.Parse(string(recoveryAsset.Preimage))
+	if preDoc == nil {
 		return ""
 	}
 	index.ResolveRelPaths(preDoc, root)
@@ -2884,8 +2893,8 @@ func parallelAppliedMatchesOutcomes(
 	if len(earlier.Operations) == 0 {
 		// The earlier commit was a zero-write rebind: every item kept the
 		// existing Code Volume entry untouched with no removals.
-		doc, err := index.Parse(string(currentCode))
-		if err != nil {
+		doc, _ := index.Parse(string(currentCode))
+		if doc == nil {
 			return false
 		}
 		index.ResolveRelPaths(doc, root)

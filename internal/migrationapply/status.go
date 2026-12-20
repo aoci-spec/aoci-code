@@ -49,11 +49,13 @@ func Status(root, transactionID string) (*TransactionStatus, error) {
 			status.Status = machinecontract.CognitionMigrationStatusRolledBack
 			status.ActiveLayout = "legacy"
 			status.FormalComplete = false
+			status.ThirdPartyConflict = false
 			status.NextActions = []string{"none"}
 		} else if _, receiptErr := loadReceipt(absRoot, transactionID); receiptErr == nil {
 			status.Status = machinecontract.CognitionMigrationStatusApplied
 			status.ActiveLayout = "volumes"
 			status.FormalComplete = true
+			status.ThirdPartyConflict = false
 			status.NextActions = []string{"none"}
 		} else {
 			return nil, fmt.Errorf("migration_archived_transaction_has_no_terminal_receipt")

@@ -38,6 +38,8 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 )
 
@@ -197,6 +199,15 @@ func AcquireIndexLock(root string) (*Lock, error) {
 	return acquireLockWith(filepath.Join(aociDir, "lock"), DefaultLockTimeout, DefaultLockStale)
 }
 
+// AcquireLockFile acquires a file-backed cross-process lock at lockPath with
+// the given timeout and staleness threshold (T4-12).
+func AcquireLockFile(lockPath string, timeout, stale time.Duration) (*Lock, error) {
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		return nil, err
+	}
+	return acquireLockWith(lockPath, timeout, stale)
+}
+
 // acquireLockWith is the parameterized form (tests inject a short timeout or staleness threshold; production always enters through AcquireIndexLock)
 func acquireLockWith(lockPath string, timeout, stale time.Duration) (*Lock, error) {
 	// The lock's directory must exist (.aoci may not be initialized yet; MkdirAll is idempotent and harmless)
@@ -233,7 +244,7 @@ func acquireLockWith(lockPath string, timeout, stale time.Duration) (*Lock, erro
 				ownerReclaimable = true
 			}
 			if age > stale && ownerReclaimable {
-				moved, moveErr := quarantineStaleLock(lockPath, st, observedOwner)
+				moved, moveErr := quarantineStaleLock(lockPath, st, observedOwner, stale)
 				if moveErr != nil {
 					return nil, moveErr
 				}
@@ -432,6 +443,13 @@ func tryCreateLock(lockPath, token string) (bool, error) {
 	}
 	linkErr := publishPreparedLockOwner(prepared, lockPath)
 	if linkErr != nil && !os.IsExist(linkErr) && !os.IsNotExist(linkErr) {
+		// T2-11: On Windows, transient sharing violations while a concurrent
+		// writer creates/releases the lock must retry rather than degrading to
+		// a directory lock that cannot be auto-reclaimed on crash.
+		if runtime.GOOS == "windows" && strings.Contains(strings.ToLower(linkErr.Error()), "being used by another process") {
+			_ = os.Remove(prepared)
+			return false, nil
+		}
 		return publishPreparedDirectoryLock(lockPath, prepared)
 	}
 	removeErr := os.Remove(prepared)
@@ -497,6 +515,17 @@ func acquireReclaimGate(lockPath string, stale time.Duration) (func(), bool) {
 	}
 	liveness := observeOwnerLiveness(observedOwner)
 	if liveness == lockOwnerDead || (liveness == lockOwnerUnobservable && time.Since(st.ModTime()) > stale) {
+		// Serialize stale .reclaim cleanup with a per-stale-inode exclusive claim lock
+		// so two concurrent waiters can never both unlink gatePath (T2-04).
+		claimPath := staleLockTombstonePath(gatePath, st, observedOwner) + ".claim"
+		claimToken := newLockToken()
+		claimCreated, claimErr := tryCreateLock(claimPath, claimToken)
+		if claimErr != nil || !claimCreated {
+			return nil, false
+		}
+		defer func() {
+			_ = (&Lock{path: claimPath, token: claimToken}).Release()
+		}()
 		if currentInfo, statErr := os.Lstat(gatePath); statErr == nil && os.SameFile(st, currentInfo) {
 			_ = os.Remove(gatePath)
 		}
@@ -516,6 +545,7 @@ func quarantineStaleLock(
 	lockPath string,
 	observed os.FileInfo,
 	observedOwner []byte,
+	stale time.Duration,
 ) (bool, error) {
 	if observed.IsDir() {
 		sameGeneration, err := sameDirectoryLockGeneration(lockPath, observed, observedOwner)
@@ -536,7 +566,10 @@ func quarantineStaleLock(
 			StaleDirNoCAS:   true,
 		}
 	}
-	releaseGate, acquired := acquireReclaimGate(lockPath, DefaultLockStale)
+	if stale <= 0 {
+		stale = DefaultLockStale
+	}
+	releaseGate, acquired := acquireReclaimGate(lockPath, stale)
 	if !acquired {
 		return false, nil
 	}

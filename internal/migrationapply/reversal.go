@@ -350,13 +350,19 @@ func ReversalStatus(root, transactionID string) (*TransactionStatus, error) {
 	}
 	status.ThirdPartyConflict = conflict
 	status.FormalComplete = rootState == cognitiontxn.StatePostimage && baselineState == cognitiontxn.StatePostimage && allMoved
-	if conflict {
+	if !active {
+		if result, resErr := loadResultAt(reversalResultPath(absRoot, transactionID), transactionID); resErr == nil && result.Status == machinecontract.CognitionMigrationStatusReversed {
+			status.Status = machinecontract.CognitionMigrationStatusReversed
+			status.ActiveLayout = "legacy"
+			status.FormalComplete = true
+			status.ThirdPartyConflict = false
+			status.NextActions = []string{"none"}
+		} else {
+			return nil, fmt.Errorf("migration_reversal_archived_transaction_has_no_terminal_receipt")
+		}
+	} else if conflict {
 		status.Status = machinecontract.CognitionMigrationStatusRecoveryConflict
 		status.NextActions = []string{"resolve_third_party_conflict"}
-	} else if !active {
-		status.Status = machinecontract.CognitionMigrationStatusReversed
-		status.ActiveLayout = "legacy"
-		status.NextActions = []string{"none"}
 	} else if status.ActiveLayout == "legacy" {
 		status.Status = machinecontract.CognitionMigrationStatusRecoveryRequiredLegacy
 	}
@@ -479,11 +485,18 @@ func advanceReversal(root string, intent *reversalRecovery, resuming bool) (*App
 	if err := migrationFault("before_reversal_ledger"); err != nil {
 		return nil, err
 	}
-	if err := cognitiontxn.EnsureLedger(root, cfg != nil && cfg.LedgerEnabled, ledger.Event{Op: "cognition_migration_reversal", Source: ledger.SourceHuman,
-		Result: ledger.ResultOK, AppliedCount: 2, RecoveredCount: len(recovered), RecoveryTransactionID: intent.TransactionID,
-		PreIndexSHA256: intent.Envelope.Root.PostSHA256, PostIndexSHA256: intent.Envelope.Snapshot.LegacySHA256,
-		BaselineSHA256: intent.Envelope.Snapshot.BaselineSHA256, IndexSHA256: intent.Envelope.Snapshot.LegacySHA256}); err != nil {
-		return nil, err
+	if cfg != nil && cfg.LedgerEnabled {
+		event := ledger.Event{Op: "cognition_migration_reversal", Source: ledger.SourceHuman,
+			Result: ledger.ResultOK, AppliedCount: 2, RecoveredCount: len(recovered), RecoveryTransactionID: intent.TransactionID,
+			PreIndexSHA256: intent.Envelope.Root.PostSHA256, PostIndexSHA256: intent.Envelope.Snapshot.LegacySHA256,
+			BaselineSHA256: intent.Envelope.Snapshot.BaselineSHA256, IndexSHA256: intent.Envelope.Snapshot.LegacySHA256}
+		ledgerErr := cognitiontxn.EnsureLedger(root, true, event)
+		if resuming && ledgerErr != nil {
+			ledgerErr = cognitiontxn.EnsureLedgerForRecovery(root, true, event)
+		}
+		if ledgerErr != nil {
+			return nil, ledgerErr
+		}
 	}
 	if err := migrationFault("after_reversal_ledger"); err != nil {
 		return nil, err

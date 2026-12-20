@@ -224,7 +224,7 @@ func TestLateStaleWaiterCannotQuarantineReplacementLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	moved, err := quarantineStaleLock(p, observed, observedOwner)
+	moved, err := quarantineStaleLock(p, observed, observedOwner, DefaultLockStale)
 	if err != nil || !moved {
 		t.Fatalf("首个等待者应隔离旧锁: moved=%v err=%v", moved, err)
 	}
@@ -232,7 +232,7 @@ func TestLateStaleWaiterCannotQuarantineReplacementLock(t *testing.T) {
 		t.Fatalf("创建替代锁失败: created=%v err=%v", created, err)
 	}
 
-	moved, err = quarantineStaleLock(p, observed, observedOwner)
+	moved, err = quarantineStaleLock(p, observed, observedOwner, DefaultLockStale)
 	if err != nil || moved {
 		t.Fatalf("晚到等待者不得移动替代锁: moved=%v err=%v", moved, err)
 	}
@@ -271,7 +271,7 @@ func TestDirectoryLateStaleWaiterCannotQuarantineReplacementLock(t *testing.T) {
 	}, 1)
 	go func() {
 		<-startLateWaiter
-		moved, quarantineErr := quarantineStaleLock(p, observed, observedOwner)
+		moved, quarantineErr := quarantineStaleLock(p, observed, observedOwner, DefaultLockStale)
 		result <- struct {
 			moved bool
 			err   error
@@ -316,7 +316,7 @@ func TestStaleDirectoryLockRecoveryFailsClosed(t *testing.T) {
 	if err != nil || !stable || observed == nil || !observed.IsDir() {
 		t.Fatalf("观察目录锁失败: stable=%v observed=%v err=%v", stable, observed, err)
 	}
-	moved, err := quarantineStaleLock(p, observed, owner)
+	moved, err := quarantineStaleLock(p, observed, owner, DefaultLockStale)
 	if moved || !errors.Is(err, ErrLockTimeout) {
 		t.Fatalf("无法原子证明目录代次时必须fail-closed: moved=%v err=%v", moved, err)
 	}
@@ -355,7 +355,7 @@ func TestStaleLockQuarantineCrashCanBeCompleted(t *testing.T) {
 		t.Fatalf("模拟恢复者发布tombstone失败: %v", err)
 	}
 
-	moved, err := quarantineStaleLock(p, observed, owner)
+	moved, err := quarantineStaleLock(p, observed, owner, DefaultLockStale)
 	if err != nil || !moved {
 		t.Fatalf("后继恢复者应接力完成canonical删除: moved=%v err=%v", moved, err)
 	}

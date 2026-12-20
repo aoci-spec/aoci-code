@@ -492,6 +492,15 @@ func archiveRecovery(root string, intent *RecoveryIntent) error {
 	return nil
 }
 
+// TransactionID returns the deterministic transaction identifier bound to an
+// envelope and its approval.
+func TransactionID(envelope *ApplyEnvelope, approval *Approval) string {
+	if envelope == nil || approval == nil {
+		return ""
+	}
+	return transactionIdentity(envelope, approval)
+}
+
 func transactionIdentity(envelope *ApplyEnvelope, approval *Approval) string {
 	return sha256Hex([]byte("cognition-bootstrap-transaction/v1\n" + envelope.EnvelopeDigest + "\n" + approval.ApprovalDigest + "\n"))
 }

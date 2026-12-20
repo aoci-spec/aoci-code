@@ -274,7 +274,7 @@ func AtomicCreateCASMode(targetPath string, data []byte, mode os.FileMode) error
 	if err := validateAtomicCreateTarget(absTarget); err != nil {
 		return err
 	}
-	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, 0)
+	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, DefaultLockStale)
 	if err != nil {
 		return fmt.Errorf("获取原子创建互斥锁失败: %w", err)
 	}
@@ -348,7 +348,7 @@ func AtomicMoveCAS(sourcePath, recoveryPath, expectedSHA256 string) error {
 		}
 		return fmt.Errorf("%w: recovery target exists", ErrAtomicCreateConflict)
 	}
-	lock, err := acquireLockWith(atomicCASLockPath(absSource), DefaultLockTimeout, 0)
+	lock, err := acquireLockWith(atomicCASLockPath(absSource), DefaultLockTimeout, DefaultLockStale)
 	if err != nil {
 		return err
 	}
@@ -434,7 +434,7 @@ func AtomicWriteCAS(targetPath string, data []byte, expectedSHA256 string) error
 		return &atomicCASOperationError{"resolve_target", fmt.Errorf("解析CAS目标路径失败: %w", err)}
 	}
 	lockPath := atomicCASLockPath(absTarget)
-	lock, err := acquireLockWith(lockPath, atomicCASLockTimeout, 0)
+	lock, err := acquireLockWith(lockPath, atomicCASLockTimeout, DefaultLockStale)
 	if err != nil {
 		return &atomicCASOperationError{"acquire_lock", fmt.Errorf("获取CAS互斥锁失败: %w", err)}
 	}
@@ -524,7 +524,7 @@ func RecoverAtomicWriteCAS(targetPath string) error {
 	if err != nil {
 		return err
 	}
-	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, 0)
+	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, DefaultLockStale)
 	if err != nil {
 		return fmt.Errorf("获取CAS互斥锁失败: %w", err)
 	}
@@ -552,7 +552,7 @@ func SettlePendingAtomicWriteCASDeleteOnly(targetPath string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, 0)
+	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, DefaultLockStale)
 	if err != nil {
 		return 0, fmt.Errorf("获取CAS互斥锁失败: %w", err)
 	}

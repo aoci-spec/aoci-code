@@ -384,9 +384,42 @@ func normalizeAtomicRecoveryItems(items []AtomicUpdateItem) ([]normalizedAtomicI
 		normalized = append(normalized, normalizedAtomicItem{
 			rel: rel, objectRef: objectRef, newEntry: item.NewEntry, sourceSHA256: item.SourceSHA256,
 			candidateID: item.CandidateID, batchID: item.BatchID, originalCandidateIndex: indexPosition + 1,
+			remove: item.Remove,
 		})
 	}
 	return normalized, nil
+}
+
+// resolveActiveBatchRecoveryKey checks baseKey first and then scans active
+// entries-<baseKey>-g<n>.json receipts (T2-08) so generation-bumped batches
+// are found by UpdateEntriesAtomicRecoveryPending and CompleteUpdateEntriesAtomicRecovery.
+func resolveActiveBatchRecoveryKey(root, baseKey string) (string, *atomicBatchRecovery, error) {
+	if recovery, err := loadAtomicBatchRecovery(root, baseKey); err == nil {
+		return baseKey, recovery, nil
+	} else if !os.IsNotExist(err) {
+		return baseKey, nil, err
+	}
+	prefix := "entries-" + baseKey + "-g"
+	entries, err := os.ReadDir(filepath.Join(root, ".aoci", "transactions"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return baseKey, nil, os.ErrNotExist
+		}
+		return baseKey, nil, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		genKey := strings.TrimSuffix(strings.TrimPrefix(name, "entries-"), ".json")
+		recovery, loadErr := loadAtomicBatchRecovery(root, genKey)
+		if loadErr != nil {
+			return genKey, nil, loadErr
+		}
+		return genKey, recovery, nil
+	}
+	return baseKey, nil, os.ErrNotExist
 }
 
 // UpdateEntriesAtomicRecoveryPending checks whether the current batch still has a complete, verifiable recovery receipt.
@@ -396,7 +429,7 @@ func UpdateEntriesAtomicRecoveryPending(root string, items []AtomicUpdateItem) (
 	if err != nil {
 		return false, err
 	}
-	_, err = loadAtomicBatchRecovery(root, atomicBatchKey(normalized))
+	_, _, err = resolveActiveBatchRecoveryKey(root, atomicBatchKey(normalized))
 	if os.IsNotExist(err) {
 		return false, nil
 	}
@@ -413,8 +446,8 @@ func CompleteUpdateEntriesAtomicRecovery(root string, items []AtomicUpdateItem) 
 	if err != nil {
 		return err
 	}
-	batchKey := atomicBatchKey(normalized)
-	if recovery, err := loadAtomicBatchRecovery(root, batchKey); err == nil && (recovery.Version == 2 || recovery.Version == 3 || recovery.Version == 4) {
+	batchKey, recovery, err := resolveActiveBatchRecoveryKey(root, atomicBatchKey(normalized))
+	if err == nil && (recovery.Version == 2 || recovery.Version == 3 || recovery.Version == 4) {
 		_, _, archiveErr := archiveAtomicBatchRecoveryByKey(root, batchKey)
 		return archiveErr
 	}

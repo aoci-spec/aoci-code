@@ -122,7 +122,11 @@ func runVerify(
 		}
 	}
 
-	cfg, err := config.Load(root)
+	if buildCLIGenerationNotice(root) != nil {
+		defer baseline.DisableFingerprintCacheWrites()()
+	}
+
+	cfg, err := config.LoadReadOnly(root)
 	if err != nil {
 		return &ExitError{
 			Code: ExitConfig,
@@ -265,33 +269,35 @@ func runVerify(
 
 	human := renderVerifyHuman(report)
 
-	if historyDir, err := afs.EnsureDirInRoot(
-		root,
-		".aoci/verify_history",
-		0o755,
-	); err == nil {
-		filename := time.Now().
-			UTC().
-			Format("20060102T150405Z") +
-			".txt"
+	if report.GenerationNotice == nil {
+		if historyDir, err := afs.EnsureDirInRoot(
+			root,
+			".aoci/verify_history",
+			0o755,
+		); err == nil {
+			filename := time.Now().
+				UTC().
+				Format("20060102T150405Z") +
+				".txt"
 
-		if writeErr := afs.AtomicWrite(
-			filepath.Join(
-				historyDir,
-				filename,
-			),
-			[]byte(human),
-		); writeErr != nil {
+			if writeErr := afs.AtomicWrite(
+				filepath.Join(
+					historyDir,
+					filename,
+				),
+				[]byte(human),
+			); writeErr != nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), cliMessage(
+					"verify.history_write_warning",
+					localeSafeCLIDetail(writeErr.Error()),
+				))
+			}
+		} else {
 			fmt.Fprintln(cmd.ErrOrStderr(), cliMessage(
-				"verify.history_write_warning",
-				localeSafeCLIDetail(writeErr.Error()),
+				"verify.history_mkdir_warning",
+				localeSafeCLIDetail(err.Error()),
 			))
 		}
-	} else {
-		fmt.Fprintln(cmd.ErrOrStderr(), cliMessage(
-			"verify.history_mkdir_warning",
-			localeSafeCLIDetail(err.Error()),
-		))
 	}
 
 	unresolved := verifyUnresolvedDriftCount(report)
@@ -302,19 +308,21 @@ func runVerify(
 	}
 
 	passed := exitCode == ExitOK
-	ledger.Append(
-		root,
-		cfg.LedgerEnabled,
-		ledger.Event{
-			Op:          "verify",
-			PathsCount:  diskFiles,
-			DurationMs:  time.Since(start).Milliseconds(),
-			DriftWarned: unresolved > 0,
-			Source:      ledger.SourceHuman,
-			ExitCode:    &exitCode,
-			CheckPassed: &passed,
-		},
-	)
+	if report.GenerationNotice == nil {
+		ledger.Append(
+			root,
+			cfg.LedgerEnabled,
+			ledger.Event{
+				Op:          "verify",
+				PathsCount:  diskFiles,
+				DurationMs:  time.Since(start).Milliseconds(),
+				DriftWarned: unresolved > 0,
+				Source:      ledger.SourceHuman,
+				ExitCode:    &exitCode,
+				CheckPassed: &passed,
+			},
+		)
+	}
 
 	if flagJSON {
 		encoder := json.NewEncoder(
@@ -385,8 +393,10 @@ func renderVolumeVerify(cmd *cobra.Command, root string, paths config.Paths, cfg
 		humanText.WriteByte('\n')
 	}
 	human := humanText.String()
-	if historyDir, err := afs.EnsureDirInRoot(root, ".aoci/verify_history", 0o755); err == nil {
-		_ = afs.AtomicWrite(filepath.Join(historyDir, time.Now().UTC().Format("20060102T150405Z")+".txt"), []byte(human))
+	if report.GenerationNotice == nil {
+		if historyDir, err := afs.EnsureDirInRoot(root, ".aoci/verify_history", 0o755); err == nil {
+			_ = afs.AtomicWrite(filepath.Join(historyDir, time.Now().UTC().Format("20060102T150405Z")+".txt"), []byte(human))
+		}
 	}
 	exitCode := ExitOK
 	if !report.GovernanceAligned {
@@ -394,9 +404,11 @@ func renderVolumeVerify(cmd *cobra.Command, root string, paths config.Paths, cfg
 	}
 	// result says verify ran; check_passed is its verdict (#150).
 	passed := exitCode == ExitOK
-	ledger.Append(root, cfg.LedgerEnabled, ledger.Event{Op: "verify", DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceHuman,
-		EntryCount: volumeObjectCount(set), ExitCode: &exitCode,
-		GovernanceResult: facts.Result, NextAction: facts.NextRequiredAction, CheckPassed: &passed})
+	if report.GenerationNotice == nil {
+		ledger.Append(root, cfg.LedgerEnabled, ledger.Event{Op: "verify", DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceHuman,
+			EntryCount: volumeObjectCount(set), ExitCode: &exitCode,
+			GovernanceResult: facts.Result, NextAction: facts.NextRequiredAction, CheckPassed: &passed})
+	}
 	if flagJSON {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
 		if err != nil {

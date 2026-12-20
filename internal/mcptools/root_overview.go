@@ -487,7 +487,11 @@ func completeRootOverviewLocked(root, source string, resuming bool) (progress ro
 		RecoveryTransactionID: receipt.LedgerTransactionID, PreIndexSHA256: receipt.PreRootSHA256,
 		PostIndexSHA256: receipt.PostRootSHA256, IndexSHA256: receipt.PostRootSHA256, BaselineSHA256: receipt.BaselinePostSHA256}
 	if loaded.cfg.LedgerEnabled {
-		if err := cognitiontxn.EnsureLedger(root, true, event); err != nil {
+		ledgerErr := cognitiontxn.EnsureLedger(root, true, event)
+		if ledgerErr != nil {
+			ledgerErr = cognitiontxn.EnsureLedgerForRecovery(root, true, event)
+		}
+		if ledgerErr != nil {
 			return progress, &Fail{Code: errInternal, Msg: "root_overview_ledger_completion_failed"}
 		}
 	}

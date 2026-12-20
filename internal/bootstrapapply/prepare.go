@@ -117,8 +117,25 @@ func Prepare(repositoryRoot string, request *ApplyRequest) (*ApplyEnvelope, erro
 			return nil, fmt.Errorf("bootstrap_runtime_gitignore_wrong_type")
 		}
 		data, readErr := os.ReadFile(filepath.Join(root, ".aoci", ".gitignore"))
-		if readErr != nil || sha256Hex(data) != runtimeBoundary.PostSHA256 {
+		if readErr != nil {
 			return nil, fmt.Errorf("bootstrap_runtime_gitignore_conflict")
+		}
+		if sha256Hex(data) != runtimeBoundary.PostSHA256 {
+			matchedOfficial := false
+			if manifest, mErr := textassets.ReadManifest(); mErr == nil {
+				for _, officialLocale := range manifest.OfficialLocales {
+					if officialContent, loadErr := textassets.Load(officialLocale, textassets.TemplateAOCIGitignore); loadErr == nil && string(data) == officialContent {
+						runtimeBoundary.Content = officialContent
+						runtimeBoundary.PostSHA256 = sha256Hex(data)
+						runtimeBoundary.ByteSize = int64(len(data))
+						matchedOfficial = true
+						break
+					}
+				}
+			}
+			if !matchedOfficial {
+				return nil, fmt.Errorf("bootstrap_runtime_gitignore_conflict")
+			}
 		}
 	} else if !os.IsNotExist(statErr) {
 		return nil, fmt.Errorf("bootstrap_runtime_gitignore_unavailable")
