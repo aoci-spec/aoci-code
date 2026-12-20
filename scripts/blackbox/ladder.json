@@ -403,9 +403,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.2",
+    "version": "v0.2.3",
     "date": "2026-12-20",
-    "evidence": "day2 on RuoYi-Vue-Plus with a MySQL source (one table dropped, one added, one altered), Antigravity host (workspace plugin MCP), about 10 minutes active execution after initial plugin load: hosttest collect --strict exit 0 with 0 mismatches, verify/check aligned (978 Code + 82 Database = 1060 Entries), database verify unchanged=82, 2 Maintain, 1 remove_entry (database orphan), 2 update_entry submissions (1 repair_required for C3 S length 51>50, then 1 applied cross-volume batch of 12 items with terminal_proof.aligned=true), Overview 13 chunks (1058 entries) attestation 10/10 cognition_governed; 21-module Maven JDK 21 compile passed; no AOCI defect"
+    "evidence": "~/aoci-hosttest/summary-ryplus-d2-v023-agy.json: AGY Day-2 MySQL 8.4 collect --strict exit 0, 1 session, 0 human interventions, 10/10 attestation, 1060 entries aligned, 0 mismatches"
    }
   }
  ]
