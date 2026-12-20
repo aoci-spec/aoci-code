@@ -2,6 +2,16 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## v0.2.3
+
+- Upgraded the read-only local status page (`aoci ui`) for accurate showcase metrics and faster refreshes:
+  - Added language-aware BPE token approximation (`ASCII ÷ 4 + non-ASCII × 1.1`) alongside the preserved AOCI governance budget estimate (`UTF-8 ÷ 3`) and split pure Code-to-Code **Token compression ratio** (primary) and **Line compression ratio** (secondary, plus average source lines per Entry) so cross-language indexes and enabled Database Volumes no longer distort code compression figures.
+  - Added full formal-asset line and byte totals (`Root + Meta + Code + Database`), `observe` file count context, per-repository read-only in-memory `sourceStats` caching (avoiding full source re-reads on unchanged files during periodic refreshes), and dynamic discovery of newly started `aoci mcp` repositories when `Discover` is enabled.
+  - Redesigned the page around four KPI cards, light/dark/auto theme switching, a prominent **Copy full index** button (copying the complete Overview body from any tab), line wrapping, debounced search, `Managed Scope` and `C9–C1` S-coverage bars, and always-expanded **Recommended input** cards including a one-click bilingual prompt to upgrade AOCI CLI and MCP to the latest official release.
+- Improved database evidence CLI usability and PostgreSQL verify diagnostics:
+  - `aoci database evidence bundle --object database://<source>/<namespace>/<table>` now infers `--source` automatically from a canonical `database://` reference when `--source` is omitted while preserving `database_source_required` for non-canonical inputs.
+  - Clarified PostgreSQL `database verify` guidance in both `en-US` and `zh-CN` to retry the drop when a failed `DROP INDEX CONCURRENTLY` leaves an invalid index behind (#275).
+
 ## v0.2.2
 
 - Hardened symlink, path, and shell boundaries across host integration,
