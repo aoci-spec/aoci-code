@@ -120,9 +120,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.3",
-    "date": "2026-12-20",
-    "evidence": ".aoci/dev-tools/gates-023/upgrade-axis-released.log: signed v0.2.3 over v0.2.2,v0.2.3 160 passed, 0 failed"
+    "version": "v0.2.4",
+    "date": "2026-12-21",
+    "evidence": ".aoci/dev-tools/gates-024/upgrade-axis-released.log: RESULT 160 passed, 0 failed (v0.2.3,v0.2.4)"
    }
   },
   {
