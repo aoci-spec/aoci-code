@@ -31,10 +31,8 @@ func TestBootstrapRequiresSQLiteEvidence(t *testing.T) {
 	}
 }
 
-// With only MongoDB declarations there is no Evidence to bind: Bootstrap is
-// not required, rather than asking for an Evidence Baseline no command can
-// produce.
-func TestBootstrapIsNotRequiredForMongoDBOnlyDeclarations(t *testing.T) {
+// MongoDB can feed a Database Volume only after its Collection Evidence is accepted.
+func TestBootstrapRequiresMongoDBEvidence(t *testing.T) {
 	root := codeOnlyFixture(t)
 	cfg, err := config.LoadBase(root)
 	if err != nil {
@@ -46,13 +44,15 @@ func TestBootstrapIsNotRequiredForMongoDBOnlyDeclarations(t *testing.T) {
 		t.Fatal(err)
 	}
 	preview, err := Prepare(root, time.Unix(1_700_000_000, 0))
-	if preview != nil || err == nil || errors.Is(err, ErrNotReady) || err.Error() != "database_bootstrap_not_required" {
-		t.Fatalf("a MongoDB-only repository was asked to bootstrap: %#v %v", preview, err)
+	if !errors.Is(err, ErrNotReady) || preview != nil {
+		t.Fatalf("Bootstrap ignored missing MongoDB Evidence: %#v %v", preview, err)
+	}
+	if next := Diagnose(err).SafeNextAction; next != machinecontract.DatabaseCognitionActionSnapshotOrRepair {
+		t.Fatalf("without MongoDB Evidence Bootstrap must route to snapshot, got %s", next)
 	}
 }
 
-// A disabled SQL source beside the MongoDB one leaves nothing to collect:
-// Bootstrap is still not required, before any Code or Evidence readiness.
+// Disabled sources leave nothing to collect: Bootstrap is not required.
 func TestBootstrapIsNotRequiredWithoutAnEnabledCollectableSource(t *testing.T) {
 	root := codeOnlyFixture(t)
 	cfg, err := config.LoadBase(root)
@@ -60,7 +60,7 @@ func TestBootstrapIsNotRequiredWithoutAnEnabledCollectableSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.DatabaseSources = []dbevidence.SourceConfig{
-		{SourceID: "app", Engine: dbevidence.EngineMongoDB, Database: "app", CredentialEnv: "AOCI_DB_APP_URI", Enabled: true},
+		{SourceID: "app", Engine: dbevidence.EngineMongoDB, Database: "app", CredentialEnv: "AOCI_DB_APP_URI", Enabled: false},
 		{SourceID: "local", Engine: dbevidence.EngineSQLite, Path: "data/app.db", Namespaces: []string{"main"}, Enabled: false},
 	}
 	if err := config.Save(root, cfg); err != nil {

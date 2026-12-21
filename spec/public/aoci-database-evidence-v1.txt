@@ -1,10 +1,11 @@
 Database Evidence v1
 
-Status: R67-D0 candidate with additive openGauss 6.0.5 LTS support. This
-contract covers explicit PostgreSQL, MySQL, openGauss, and SQLite metadata collection,
-canonical table evidence, structural fingerprints, an independent evidence
-Baseline, drift reporting, and model-facing evidence bundles. The Evidence
-subsystem itself does not create a Database Cognition Volume or any FRAS Entry.
+Status: R67-D0 candidate with additive openGauss 6.0.5 LTS, SQLite, and
+MongoDB collection support. This contract covers explicit PostgreSQL, MySQL,
+openGauss, SQLite, and MongoDB metadata collection, canonical table and
+collection evidence, structural fingerprints, an independent evidence Baseline,
+drift reporting, and model-facing evidence bundles. The Evidence subsystem
+itself does not create a Database Cognition Volume or any FRAS Entry.
 After explicit Baseline acceptance, the separate Database Cognition Bootstrap
 lifecycle router may consume the bound Evidence.
 
@@ -32,25 +33,34 @@ include/exclude namespace and table globs, credential_env, connect and query
 timeouts, and enabled. credential_env is an environment variable name. A DSN,
 password, token, host, IP, or username is invalid as team configuration.
 
-The additive mongodb source profile supports declaration only. It uses the
-server declaration fields above, with one database and a single namespace
-equal to that database. Namespace filters select that database, and the
-include/exclude table patterns name future collection selections. Saving and
-listing operate on non-secret configuration. Access preflight, inspect,
-snapshot, and live verify return engine_not_implemented before resolving
-credentials or opening a connection. A declaration, enabled or not, requires
-no Evidence or Database Volume in governance or onboarding until a collector
-is implemented; with only such declarations and no Database Entry no
-Evidence Baseline is owed, and without an enabled collectable source Database
-Bootstrap is not required. A source id whose tables already carry Database
-Entries cannot be declared or replaced with mongodb
-(database_source_has_entries), nor can any source while the index does not
-load (database_source_entries_unverifiable); those Entries are removed first. Canonical Table Evidence, Manifest, Snapshot, and evidence Baseline
-validators retain their implemented-engine set and reject mongodb artifacts.
-Collection Evidence format and acceptance remain the proposed profile in
-docs/mongodb-collection-evidence-profile.md. Earlier binaries reject the new
-source engine during configuration validation, so hosts sharing this
-declaration need a declaration-capable binary.
+The additive mongodb source profile uses the server declaration fields above,
+with one database and a single namespace equal to that database. Namespace
+filters select that database, and include/exclude table patterns filter logical
+collection and view names before listIndexes and two-pass comparison. Saving
+and listing operate on non-secret configuration; access preflight checks the
+configured environment variable without connecting and supplies the canonical
+mongodb:// placeholder format when unset. System databases (admin, config,
+local) and system.* collections are always excluded.
+
+MongoDB collection reads use only buildInfo, listCollections, listIndexes, and
+cursor continuation/cleanup over a direct driver connection owned by the
+collector. URIs must use mongodb:// or mongodb+srv:// and must not set
+tlsInsecure, sslInsecure, tlsAllowInvalidCertificates, or
+tlsAllowInvalidHostnames; DocumentDB, Cosmos DB, and FerretDB servers are
+rejected. Two full catalog passes are compared (including collection UUIDs and
+time-series backing bucket UUIDs) and fail closed on observed drift. Each
+selected collection, time-series collection, or view is persisted under
+.aoci/database/evidence/<source_id>/collections/<sha256>.json using
+database-collection-evidence/v1 with Canonical Extended JSON for options,
+validator, view definition (view_on + ordered pipeline), and sorted indexes so
+BSON scalar types and nested key order stay exact without inventing SQL columns
+or constraints. Component drift tracks options, validator, indexes, and view
+independently. Evidence Bundles expose collection_evidence (omitting
+table_evidence) with ready_for=model_authored_collection_fras and
+business_data_read=false. Enabled MongoDB sources participate in governance,
+Database Bootstrap, auto eligibility, and Database Cognition alongside SQL
+sources. Binaries prior to MongoDB collection support fail closed on
+database-collection-evidence/v1 and MongoDB snapshots/Baselines.
 
 As an additive 0.2.0 source profile, a sqlite declaration may instead carry
 one explicit path and the main namespace. It does not require database or

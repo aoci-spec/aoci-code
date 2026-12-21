@@ -56,7 +56,7 @@ func CompareSnapshot(snapshot Snapshot, baseline Baseline, baselinePresent bool)
 		default:
 			item.Status = DriftChanged
 			item.BaselineSHA256 = previous.TableEvidenceSHA256
-			item.ChangedComponents = changedComponents(previous.ComponentHashes, current.ComponentHashes)
+			item.ChangedComponents = changedComponentsForVersion(snapshot.EvidenceVersion, previous.ComponentHashes, current.ComponentHashes)
 			report.Summary.Changed++
 		}
 		report.Items = append(report.Items, item)
@@ -80,20 +80,36 @@ func equalCaseSemantics(left, right CaseSemantics) bool {
 }
 
 func changedComponents(previous, current ComponentHashes) []string {
+	return changedComponentsForVersion(EvidenceVersion, previous, current)
+}
+
+func changedComponentsForVersion(evidenceVersion string, previous, current ComponentHashes) []string {
 	result := []string{}
-	for _, candidate := range []struct {
+	type pair struct {
 		name     string
 		previous string
 		current  string
-	}{
-		{"columns", previous.Columns, current.Columns},
-		{"primary_key", previous.PrimaryKey, current.PrimaryKey},
-		{"unique_constraints", previous.UniqueConstraints, current.UniqueConstraints},
-		{"foreign_keys", previous.ForeignKeys, current.ForeignKeys},
-		{"checks", previous.Checks, current.Checks},
-		{"indexes", previous.Indexes, current.Indexes},
-		{"partition", previous.Partition, current.Partition},
-	} {
+	}
+	var candidates []pair
+	if evidenceVersion == CollectionEvidenceVersion {
+		candidates = []pair{
+			{"options", previous.Options, current.Options},
+			{"validator", previous.Validator, current.Validator},
+			{"indexes", previous.Indexes, current.Indexes},
+			{"view", previous.View, current.View},
+		}
+	} else {
+		candidates = []pair{
+			{"columns", previous.Columns, current.Columns},
+			{"primary_key", previous.PrimaryKey, current.PrimaryKey},
+			{"unique_constraints", previous.UniqueConstraints, current.UniqueConstraints},
+			{"foreign_keys", previous.ForeignKeys, current.ForeignKeys},
+			{"checks", previous.Checks, current.Checks},
+			{"indexes", previous.Indexes, current.Indexes},
+			{"partition", previous.Partition, current.Partition},
+		}
+	}
+	for _, candidate := range candidates {
 		if candidate.previous != candidate.current {
 			result = append(result, candidate.name)
 		}
@@ -102,13 +118,32 @@ func changedComponents(previous, current ComponentHashes) []string {
 }
 
 func BuildEvidenceBundle(table TableEvidence, digest string, migrationRefs, codeRefs []string, existingEntry *string) EvidenceBundle {
+	tableCopy := table
 	return EvidenceBundle{
 		Version:                   BundleVersion,
 		ReadyFor:                  "model_authored_table_fras",
 		ObjectRef:                 table.ObjectRef,
 		EvidenceVersion:           EvidenceVersion,
 		TableEvidenceSHA256:       digest,
-		TableEvidence:             table,
+		TableEvidence:             &tableCopy,
+		MigrationEvidenceRefs:     sortedCopy(migrationRefs),
+		CodeEvidenceRefs:          sortedCopy(codeRefs),
+		ExistingDatabaseEntry:     existingEntry,
+		BusinessDataRead:          false,
+		SemanticCandidateIncluded: false,
+		NextAction:                machinecontract.DatabaseEvidenceActionAuthorCompleteTableFRAS,
+	}
+}
+
+func BuildCollectionEvidenceBundle(collection CollectionEvidence, digest string, migrationRefs, codeRefs []string, existingEntry *string) EvidenceBundle {
+	collectionCopy := collection
+	return EvidenceBundle{
+		Version:                   BundleVersion,
+		ReadyFor:                  "model_authored_collection_fras",
+		ObjectRef:                 collection.ObjectRef,
+		EvidenceVersion:           CollectionEvidenceVersion,
+		TableEvidenceSHA256:       digest,
+		CollectionEvidence:        &collectionCopy,
 		MigrationEvidenceRefs:     sortedCopy(migrationRefs),
 		CodeEvidenceRefs:          sortedCopy(codeRefs),
 		ExistingDatabaseEntry:     existingEntry,

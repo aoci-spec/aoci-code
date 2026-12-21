@@ -155,15 +155,14 @@ func newDatabaseEvidenceBundleCmd() *cobra.Command {
 			if record == nil {
 				return &ExitError{Code: ExitConfig, MachineCode: "database_object_not_found", Msg: cliMessage("database.error.object_not_found", trimmedObject)}
 			}
-			table, err := dbevidence.LoadTableEvidence(root, *record)
-			if err != nil {
-				return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_invalid", Msg: cliMessage("database.error.evidence_invalid", resolvedSource)}
-			}
 			existingEntry, codeRefs, err := databaseCognitionContext(root, trimmedObject)
 			if err != nil {
 				return &ExitError{Code: ExitInvalid, MachineCode: "database_cognition_invalid", Msg: cliMessage("database.error.cognition_invalid")}
 			}
-			bundle := dbevidence.BuildEvidenceBundle(table, record.TableEvidenceSHA256, nil, codeRefs, existingEntry)
+			bundle, _, err := dbevidence.LoadEvidenceBundle(root, snapshot.EvidenceVersion, *record, nil, codeRefs, existingEntry)
+			if err != nil {
+				return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_invalid", Msg: cliMessage("database.error.evidence_invalid", resolvedSource)}
+			}
 			return writeDatabaseJSON(cmd, bundle)
 		},
 	}

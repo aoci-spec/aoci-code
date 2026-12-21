@@ -2,28 +2,63 @@ package mongocatalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// Catalog separates capture provenance from the canonical BSON for one database.
+// Options bounds connection timing and logical collection selection.
+type Options struct {
+	ConnectTimeout time.Duration
+	Include        func(name string) bool
+}
+
+// Collection carries canonical Extended JSON projections for one logical
+// MongoDB collection, time-series collection, or view.
+type Collection struct {
+	Name      string
+	Kind      string
+	Options   json.RawMessage
+	Validator json.RawMessage
+	View      *ViewDefinition
+	Indexes   []json.RawMessage
+}
+
+// ViewDefinition records a view's source collection and ordered pipeline.
+type ViewDefinition struct {
+	ViewOn   string
+	Pipeline json.RawMessage
+}
+
+// Catalog separates capture provenance from the canonical BSON and
+// per-collection projections for one database.
 type Catalog struct {
 	ServerVersion string
 	Evidence      bson.Raw
+	Collections   []Collection
 }
 
 // Collect owns the connection so callers cannot bypass the URI policy with a
 // preconfigured client. The explicit database is independent of the auth DB.
 func Collect(ctx context.Context, uri, database string) (*Catalog, error) {
-	if ctx == nil || database == "" || database == "admin" || database == "config" || database == "local" {
+	return CollectWithOptions(ctx, uri, database, Options{})
+}
+
+// CollectWithOptions owns the connection, enforces URI and server policy,
+// applies optional collection filtering before listIndexes and double-read
+// comparison, and honors ConnectTimeout when set.
+func CollectWithOptions(ctx context.Context, uri, database string, collectOpts Options) (*Catalog, error) {
+	if ctx == nil || !validDatabaseName(database) {
 		return nil, &Error{Code: "connection_failed", Op: "open"}
 	}
 	if err := ctx.Err(); err != nil {
@@ -32,6 +67,10 @@ func Collect(ctx context.Context, uri, database string) (*Catalog, error) {
 	opts, err := clientOptions(uri)
 	if err != nil {
 		return nil, err
+	}
+	if collectOpts.ConnectTimeout > 0 {
+		opts.SetConnectTimeout(collectOpts.ConnectTimeout)
+		opts.SetServerSelectionTimeout(collectOpts.ConnectTimeout)
 	}
 	client, err := mongo.Connect(opts)
 	if err != nil {
@@ -42,7 +81,15 @@ func Collect(ctx context.Context, uri, database string) (*Catalog, error) {
 		defer cancel()
 		_ = client.Disconnect(cleanup)
 	}()
-	return collect(ctx, client.Database(database))
+	return collectWithFilter(ctx, client.Database(database), collectOpts.Include)
+}
+
+func validDatabaseName(database string) bool {
+	if database == "" || !utf8.ValidString(database) || strings.TrimSpace(database) != database ||
+		strings.IndexFunc(database, unicode.IsControl) >= 0 {
+		return false
+	}
+	return database != "admin" && database != "config" && database != "local"
 }
 
 // Check every occurrence before ApplyURI. Some validation options are ignored
@@ -53,6 +100,7 @@ func checkURI(uri string) error {
 		return invalid
 	}
 	_, raw, _ := strings.Cut(uri, "?")
+	raw, _, _ = strings.Cut(raw, "#")
 	values, err := url.ParseQuery(strings.ReplaceAll(raw, ";", "&"))
 	if err != nil {
 		return invalid

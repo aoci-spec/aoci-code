@@ -70,7 +70,7 @@ func NormalizeSource(source *SourceConfig) error {
 	if !sourceIDPattern.MatchString(source.SourceID) {
 		return fmt.Errorf("source_id must match %s and be a logical non-secret name", sourceIDPattern)
 	}
-	if !supportedEngine(source.Engine) && source.Engine != EngineMongoDB {
+	if !supportedEngine(source.Engine) {
 		return fmt.Errorf("engine must be postgresql, mysql, opengauss, sqlite, or mongodb")
 	}
 	if source.Engine == EngineSQLite {
@@ -273,13 +273,18 @@ func systemNamespace(engine Engine, namespace string) bool {
 		case "information_schema", "mysql", "performance_schema", "sys":
 			return true
 		}
+	case EngineMongoDB:
+		switch namespace {
+		case "admin", "config", "local":
+			return true
+		}
 	}
 	return false
 }
 
 func supportedEngine(engine Engine) bool {
 	switch engine {
-	case EnginePostgreSQL, EngineMySQL, EngineOpenGauss, EngineSQLite:
+	case EnginePostgreSQL, EngineMySQL, EngineOpenGauss, EngineSQLite, EngineMongoDB:
 		return true
 	default:
 		return false

@@ -47,7 +47,7 @@ lock.go[CG7L]: F:Provides repository write locking with owner identity, stale-lo
 
 **The first index takes a while.** The agent reads every managed file and writes one entry per file: about an hour per 200,000 lines of code, depending on the model and the agent's speed. It runs in batches and resumes where it stopped if interrupted.
 
-**Have a database? Index it too.** MySQL and PostgreSQL are supported, and openGauss 6.0.5 and SQLite with constraints. MySQL means 5.7.6 and later; MariaDB is not supported. Build the code index first, then the database index. With code and table-level knowledge delivered together, the agent understands the system more completely.
+**Have a database? Index it too.** MySQL, PostgreSQL, and MongoDB are supported, plus openGauss 6.0.5 and SQLite with constraints. MySQL means 5.7.6 and later; MariaDB is not supported. Build the code index first, then the database index. With code and database structure delivered together, the agent understands the system more completely.
 
 **Local only: read-only on your system, no Internet, no stored credentials.** AOCI-CODE reads your source code and database table structures, never business data. It writes its index files and its own state inside the project directory, plus the status page's registration in your user cache directory. It never reaches the Internet and uploads nothing: the only connections it opens are to the database you declare, for catalog metadata, and to its own loopback status page. Database credentials are referenced by environment-variable name and never stored. The index text is written locally by your own agent through the model channel you already use; AOCI-CODE adds no new data exit.
 
@@ -93,7 +93,7 @@ The agent starts the panel in the background with `aoci ui --detach --json` and 
 
 Why the restart: the index is written through AOCI's MCP tools, and the session that ran `init` has not loaded the MCP server `init` just wrote. A host that loads MCP servers dynamically may not need a restart; [Host integration](#host-integration) explains how to tell.
 
-If your project has a database (PostgreSQL and MySQL are supported, plus constrained openGauss 6.0.5 and SQLite), index it as well. Declare the source as described under [Database Cognition](#database-cognition), for a server database provide the connection-string environment variable in the host environment (AOCI stores no credentials; a SQLite source names its file with `--path` instead), then send:
+If your project has a database (PostgreSQL, MySQL, and MongoDB are supported, plus constrained openGauss 6.0.5 and SQLite), index it as well. Declare the source as described under [Database Cognition](#database-cognition), for a server database provide the connection-string environment variable in the host environment (AOCI stores no credentials; a SQLite source names its file with `--path` instead), then send:
 
 ```text
 Build the AOCI database index for this project.
@@ -657,7 +657,7 @@ Boundaries: it binds loopback addresses only (any other bind is refused), answer
 | `aoci index agent guide` | Enters the deterministic host-agent workflow |
 | `aoci capabilities` | Shows the capabilities the current binary provides |
 | `aoci doctor` | Diagnoses the repository and host integration |
-| `aoci database` | Explicitly configures and validates PostgreSQL/MySQL/openGauss/SQLite schema evidence |
+| `aoci database` | Explicitly configures and validates PostgreSQL/MySQL/openGauss/SQLite/MongoDB schema evidence |
 | `aoci database source access` | Read-only check of whether the external environment has provided a database credential reference; does not return the credential value |
 | `aoci database cognition bootstrap` | Adds Database Cognition to an aligned Code-only Volumes project |
 | `aoci cognition plan` | Read-only preview of a bootstrap or Legacy-to-Volumes migration plan |
@@ -754,7 +754,7 @@ AOCI-CODE can bring database structure under the same index and the same governa
 
 ```text
 Explicit database command
-  → Read-only PostgreSQL/MySQL/openGauss system catalogs, or a SQLite file opened read-only
+  → Read-only PostgreSQL/MySQL/openGauss/MongoDB catalogs, or a SQLite file opened read-only
   → Canonical schema evidence
   → Explicit acceptance of the evidence hash (aoci database baseline accept; in auto mode the Agent runs it per Guide)
   → The host model writes table-level FRAS from complete evidence

@@ -337,7 +337,7 @@ func decodeAtomicBatchRecovery(data []byte, batchKey string) (*atomicBatchRecove
 	previousRef := ""
 	for _, binding := range recovery.DatabaseBindings {
 		if binding.ObjectRef <= previousRef || !cognition.IsCanonicalDatabaseRef(binding.ObjectRef) ||
-			sourceIDFromRecoveryObjectRef(binding.ObjectRef) != binding.SourceID || binding.EvidenceVersion != dbevidence.EvidenceVersion ||
+			sourceIDFromRecoveryObjectRef(binding.ObjectRef) != binding.SourceID || !dbevidence.ValidEvidenceVersion(binding.EvidenceVersion) ||
 			!validRecoverySHA256(binding.TableEvidenceSHA256) || !validRecoverySHA256(binding.EntrySHA256) {
 			return nil, fmt.Errorf("entries_batch_recovery_receipt_invalid")
 		}

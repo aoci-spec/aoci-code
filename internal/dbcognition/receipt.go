@@ -77,13 +77,15 @@ func PreparePlanWithTargets(root string, assessment Assessment, set *cognition.S
 		if len(selected) >= objectLimit || item.record == nil {
 			break
 		}
-		table, err := dbevidence.LoadTableEvidence(root, *item.record)
+		codeRefs := relatedCodeRefs(set, item.ObjectRef)
+		var existing *string
+		if item.CurrentEntry != "" {
+			value := item.CurrentEntry
+			existing = &value
+		}
+		bundle, canonical, err := dbevidence.LoadEvidenceBundle(root, item.EvidenceVersion, *item.record, nil, codeRefs, existing)
 		if err != nil {
 			return Plan{}, fmt.Errorf("database_evidence_invalid: %s", item.ObjectRef)
-		}
-		canonical, err := dbevidence.CanonicalJSON(table)
-		if err != nil {
-			return Plan{}, err
 		}
 		const maxSingleTableEvidenceBytes = 1 << 20 // 1 MiB safety ceiling per table
 		if len(canonical) > maxSingleTableEvidenceBytes {
@@ -92,13 +94,6 @@ func PreparePlanWithTargets(root string, assessment Assessment, set *cognition.S
 		if len(selected) > 0 && totalBytes+len(canonical) > evidenceByteLimit {
 			break
 		}
-		codeRefs := relatedCodeRefs(set, item.ObjectRef)
-		var existing *string
-		if item.CurrentEntry != "" {
-			value := item.CurrentEntry
-			existing = &value
-		}
-		bundle := dbevidence.BuildEvidenceBundle(table, item.TableEvidenceSHA256, nil, codeRefs, existing)
 		selected = append(selected, Candidate{
 			ReceiptTarget:         ReceiptTarget{ObjectRef: item.ObjectRef, SourceID: item.SourceID, CognitionState: item.State, EvidenceVersion: item.EvidenceVersion, TableEvidenceSHA256: item.TableEvidenceSHA256, EvidenceRef: item.EvidenceRef},
 			ExistingDatabaseEntry: item.CurrentEntry, EvidenceBytes: len(canonical), EvidenceBundle: bundle,
@@ -235,7 +230,7 @@ func validateReceiptEvidence(root string, sources []dbevidence.SourceConfig, rec
 			if snapshot.EvidenceVersion != target.EvidenceVersion || record.TableEvidenceSHA256 != target.TableEvidenceSHA256 || record.EvidenceRef != target.EvidenceRef {
 				return fmt.Errorf("database_candidate_evidence_stale")
 			}
-			if _, err := dbevidence.LoadTableEvidence(root, record); err != nil {
+			if err := dbevidence.ValidateObjectEvidence(root, snapshot.EvidenceVersion, record); err != nil {
 				return fmt.Errorf("database_candidate_evidence_invalid")
 			}
 			matched = true
@@ -319,7 +314,7 @@ func validateReceipt(receipt Receipt) error {
 		actionable := target.CognitionState == machinecontract.DatabaseCognitionMissing ||
 			target.CognitionState == machinecontract.DatabaseCognitionStale ||
 			target.CognitionState == machinecontract.DatabaseCognitionUnbaselined
-		if target.ObjectRef <= previous || !actionable || !cognition.IsCanonicalDatabaseRef(target.ObjectRef) || sourceIDFromObjectRef(target.ObjectRef) != target.SourceID || !validSHA256(target.TableEvidenceSHA256) || target.EvidenceVersion != dbevidence.EvidenceVersion || target.EvidenceRef == "" {
+		if target.ObjectRef <= previous || !actionable || !cognition.IsCanonicalDatabaseRef(target.ObjectRef) || sourceIDFromObjectRef(target.ObjectRef) != target.SourceID || !validSHA256(target.TableEvidenceSHA256) || !dbevidence.ValidEvidenceVersion(target.EvidenceVersion) || target.EvidenceRef == "" {
 			return fmt.Errorf("database_candidate_target_invalid")
 		}
 		wantCandidate := receiptHash("database-cognition-object/v1", receipt.BatchID, target.ObjectRef, target.SourceID, target.CognitionState, target.EvidenceVersion, target.TableEvidenceSHA256, target.EvidenceRef)

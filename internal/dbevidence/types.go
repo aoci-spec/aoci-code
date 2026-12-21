@@ -2,14 +2,18 @@
 // generates, suggests, truncates, or rewrites cognition tags or F/R/A/S text.
 package dbevidence
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 const (
-	EvidenceVersion       = "database-evidence/v1"
-	SourceManifestVersion = "database-source-manifest/v1"
-	SnapshotVersion       = "database-snapshot/v1"
-	BaselineVersion       = "database-evidence-baseline/v1"
-	BundleVersion         = "database-evidence-bundle/v1"
+	EvidenceVersion           = "database-evidence/v1"
+	CollectionEvidenceVersion = "database-collection-evidence/v1"
+	SourceManifestVersion     = "database-source-manifest/v1"
+	SnapshotVersion           = "database-snapshot/v1"
+	BaselineVersion           = "database-evidence-baseline/v1"
+	BundleVersion             = "database-evidence-bundle/v1"
 )
 
 type Engine string
@@ -22,6 +26,22 @@ const (
 	EngineMongoDB    Engine = "mongodb"
 )
 
+// EvidenceVersionForEngine returns the persisted Evidence format version for
+// engine: database-collection-evidence/v1 for MongoDB and database-evidence/v1
+// for SQL engines.
+func EvidenceVersionForEngine(engine Engine) string {
+	if engine == EngineMongoDB {
+		return CollectionEvidenceVersion
+	}
+	return EvidenceVersion
+}
+
+// ValidEvidenceVersion reports whether version is a recognized persisted
+// Database Evidence format version.
+func ValidEvidenceVersion(version string) bool {
+	return version == EvidenceVersion || version == CollectionEvidenceVersion
+}
+
 // EngineCollectable reports whether AOCI collects catalog Evidence from a
 // source of engine. Any other declared engine is a declaration only: access
 // and collection answer engine_not_implemented, and governance, Database
@@ -30,7 +50,7 @@ const (
 // surface while another skips it.
 func EngineCollectable(engine Engine) bool {
 	switch engine {
-	case EnginePostgreSQL, EngineMySQL, EngineOpenGauss, EngineSQLite:
+	case EnginePostgreSQL, EngineMySQL, EngineOpenGauss, EngineSQLite, EngineMongoDB:
 		return true
 	}
 	return false
@@ -168,14 +188,42 @@ type TableEvidence struct {
 	Partition         *Partition        `json:"partition,omitempty"`
 }
 
+// CollectionView records a MongoDB view's source collection and ordered
+// aggregation pipeline in Canonical Extended JSON.
+type CollectionView struct {
+	ViewOn   string          `json:"view_on"`
+	Pipeline json.RawMessage `json:"pipeline"`
+}
+
+// CollectionEvidence records canonical catalog facts for one MongoDB logical
+// collection, time-series collection, or view. BSON-typed structures use
+// Canonical Extended JSON so scalar types and nested key order stay exact.
+type CollectionEvidence struct {
+	Version   string            `json:"version"`
+	ObjectRef string            `json:"object_ref"`
+	Engine    Engine            `json:"engine"`
+	SourceID  string            `json:"source_id"`
+	Database  string            `json:"database"`
+	Namespace string            `json:"namespace"`
+	Name      string            `json:"name"`
+	Kind      string            `json:"kind"`
+	Options   json.RawMessage   `json:"options"`
+	Validator json.RawMessage   `json:"validator,omitempty"`
+	View      *CollectionView   `json:"view,omitempty"`
+	Indexes   []json.RawMessage `json:"indexes"`
+}
+
 type ComponentHashes struct {
-	Columns           string `json:"columns"`
-	PrimaryKey        string `json:"primary_key"`
-	UniqueConstraints string `json:"unique_constraints"`
-	ForeignKeys       string `json:"foreign_keys"`
-	Checks            string `json:"checks"`
+	Columns           string `json:"columns,omitempty"`
+	PrimaryKey        string `json:"primary_key,omitempty"`
+	UniqueConstraints string `json:"unique_constraints,omitempty"`
+	ForeignKeys       string `json:"foreign_keys,omitempty"`
+	Checks            string `json:"checks,omitempty"`
 	Indexes           string `json:"indexes"`
-	Partition         string `json:"partition"`
+	Partition         string `json:"partition,omitempty"`
+	Options           string `json:"options,omitempty"`
+	Validator         string `json:"validator,omitempty"`
+	View              string `json:"view,omitempty"`
 }
 
 type SnapshotTable struct {
@@ -271,18 +319,19 @@ type DriftReport struct {
 }
 
 type EvidenceBundle struct {
-	Version                   string        `json:"version"`
-	ReadyFor                  string        `json:"ready_for"`
-	ObjectRef                 string        `json:"object_ref"`
-	EvidenceVersion           string        `json:"evidence_version"`
-	TableEvidenceSHA256       string        `json:"table_evidence_sha256"`
-	TableEvidence             TableEvidence `json:"table_evidence"`
-	MigrationEvidenceRefs     []string      `json:"migration_evidence_refs"`
-	CodeEvidenceRefs          []string      `json:"code_evidence_refs"`
-	ExistingDatabaseEntry     *string       `json:"existing_database_entry,omitempty"`
-	BusinessDataRead          bool          `json:"business_data_read"`
-	SemanticCandidateIncluded bool          `json:"semantic_candidate_included"`
-	NextAction                string        `json:"next_action"`
+	Version                   string              `json:"version"`
+	ReadyFor                  string              `json:"ready_for"`
+	ObjectRef                 string              `json:"object_ref"`
+	EvidenceVersion           string              `json:"evidence_version"`
+	TableEvidenceSHA256       string              `json:"table_evidence_sha256"`
+	TableEvidence             *TableEvidence      `json:"table_evidence,omitempty"`
+	CollectionEvidence        *CollectionEvidence `json:"collection_evidence,omitempty"`
+	MigrationEvidenceRefs     []string            `json:"migration_evidence_refs"`
+	CodeEvidenceRefs          []string            `json:"code_evidence_refs"`
+	ExistingDatabaseEntry     *string             `json:"existing_database_entry,omitempty"`
+	BusinessDataRead          bool                `json:"business_data_read"`
+	SemanticCandidateIncluded bool                `json:"semantic_candidate_included"`
+	NextAction                string              `json:"next_action"`
 }
 
 type Inspection struct {

@@ -136,6 +136,8 @@ func ConnectionStringExample(engine Engine) string {
 		return "<user>:<password>@tcp(<host>:<port>)/<database>"
 	case EngineOpenGauss:
 		return "opengauss://<user>:<password>@<host>:<port>/<database>?sslmode=verify-full"
+	case EngineMongoDB:
+		return "mongodb://<user>:<password>@<host>:<port>/<database>?authSource=<authdb>"
 	default:
 		return ""
 	}

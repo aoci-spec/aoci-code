@@ -12,22 +12,23 @@ remain future adapters. The public derived-view boundary is in
 [`aoci-system-cognition-runtime-v1.txt`](../spec/public/aoci-system-cognition-runtime-v1.txt).
 
 The Database Evidence Layer provides explicit, read-only evidence for
-PostgreSQL, MySQL, and the constrained openGauss and SQLite profiles described below. It
-answers which base tables, columns, keys, constraints, indexes, and partition
-facts are visible now, which deterministic fingerprints represent them, and
-how those facts differ from an explicitly accepted evidence Baseline.
+PostgreSQL, MySQL, the constrained openGauss and SQLite profiles, and MongoDB
+collections described below. For SQL sources it answers which base tables,
+columns, keys, constraints, indexes, and partition facts are visible now; for
+MongoDB sources it records logical collections, time-series collections, views,
+validators, options, and indexes using `database-collection-evidence/v1`. In
+both cases it computes deterministic fingerprints and reports how current facts
+differ from an explicitly accepted evidence Baseline.
 
 It does not author Database Cognition. Tags and F/R/A/S remain entirely
 model-authored after the model reads the evidence. The Evidence Layer does not create
 `aoci.database.txt`, change Root or Meta, or claim Database Cognition alignment.
 
 The executable format authority is `internal/dbevidence`; the public contract
-is [Database Evidence v1](../spec/public/aoci-database-evidence-v1.txt).
-
-A proposed [MongoDB collection profile](mongodb-collection-evidence-profile.md)
-records the catalog-only scope and acceptance requirements agreed in #135 for
-collections. Source declarations are available as the first implementation
-step, with collection and Evidence integration following that profile.
+is [Database Evidence v1](../spec/public/aoci-database-evidence-v1.txt). The
+[MongoDB collection profile](mongodb-collection-evidence-profile.md) documents
+the catalog-only collection rules, canonical Extended JSON encoding, and
+acceptance boundary.
 
 ## Source configuration and credentials
 
@@ -46,22 +47,27 @@ For MySQL, `--namespace` must equal `--database-name` in v1. `--namespace`
 defaults to `public` for PostgreSQL and openGauss and to the configured
 database for MySQL.
 
-MongoDB currently supports saving and listing a source declaration.
+MongoDB uses the explicit server declaration with one database and a matching
+namespace:
 
 ```bash
 aoci database source add --source-id app --engine mongodb --database-name app --credential-env AOCI_DB_APP_URI
 ```
 
-Its namespace defaults to the configured database and must equal it.
-Namespace filters select that database, and table filters reserve the included
-collection names. The URI belongs in the named environment variable. Access
-preflight, inspect, snapshot, and verify report `database_engine_not_implemented`
-before resolving it. Code governance can continue with this declaration while
-collection support is pending, and with only MongoDB declarations no Evidence
-Baseline is owed. A source id that already has Database Entries cannot be
-switched to MongoDB until those Entries are removed: they would otherwise
-owe Evidence that cannot be collected and stop every Maintain. Every host sharing the team configuration needs
-a MongoDB-declaration-capable binary, since earlier releases reject the engine.
+Its namespace defaults to the configured database and must equal it. Namespace
+filters select that database, and `--include-table` / `--exclude-table` patterns
+filter logical collection and view names before `listIndexes` and two-pass
+comparison. The connection URI (`mongodb://` or `mongodb+srv://`) lives only in
+the named environment variable; TLS-disabling options (`tlsInsecure`,
+`sslInsecure`, `tlsAllowInvalidCertificates`, `tlsAllowInvalidHostnames`) and
+non-MongoDB services (DocumentDB, Cosmos DB, FerretDB) are rejected. Use a
+custom catalog-only MongoDB role with `listCollections` and `listIndexes`
+privileges on the selected database rather than the built-in `read` role.
+Enabled MongoDB sources participate in `source access`, `source inspect`,
+`snapshot`, `verify`, `baseline accept`, `evidence bundle`, governance, and
+Database Cognition using `database-collection-evidence/v1`. Every host sharing
+a MongoDB source or its Collection Evidence needs a MongoDB-capable binary,
+since older releases fail closed on the engine and format version.
 
 SQLite sources use a single explicit
 file path, without a database name or credential environment variable:
@@ -109,6 +115,7 @@ the external process environment:
 - PostgreSQL (`pgx`): `postgres://<user>:<password>@<host>:<port>/<database>`
 - MySQL (`go-sql-driver/mysql`, not a `mysql://` URL): `<user>:<password>@tcp(<host>:<port>)/<database>`
 - openGauss (`openGauss-connector-go-pq` strict parser): `opengauss://<user>:<password>@<host>:<port>/<database>?sslmode=verify-full`
+- MongoDB (`go.mongodb.org/mongo-driver/v2`): `mongodb://<user>:<password>@<host>:<port>/<database>?authSource=<authdb>`
 
 For openGauss, `host`, `port`, `database`, `user`, `password`, and `sslmode`
 must all be explicit (`opengauss://`, `postgres://`, and `postgresql://`

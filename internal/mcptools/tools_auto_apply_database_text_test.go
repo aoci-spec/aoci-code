@@ -193,7 +193,7 @@ func TestFinalApplyAndRefreshReadySelectDatabaseWordingByConfiguredSource(t *tes
 				assertCodeOnlyOriginalWording(t, root, locale)
 			})
 
-			t.Run("with_mongodb_declared_only_source", func(t *testing.T) {
+			t.Run("with_disabled_mongodb_source_only", func(t *testing.T) {
 				root := buildVolumeRepo(t, true, false)
 				cfg, err := config.LoadBase(root)
 				if err != nil {
@@ -204,7 +204,7 @@ func TestFinalApplyAndRefreshReadySelectDatabaseWordingByConfiguredSource(t *tes
 					Engine:        dbevidence.EngineMongoDB,
 					Database:      "app",
 					CredentialEnv: "AOCI_DB_APP_URI",
-					Enabled:       true,
+					Enabled:       false,
 				}}
 				if err := config.Save(root, cfg); err != nil {
 					t.Fatal(err)

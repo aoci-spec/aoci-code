@@ -51,7 +51,7 @@ func CanonicalTable(table TableEvidence) (TableEvidence, []byte, string, Compone
 	if table.ObjectRef != wantRef {
 		return TableEvidence{}, nil, "", ComponentHashes{}, fmt.Errorf("object_ref %q does not match canonical identity %q", table.ObjectRef, wantRef)
 	}
-	if !supportedEngine(table.Engine) {
+	if !supportedEngine(table.Engine) || table.Engine == EngineMongoDB {
 		return TableEvidence{}, nil, "", ComponentHashes{}, fmt.Errorf("unsupported engine %q", table.Engine)
 	}
 	if table.Kind != "base_table" {

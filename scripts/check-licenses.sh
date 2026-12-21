@@ -253,7 +253,7 @@ fi
 # rejected so removals receive the same review as additions.
 awk '
   NF == 2 &&
-  $1 ~ /^(filippo\.io|gitcode\.com|github\.com|golang\.org)\// &&
+  $1 ~ /^(filippo\.io|gitcode\.com|github\.com|go\.mongodb\.org|golang\.org)\// &&
   $2 ~ /^v[0-9]/ { print $1 " " $2 }
 ' THIRD-PARTY-NOTICES | LC_ALL=C sort -u >"${notice_inventory_path}"
 if ! cmp -s "${module_inventory_path}" "${notice_inventory_path}"; then

@@ -91,7 +91,7 @@ func TestUIEvidenceSuggestionsUseGuideActions(t *testing.T) {
 					"missing":  machinecontract.DatabaseCognitionEvidenceUnavailable,
 					"invalid":  machinecontract.DatabaseCognitionEvidenceInvalid,
 					"disabled": machinecontract.DatabaseCognitionSourceDisabled,
-					"declared": machinecontract.DatabaseCognitionEngineNotImplemented,
+					"declared": machinecontract.DatabaseCognitionEvidenceUnavailable,
 				}
 				if len(state.Facts.DatabaseCognition.Sources) != len(wantStates) {
 					t.Fatalf("fixture is missing database sources: %+v", state.Facts.DatabaseCognition.Sources)
@@ -144,9 +144,13 @@ func TestUIEvidenceSuggestionsUseGuideActions(t *testing.T) {
 					continue
 				}
 				snapshotCommand := guide.Commands["database_snapshot"]
-				want := []string{strings.ReplaceAll(snapshotCommand, "{source}", "invalid"), strings.ReplaceAll(snapshotCommand, "{source}", "missing")}
+				want := []string{
+					strings.ReplaceAll(snapshotCommand, "{source}", "declared"),
+					strings.ReplaceAll(snapshotCommand, "{source}", "invalid"),
+					strings.ReplaceAll(snapshotCommand, "{source}", "missing"),
+				}
 				if snapshotCommand == "" || !slices.Equal(commands, want) {
-					t.Errorf("%s expected only bound commands for invalid and missing Evidence: got %v want %v", locale, commands, want)
+					t.Errorf("%s expected only bound commands for declared, invalid, and missing Evidence: got %v want %v", locale, commands, want)
 				}
 			}
 		})

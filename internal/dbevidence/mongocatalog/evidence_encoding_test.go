@@ -342,3 +342,73 @@ func TestCollectionIdentity(t *testing.T) {
 		t.Fatal("expected canonical path order")
 	}
 }
+
+func TestProjectCollectionsMatches70And80AndRoundTrips(t *testing.T) {
+	first, err := projectCollections(readEvidenceFixture(t, fixtureVersions[0]).Collections)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := projectCollections(readEvidenceFixture(t, fixtureVersions[1]).Collections)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 4 || len(second) != 4 {
+		t.Fatalf("unexpected projected counts: %d vs %d", len(first), len(second))
+	}
+	for i := range first {
+		if first[i].Name != second[i].Name || first[i].Kind != second[i].Kind ||
+			!bytes.Equal(first[i].Options, second[i].Options) ||
+			!bytes.Equal(first[i].Validator, second[i].Validator) ||
+			(first[i].View == nil) != (second[i].View == nil) ||
+			len(first[i].Indexes) != len(second[i].Indexes) {
+			t.Fatalf("projected collection %s differs across MongoDB 7.0 and 8.0", first[i].Name)
+		}
+		if first[i].View != nil && (first[i].View.ViewOn != second[i].View.ViewOn || !bytes.Equal(first[i].View.Pipeline, second[i].View.Pipeline)) {
+			t.Fatalf("projected view %s differs across MongoDB 7.0 and 8.0", first[i].Name)
+		}
+		canonOpts, err := CanonicalizeOptionsJSON(first[i].Options)
+		if err != nil || !bytes.Equal(canonOpts, first[i].Options) {
+			t.Fatalf("options round-trip mismatch for %s: %v", first[i].Name, err)
+		}
+		if len(first[i].Validator) > 0 {
+			canonVal, err := CanonicalizeValidatorJSON(first[i].Validator)
+			if err != nil || !bytes.Equal(canonVal, first[i].Validator) {
+				t.Fatalf("validator round-trip mismatch for %s: %v", first[i].Name, err)
+			}
+			if !bytes.Contains(canonVal, []byte(`"$numberLong":"1"`)) || !bytes.Contains(canonVal, []byte(`"$numberDecimal":"19.9900"`)) {
+				t.Fatalf("validator lost BSON scalar types: %s", canonVal)
+			}
+		}
+		if first[i].View != nil {
+			canonPipe, err := CanonicalizePipelineJSON(first[i].View.Pipeline)
+			if err != nil || !bytes.Equal(canonPipe, first[i].View.Pipeline) {
+				t.Fatalf("pipeline round-trip mismatch for %s: %v", first[i].Name, err)
+			}
+		}
+		for idxPos, rawIdx := range first[i].Indexes {
+			if !bytes.Equal(rawIdx, second[i].Indexes[idxPos]) {
+				t.Fatalf("index %d differs for %s", idxPos, first[i].Name)
+			}
+			name, canonIdx, err := CanonicalizeIndexJSON(rawIdx)
+			if err != nil || name == "" || !bytes.Equal(canonIdx, rawIdx) {
+				t.Fatalf("index round-trip mismatch for %s[%d]: %v", first[i].Name, idxPos, err)
+			}
+		}
+	}
+	// Verify view vs collection separation and rejection of disallowed keys.
+	if first[3].Kind != "view" || first[3].View == nil || first[3].View.ViewOn != "orders" || len(first[3].Indexes) != 0 {
+		t.Fatalf("unexpected view projection: %+v", first[3])
+	}
+	if _, err := CanonicalizeOptionsJSON([]byte(`{"validator":{}}`)); err == nil {
+		t.Fatal("accepted validator inside general options")
+	}
+	if _, err := CanonicalizeValidatorJSON([]byte(`{}`)); err == nil {
+		t.Fatal("accepted empty validator object")
+	}
+	if _, err := CanonicalizeValidatorJSON([]byte(`{"capped":true}`)); err == nil {
+		t.Fatal("accepted non-validator key in validator object")
+	}
+	if _, _, err := CanonicalizeIndexJSON([]byte(`{"name":"x","key":{"a":{"$numberInt":"1"}},"ns":"db.x"}`)); err == nil {
+		t.Fatal("accepted disallowed ns field in index")
+	}
+}

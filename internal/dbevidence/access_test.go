@@ -11,6 +11,7 @@ import (
 	opengauss "gitcode.com/opengauss/openGauss-connector-go-pq"
 	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
+	mongoOptions "go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 func TestAccessPlanIsRedactedAndDoesNotOpenNetwork(t *testing.T) {
@@ -127,7 +128,7 @@ func TestDefaultCredentialEnvIsDeterministic(t *testing.T) {
 }
 
 func TestConnectionStringExamplesAreDriverVerifiedAndDocumented(t *testing.T) {
-	for _, engine := range []Engine{EngineSQLite, EngineMongoDB, Engine("")} {
+	for _, engine := range []Engine{EngineSQLite, Engine("")} {
 		if got := ConnectionStringExample(engine); got != "" {
 			t.Fatalf("engine %q must not publish a server DSN example, got %q", engine, got)
 		}
@@ -146,6 +147,7 @@ func TestConnectionStringExamplesAreDriverVerifiedAndDocumented(t *testing.T) {
 			"<host>", "db.example.test",
 			"<port>", port,
 			"<database>", "app",
+			"<authdb>", "app",
 		)
 		return replacer.Replace(example)
 	}
@@ -177,6 +179,13 @@ func TestConnectionStringExamplesAreDriverVerifiedAndDocumented(t *testing.T) {
 			parse: func(dsn string) error {
 				_, err := opengauss.ParseConfigStrict(dsn)
 				return err
+			},
+		},
+		{
+			engine: EngineMongoDB,
+			port:   "27017",
+			parse: func(dsn string) error {
+				return mongoOptions.Client().ApplyURI(dsn).Validate()
 			},
 		},
 	}

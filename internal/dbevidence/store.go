@@ -53,7 +53,8 @@ func writeSnapshotLocked(repoRoot string, manifest SourceManifest, snapshot Snap
 		return fmt.Errorf("source manifest and snapshot semantics differ")
 	}
 	root := RuntimeEvidenceRoot(repoRoot)
-	sourceDir, tablesDir, err := ensureEvidenceDirectories(repoRoot, manifest.SourceID)
+	subdir := evidenceObjectSubdir(snapshot.EvidenceVersion)
+	sourceDir, objectsDir, err := ensureEvidenceDirectories(repoRoot, manifest.SourceID, subdir)
 	if err != nil {
 		return err
 	}
@@ -65,22 +66,17 @@ func writeSnapshotLocked(repoRoot string, manifest SourceManifest, snapshot Snap
 		if sha256Hex(data) != record.TableEvidenceSHA256 {
 			return fmt.Errorf("canonical evidence hash mismatch for %s", record.ObjectRef)
 		}
-		var table TableEvidence
-		if err := decodeStrict(data, &table); err != nil {
-			return fmt.Errorf("invalid canonical evidence for %s", record.ObjectRef)
+		if err := verifyCanonicalObjectBytes(snapshot.EvidenceVersion, record, data); err != nil {
+			return err
 		}
-		canonical, canonicalData, digest, components, err := CanonicalTable(table)
-		if err != nil || canonical.ObjectRef != record.ObjectRef || digest != record.TableEvidenceSHA256 || components != record.ComponentHashes || !bytes.Equal(canonicalData, data) {
-			return fmt.Errorf("non-canonical evidence for %s", record.ObjectRef)
-		}
-		target, err := resolveEvidenceRef(root, snapshot.SourceID, record)
+		target, err := resolveEvidenceRef(root, snapshot.SourceID, snapshot.EvidenceVersion, record)
 		if err != nil {
 			return err
 		}
-		if filepath.Dir(target) != tablesDir {
+		if filepath.Dir(target) != objectsDir {
 			return fmt.Errorf("unsafe evidence_ref")
 		}
-		if _, currentTablesDir, err := ensureEvidenceDirectories(repoRoot, manifest.SourceID); err != nil || currentTablesDir != tablesDir {
+		if _, currentObjectsDir, err := ensureEvidenceDirectories(repoRoot, manifest.SourceID, subdir); err != nil || currentObjectsDir != objectsDir {
 			return fmt.Errorf("unsafe database evidence directory")
 		}
 		if err := rejectEvidenceWriteTarget(target); err != nil {
@@ -98,7 +94,7 @@ func writeSnapshotLocked(repoRoot string, manifest SourceManifest, snapshot Snap
 	if err != nil {
 		return err
 	}
-	currentSourceDir, _, err := ensureEvidenceDirectories(repoRoot, manifest.SourceID)
+	currentSourceDir, _, err := ensureEvidenceDirectories(repoRoot, manifest.SourceID, subdir)
 	if err != nil || currentSourceDir != sourceDir {
 		return fmt.Errorf("unsafe database evidence directory")
 	}
@@ -117,13 +113,20 @@ func writeSnapshotLocked(repoRoot string, manifest SourceManifest, snapshot Snap
 	return nil
 }
 
-func ensureEvidenceDirectories(repoRoot, sourceID string) (string, string, error) {
-	if !sourceIDPattern.MatchString(sourceID) {
+func evidenceObjectSubdir(evidenceVersion string) string {
+	if evidenceVersion == CollectionEvidenceVersion {
+		return "collections"
+	}
+	return "tables"
+}
+
+func ensureEvidenceDirectories(repoRoot, sourceID, subdir string) (string, string, error) {
+	if !sourceIDPattern.MatchString(sourceID) || (subdir != "tables" && subdir != "collections") {
 		return "", "", fmt.Errorf("invalid source_id")
 	}
 	current := repoRoot
-	var sourceDir, tablesDir string
-	for index, component := range []string{".aoci", "database", "evidence", sourceID, "tables"} {
+	var sourceDir, objectsDir string
+	for index, component := range []string{".aoci", "database", "evidence", sourceID, subdir} {
 		current = filepath.Join(current, component)
 		info, err := os.Lstat(current)
 		if errors.Is(err, os.ErrNotExist) {
@@ -142,10 +145,10 @@ func ensureEvidenceDirectories(repoRoot, sourceID string) (string, string, error
 			sourceDir = current
 		}
 		if index == 4 {
-			tablesDir = current
+			objectsDir = current
 		}
 	}
-	return sourceDir, tablesDir, nil
+	return sourceDir, objectsDir, nil
 }
 
 func rejectEvidenceWriteTarget(path string) error {
@@ -185,8 +188,11 @@ func LoadSnapshot(repoRoot, sourceID string) (SourceManifest, Snapshot, bool, er
 	if err := decodeStrict(snapshotData, &snapshot); err != nil {
 		return SourceManifest{}, Snapshot{}, true, fmt.Errorf("invalid snapshot manifest: %w", err)
 	}
-	if manifest.Version != SourceManifestVersion || snapshot.Version != SnapshotVersion || snapshot.EvidenceVersion != EvidenceVersion {
+	if manifest.Version != SourceManifestVersion || snapshot.Version != SnapshotVersion || !ValidEvidenceVersion(snapshot.EvidenceVersion) {
 		return SourceManifest{}, Snapshot{}, true, fmt.Errorf("unsupported database evidence version")
+	}
+	if snapshot.EvidenceVersion != EvidenceVersionForEngine(snapshot.Engine) {
+		return SourceManifest{}, Snapshot{}, true, fmt.Errorf("database evidence version does not match engine")
 	}
 	if manifest.SourceID != sourceID || snapshot.SourceID != sourceID || manifest.Engine != snapshot.Engine || manifest.Database != snapshot.Database {
 		return SourceManifest{}, Snapshot{}, true, fmt.Errorf("database evidence identity mismatch")
@@ -209,7 +215,7 @@ func LoadSnapshot(repoRoot, sourceID string) (SourceManifest, Snapshot, bool, er
 		return SourceManifest{}, Snapshot{}, true, fmt.Errorf("snapshot manifest is not canonical")
 	}
 	for _, record := range snapshot.Tables {
-		_, err := resolveEvidenceRef(RuntimeEvidenceRoot(repoRoot), snapshot.SourceID, record)
+		_, err := resolveEvidenceRef(RuntimeEvidenceRoot(repoRoot), snapshot.SourceID, snapshot.EvidenceVersion, record)
 		if err != nil {
 			return SourceManifest{}, Snapshot{}, true, err
 		}
@@ -220,13 +226,8 @@ func LoadSnapshot(repoRoot, sourceID string) (SourceManifest, Snapshot, bool, er
 		if sha256Hex(data) != record.TableEvidenceSHA256 {
 			return SourceManifest{}, Snapshot{}, true, fmt.Errorf("evidence hash mismatch for %s", record.ObjectRef)
 		}
-		var table TableEvidence
-		if err := decodeStrict(data, &table); err != nil {
-			return SourceManifest{}, Snapshot{}, true, fmt.Errorf("invalid evidence for %s: %w", record.ObjectRef, err)
-		}
-		canonical, canonicalData, digest, components, err := CanonicalTable(table)
-		if err != nil || canonical.ObjectRef != record.ObjectRef || digest != record.TableEvidenceSHA256 || string(canonicalData) != string(data) || components != record.ComponentHashes {
-			return SourceManifest{}, Snapshot{}, true, fmt.Errorf("non-canonical evidence for %s", record.ObjectRef)
+		if err := verifyCanonicalObjectBytes(snapshot.EvidenceVersion, record, data); err != nil {
+			return SourceManifest{}, Snapshot{}, true, err
 		}
 	}
 	identityData, err := snapshotIdentityBytes(snapshot)
@@ -238,7 +239,7 @@ func LoadSnapshot(repoRoot, sourceID string) (SourceManifest, Snapshot, bool, er
 
 func LoadTableEvidence(repoRoot string, record SnapshotTable) (TableEvidence, error) {
 	sourceID := sourceIDFromEvidenceRef(record.EvidenceRef)
-	_, err := resolveEvidenceRef(RuntimeEvidenceRoot(repoRoot), sourceID, record)
+	_, err := resolveEvidenceRef(RuntimeEvidenceRoot(repoRoot), sourceID, EvidenceVersion, record)
 	if err != nil {
 		return TableEvidence{}, err
 	}
@@ -258,6 +259,102 @@ func LoadTableEvidence(repoRoot string, record SnapshotTable) (TableEvidence, er
 		return TableEvidence{}, fmt.Errorf("non-canonical evidence for %s", record.ObjectRef)
 	}
 	return canonical, nil
+}
+
+func LoadCollectionEvidence(repoRoot string, record SnapshotTable) (CollectionEvidence, error) {
+	sourceID := sourceIDFromEvidenceRef(record.EvidenceRef)
+	_, err := resolveEvidenceRef(RuntimeEvidenceRoot(repoRoot), sourceID, CollectionEvidenceVersion, record)
+	if err != nil {
+		return CollectionEvidence{}, err
+	}
+	data, err := readEvidenceFile(repoRoot, record.EvidenceRef)
+	if err != nil {
+		return CollectionEvidence{}, err
+	}
+	if sha256Hex(data) != record.TableEvidenceSHA256 {
+		return CollectionEvidence{}, fmt.Errorf("evidence hash mismatch for %s", record.ObjectRef)
+	}
+	var collection CollectionEvidence
+	if err := decodeStrict(data, &collection); err != nil {
+		return CollectionEvidence{}, err
+	}
+	canonical, canonicalData, digest, components, err := CanonicalCollection(collection)
+	if err != nil || canonical.ObjectRef != record.ObjectRef || digest != record.TableEvidenceSHA256 || components != record.ComponentHashes || !bytes.Equal(canonicalData, data) {
+		return CollectionEvidence{}, fmt.Errorf("non-canonical evidence for %s", record.ObjectRef)
+	}
+	return canonical, nil
+}
+
+// ValidateObjectEvidence verifies the persisted canonical Evidence file for
+// either SQL table or MongoDB collection Evidence.
+func ValidateObjectEvidence(repoRoot, evidenceVersion string, record SnapshotTable) error {
+	switch evidenceVersion {
+	case EvidenceVersion:
+		_, err := LoadTableEvidence(repoRoot, record)
+		return err
+	case CollectionEvidenceVersion:
+		_, err := LoadCollectionEvidence(repoRoot, record)
+		return err
+	default:
+		return fmt.Errorf("unsupported evidence version %q", evidenceVersion)
+	}
+}
+
+// LoadEvidenceBundle loads and verifies one SQL table or MongoDB collection
+// Evidence file and returns its EvidenceBundle along with the canonical object
+// Evidence bytes for transport sizing.
+func LoadEvidenceBundle(repoRoot, evidenceVersion string, record SnapshotTable, migrationRefs, codeRefs []string, existingEntry *string) (EvidenceBundle, []byte, error) {
+	switch evidenceVersion {
+	case EvidenceVersion:
+		table, err := LoadTableEvidence(repoRoot, record)
+		if err != nil {
+			return EvidenceBundle{}, nil, err
+		}
+		canonical, err := CanonicalJSON(table)
+		if err != nil {
+			return EvidenceBundle{}, nil, err
+		}
+		return BuildEvidenceBundle(table, record.TableEvidenceSHA256, migrationRefs, codeRefs, existingEntry), canonical, nil
+	case CollectionEvidenceVersion:
+		collection, err := LoadCollectionEvidence(repoRoot, record)
+		if err != nil {
+			return EvidenceBundle{}, nil, err
+		}
+		canonical, err := CanonicalJSON(collection)
+		if err != nil {
+			return EvidenceBundle{}, nil, err
+		}
+		return BuildCollectionEvidenceBundle(collection, record.TableEvidenceSHA256, migrationRefs, codeRefs, existingEntry), canonical, nil
+	default:
+		return EvidenceBundle{}, nil, fmt.Errorf("unsupported evidence version %q", evidenceVersion)
+	}
+}
+
+func verifyCanonicalObjectBytes(evidenceVersion string, record SnapshotTable, data []byte) error {
+	switch evidenceVersion {
+	case EvidenceVersion:
+		var table TableEvidence
+		if err := decodeStrict(data, &table); err != nil {
+			return fmt.Errorf("invalid canonical evidence for %s: %w", record.ObjectRef, err)
+		}
+		canonical, canonicalData, digest, components, err := CanonicalTable(table)
+		if err != nil || canonical.ObjectRef != record.ObjectRef || digest != record.TableEvidenceSHA256 || components != record.ComponentHashes || !bytes.Equal(canonicalData, data) {
+			return fmt.Errorf("non-canonical evidence for %s", record.ObjectRef)
+		}
+		return nil
+	case CollectionEvidenceVersion:
+		var collection CollectionEvidence
+		if err := decodeStrict(data, &collection); err != nil {
+			return fmt.Errorf("invalid canonical evidence for %s: %w", record.ObjectRef, err)
+		}
+		canonical, canonicalData, digest, components, err := CanonicalCollection(collection)
+		if err != nil || canonical.ObjectRef != record.ObjectRef || digest != record.TableEvidenceSHA256 || components != record.ComponentHashes || !bytes.Equal(canonicalData, data) {
+			return fmt.Errorf("non-canonical evidence for %s", record.ObjectRef)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported database evidence version %q", evidenceVersion)
+	}
 }
 
 func readEvidenceFile(repoRoot, evidenceRef string) ([]byte, error) {
@@ -425,11 +522,14 @@ func validateSnapshot(snapshot Snapshot) error {
 	if !allStringsUTF8(reflect.ValueOf(snapshot)) {
 		return fmt.Errorf("database snapshot contains invalid UTF-8")
 	}
-	if snapshot.Version != SnapshotVersion || snapshot.EvidenceVersion != EvidenceVersion || !sourceIDPattern.MatchString(snapshot.SourceID) || snapshot.Database == "" {
+	if snapshot.Version != SnapshotVersion || !ValidEvidenceVersion(snapshot.EvidenceVersion) || !sourceIDPattern.MatchString(snapshot.SourceID) || snapshot.Database == "" {
 		return fmt.Errorf("invalid database snapshot identity")
 	}
 	if !supportedEngine(snapshot.Engine) {
 		return fmt.Errorf("invalid database snapshot engine")
+	}
+	if snapshot.EvidenceVersion != EvidenceVersionForEngine(snapshot.Engine) {
+		return fmt.Errorf("database snapshot evidence version does not match engine")
 	}
 	if snapshot.BusinessDataRead {
 		return fmt.Errorf("database snapshot is not canonical")
@@ -448,10 +548,10 @@ func validateSnapshot(snapshot Snapshot) error {
 	}
 	lastRef := ""
 	for _, record := range snapshot.Tables {
-		if record.ObjectRef <= lastRef || !validSHA256(record.TableEvidenceSHA256) || !validComponentHashes(record.ComponentHashes) {
+		if record.ObjectRef <= lastRef || !validSHA256(record.TableEvidenceSHA256) || !validComponentHashesForVersion(snapshot.EvidenceVersion, record.ComponentHashes) {
 			return fmt.Errorf("database snapshot table inventory is invalid")
 		}
-		if _, err := resolveEvidenceRef(".", snapshot.SourceID, record); err != nil {
+		if _, err := resolveEvidenceRef(".", snapshot.SourceID, snapshot.EvidenceVersion, record); err != nil {
 			return err
 		}
 		lastRef = record.ObjectRef
@@ -472,11 +572,14 @@ func validateBaseline(baseline Baseline) error {
 	}
 	lastSource := ""
 	for _, source := range baseline.Sources {
-		if source.SourceID <= lastSource || !sourceIDPattern.MatchString(source.SourceID) || source.Database == "" || source.EvidenceVersion != EvidenceVersion || !validSHA256(source.SourceSnapshotSHA256) {
+		if source.SourceID <= lastSource || !sourceIDPattern.MatchString(source.SourceID) || source.Database == "" || !ValidEvidenceVersion(source.EvidenceVersion) || !validSHA256(source.SourceSnapshotSHA256) {
 			return fmt.Errorf("invalid Baseline source identity")
 		}
 		if !supportedEngine(source.Engine) {
 			return fmt.Errorf("invalid Baseline source engine")
+		}
+		if source.EvidenceVersion != EvidenceVersionForEngine(source.Engine) {
+			return fmt.Errorf("invalid Baseline source evidence version for engine")
 		}
 		for _, values := range [][]string{source.Namespaces, source.IncludeNamespaces, source.ExcludeNamespaces, source.IncludeTables, source.ExcludeTables} {
 			if !slices.Equal(values, sortedCopy(values)) || hasDuplicateStrings(values) {
@@ -485,7 +588,7 @@ func validateBaseline(baseline Baseline) error {
 		}
 		lastTable := ""
 		for _, table := range source.Tables {
-			if table.ObjectRef <= lastTable || !validSHA256(table.TableEvidenceSHA256) || !validComponentHashes(table.ComponentHashes) {
+			if table.ObjectRef <= lastTable || !validSHA256(table.TableEvidenceSHA256) || !validComponentHashesForVersion(source.EvidenceVersion, table.ComponentHashes) {
 				return fmt.Errorf("invalid Baseline table inventory")
 			}
 			lastTable = table.ObjectRef
@@ -503,11 +606,11 @@ func sameSourceSelection(manifest SourceManifest, snapshot Snapshot) bool {
 		slices.Equal(manifest.ExcludeTables, snapshot.ExcludeTables)
 }
 
-func resolveEvidenceRef(root, sourceID string, record SnapshotTable) (string, error) {
-	if !sourceIDPattern.MatchString(sourceID) || !validSHA256(record.TableEvidenceSHA256) {
+func resolveEvidenceRef(root, sourceID, evidenceVersion string, record SnapshotTable) (string, error) {
+	if !sourceIDPattern.MatchString(sourceID) || !validSHA256(record.TableEvidenceSHA256) || !ValidEvidenceVersion(evidenceVersion) {
 		return "", fmt.Errorf("invalid evidence reference")
 	}
-	want := sourceID + "/tables/" + record.TableEvidenceSHA256 + ".json"
+	want := sourceID + "/" + evidenceObjectSubdir(evidenceVersion) + "/" + record.TableEvidenceSHA256 + ".json"
 	if record.EvidenceRef != want {
 		return "", fmt.Errorf("unsafe evidence reference")
 	}
@@ -531,8 +634,21 @@ func validSHA256(value string) bool {
 	return err == nil
 }
 
-func validComponentHashes(hashes ComponentHashes) bool {
-	return validSHA256(hashes.Columns) && validSHA256(hashes.PrimaryKey) && validSHA256(hashes.UniqueConstraints) && validSHA256(hashes.ForeignKeys) && validSHA256(hashes.Checks) && validSHA256(hashes.Indexes) && validSHA256(hashes.Partition)
+func validComponentHashesForVersion(evidenceVersion string, hashes ComponentHashes) bool {
+	switch evidenceVersion {
+	case EvidenceVersion:
+		return validSHA256(hashes.Columns) && validSHA256(hashes.PrimaryKey) &&
+			validSHA256(hashes.UniqueConstraints) && validSHA256(hashes.ForeignKeys) &&
+			validSHA256(hashes.Checks) && validSHA256(hashes.Indexes) && validSHA256(hashes.Partition) &&
+			hashes.Options == "" && hashes.Validator == "" && hashes.View == ""
+	case CollectionEvidenceVersion:
+		return validSHA256(hashes.Options) && validSHA256(hashes.Validator) &&
+			validSHA256(hashes.Indexes) && validSHA256(hashes.View) &&
+			hashes.Columns == "" && hashes.PrimaryKey == "" && hashes.UniqueConstraints == "" &&
+			hashes.ForeignKeys == "" && hashes.Checks == "" && hashes.Partition == ""
+	default:
+		return false
+	}
 }
 
 func hasDuplicateStrings(values []string) bool {

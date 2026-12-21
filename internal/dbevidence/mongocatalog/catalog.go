@@ -28,6 +28,10 @@ type observation struct {
 
 // Matching passes cannot detect changes reverted between observations.
 func collect(ctx context.Context, database *mongo.Database) (*Catalog, error) {
+	return collectWithFilter(ctx, database, nil)
+}
+
+func collectWithFilter(ctx context.Context, database *mongo.Database, include func(string) bool) (*Catalog, error) {
 	if ctx == nil || database == nil {
 		return nil, &Error{Code: "connection_failed", Op: "open"}
 	}
@@ -38,11 +42,11 @@ func collect(ctx context.Context, database *mongo.Database) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	first, err := readCatalog(ctx, database)
+	first, err := readCatalog(ctx, database, include)
 	if err != nil {
 		return nil, err
 	}
-	second, err := readCatalog(ctx, database)
+	second, err := readCatalog(ctx, database, include)
 	if err != nil {
 		return nil, err
 	}
@@ -56,13 +60,17 @@ func collect(ctx context.Context, database *mongo.Database) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
+	projected, err := projectCollections(second)
+	if err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return &Catalog{ServerVersion: version, Evidence: encoded}, nil
+	return &Catalog{ServerVersion: version, Evidence: encoded, Collections: projected}, nil
 }
 
-func readCatalog(ctx context.Context, database *mongo.Database) ([]observation, error) {
+func readCatalog(ctx context.Context, database *mongo.Database, include func(string) bool) ([]observation, error) {
 	listing, err := readDocuments(ctx, database, bson.D{{Key: "listCollections", Value: 1}})
 	if err != nil {
 		return nil, err
@@ -82,6 +90,9 @@ func readCatalog(ctx context.Context, database *mongo.Database) ([]observation, 
 	for _, item := range listing {
 		name := item.Lookup("name").StringValue()
 		if strings.HasPrefix(name, "system.") {
+			continue
+		}
+		if include != nil && !include(name) {
 			continue
 		}
 		entry, err := observe(item, buckets["system.buckets."+name])

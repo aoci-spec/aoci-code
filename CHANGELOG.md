@@ -2,6 +2,14 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- Added end-to-end read-only MongoDB Collection Evidence and Database Cognition support (`database-collection-evidence/v1`, #135, #222):
+  - Added the read-only catalog collector under `internal/dbevidence/mongocatalog` (contributed in #222) pinned to `go.mongodb.org/mongo-driver/v2 v2.10.1`, enforcing `mongodb://`/`mongodb+srv://` TLS validation, official MongoDB `buildInfo` verification (rejecting DocumentDB, Cosmos DB, and FerretDB), `include_tables`/`exclude_tables` collection filtering before `listIndexes` and two-pass stability checks, time-series backing bucket UUID guards, and redacted error classification without raw driver unwrapping.
+  - Wired MongoDB collections, time-series collections, and views into `internal/dbevidence`, `internal/dbcognition`, CLI (`source access`/`inspect`/`snapshot`/`inventory`/`verify`/`baseline accept`/`evidence bundle`), governance, Database Bootstrap, and `capability-manifest/v1` (`mongodb_collection_evidence`), using Canonical Extended JSON so BSON scalar types (`$numberLong`, `$numberDecimal`, etc.) and nested key/pipeline order stay exact without inventing SQL columns or constraints, with independent component drift (`options`, `validator`, `indexes`, `view`) and fail-closed rejection on older binaries.
+  - Updated supply-chain and license gates (`scripts/check-licenses.sh`, `THIRD-PARTY-NOTICES`, `docs/supply-chain.md`, `scripts/check-deps.sh`) for the 31-module release closure and added MongoDB 7.0/8.0 `-race` integration coverage in `full-confidence.yml`.
+- Clarified `guide.recovery_pending.entries` in both `en-US` and `zh-CN` to limit replay to one attempt with the original complete batch and direct agents to stop retrying on `write_conflict` or missing payload (#257, #278).
+
 ## v0.2.4
 
 - Hardened cross-process locking, CAS recovery, and forward-compatibility guards:

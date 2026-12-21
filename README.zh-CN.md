@@ -72,7 +72,7 @@ Agent 会用 `aoci ui --detach --json` 在后台启动面板并把链接交给�
 
 索引由 AOCI 的 MCP 工具创作，而 `init` 刚写入的 MCP server 在当时那个会话里还没有加载，所以建立索引必须放在重启之后。支持动态加载 MCP 的宿主可能不必重启；判断方法见“宿主集成”。
 
-如果你的项目有数据库（目前支持 MySQL、PostgreSQL，以及受限支持的 openGauss 6.0.5 和 SQLite），推荐再建立数据库索引。先按“Database Cognition”一节声明数据源，服务端数据库还要在宿主环境里提供连接串环境变量（AOCI 不保存凭据；SQLite 数据源改用 `--path` 指定文件），然后输入：
+如果你的项目有数据库（目前支持 MySQL、PostgreSQL、MongoDB，以及受限支持的 openGauss 6.0.5 和 SQLite），推荐再建立数据库索引。先按“Database Cognition”一节声明数据源，服务端数据库还要在宿主环境里提供连接串环境变量（AOCI 不保存凭据；SQLite 数据源改用 `--path` 指定文件），然后输入：
 
 ```text
 请建立这个项目的数据库AOCI索引。
@@ -771,7 +771,7 @@ aoci --repo . database source add \
 aoci --repo . database source access --source primary --json
 ```
 
-该命令不连接数据库，不返回凭据值，也不会要求普通用户在对话中粘贴 DSN。它只在进程内检查该环境变量是否已设置且非空，不校验连接串格式，因此 `status=ready` 不代表格式正确（格式与连通性要到显式运行 `source inspect`、`snapshot` 或 `verify` 时由驱动验证）。数据库或基础设施管理员应在 AOCI 进程外部提供对应环境变量，并授予只读、最小权限的系统目录访问能力。Source 配置只保存凭据**引用名称**，不保存 Secret。请在启动编码助手之前就把该环境变量配进宿主环境（例如 shell 配置），不要把密码写进对话、命令参数或项目文件；助手拿不到时会停下来告诉你。各服务端引擎（PostgreSQL、MySQL、openGauss）实际接受的连接串格式见[连接串格式](https://github.com/aoci-spec/aoci-code/blob/v0.2.4/docs/database-evidence.md#connection-string-formats)；在尚未设置凭据环境变量时，`aoci database source access --source <id> --json` 回包中的 `connection_string_example` 也会直接给出当前引擎接受的格式（无需额外查阅仓库文档）。
+该命令不连接数据库，不返回凭据值，也不会要求普通用户在对话中粘贴 DSN。它只在进程内检查该环境变量是否已设置且非空，不校验连接串格式，因此 `status=ready` 不代表格式正确（格式与连通性要到显式运行 `source inspect`、`snapshot` 或 `verify` 时由驱动验证）。数据库或基础设施管理员应在 AOCI 进程外部提供对应环境变量，并授予只读、最小权限的系统目录访问能力。Source 配置只保存凭据**引用名称**，不保存 Secret。请在启动编码助手之前就把该环境变量配进宿主环境（例如 shell 配置），不要把密码写进对话、命令参数或项目文件；助手拿不到时会停下来告诉你。各服务端引擎（PostgreSQL、MySQL、openGauss、MongoDB）实际接受的连接串格式见[连接串格式](https://github.com/aoci-spec/aoci-code/blob/v0.2.4/docs/database-evidence.md#connection-string-formats)；在尚未设置凭据环境变量时，`aoci database source access --source <id> --json` 回包中的 `connection_string_example` 也会直接给出当前引擎接受的格式（无需额外查阅仓库文档）。
 
 当前版本只提供 Environment Credential Provider。Vault、Kubernetes Secret、AWS/GCP/Azure 等 Cloud Secret Manager 可以在后续版本通过同一 Provider 边界接入，但它们不是当前能力，也不应在 README 中暗示已经可用。
 

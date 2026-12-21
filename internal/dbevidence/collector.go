@@ -76,6 +76,7 @@ type Collector struct {
 	getenv             func(string) string
 	open               databaseOpener
 	credentialProvider CredentialProvider
+	collectMongo       mongoCatalogCollector
 }
 
 func NewCollector() *Collector {
@@ -126,6 +127,22 @@ func openOpenGaussDatabase(dsn string, _ func(string) string) (*sql.DB, error) {
 }
 
 func (collector *Collector) Inspect(ctx context.Context, source SourceConfig) (Inspection, error) {
+	if source.Engine == EngineMongoDB {
+		manifest, collections, err := collector.collectMongoDB(ctx, source)
+		if err != nil {
+			return Inspection{}, err
+		}
+		namespaces := make([]string, 0, 1)
+		if len(collections) > 0 {
+			namespaces = append(namespaces, manifest.Database)
+		}
+		return Inspection{
+			Version: 1, SourceID: manifest.SourceID, Engine: manifest.Engine,
+			Database: manifest.Database, ServerVersion: manifest.ServerVersion,
+			CaseSemantics: manifest.CaseSemantics, VisibleNamespaces: namespaces,
+			VisibleTables: len(collections), BusinessDataRead: false,
+		}, nil
+	}
 	// Inspect exercises the complete catalog-query permission boundary but
 	// discards the collected facts instead of writing runtime Evidence.
 	manifest, tables, err := collector.collect(ctx, source, false)
@@ -150,6 +167,17 @@ func (collector *Collector) Inspect(ctx context.Context, source SourceConfig) (I
 }
 
 func (collector *Collector) Snapshot(ctx context.Context, source SourceConfig) (SourceManifest, Snapshot, map[string][]byte, error) {
+	if source.Engine == EngineMongoDB {
+		manifest, collections, err := collector.collectMongoDB(ctx, source)
+		if err != nil {
+			return SourceManifest{}, Snapshot{}, nil, err
+		}
+		snapshot, files, err := BuildCollectionSnapshot(manifest, collections)
+		if err != nil {
+			return SourceManifest{}, Snapshot{}, nil, &SourceError{Code: "evidence_invalid", SourceID: source.SourceID, Op: "canonicalize"}
+		}
+		return manifest, snapshot, files, nil
+	}
 	manifest, tables, err := collector.collect(ctx, source, false)
 	if err != nil {
 		return SourceManifest{}, Snapshot{}, nil, err

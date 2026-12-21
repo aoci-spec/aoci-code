@@ -323,10 +323,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Read-only MongoDB catalog integration
+      - name: Read-only MongoDB catalog and Evidence integration
         env:
           AOCI_TEST_MONGODB_ADMIN_URI: mongodb://fixture-admin:fixture-admin-test-password@127.0.0.1:${{ job.services.mongodb.ports[27017] }}/?directConnection=true
-        run: go test -race -tags=integration -count=1 -v ./internal/dbevidence/mongocatalog
+        run: |
+          go test -race -tags=integration -count=1 -v ./internal/dbevidence/mongocatalog
+          go test -race -tags=integration -count=1 -v -run TestMongoDBRealCatalogCollectionAndDrift ./internal/dbevidence
 
   postgresql-integration:
     timeout-minutes: 30

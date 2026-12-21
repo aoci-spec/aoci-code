@@ -1,6 +1,7 @@
 package dbcognition
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,7 +76,7 @@ func declaredSourceState(assessment Assessment, sourceID string) string {
 	return ""
 }
 
-func TestMongoDBDeclarationDoesNotBlockExistingCognition(t *testing.T) {
+func TestMongoDBSourceParticipatesInCognitionAssessment(t *testing.T) {
 	root, sources := databaseFixture(t, []string{"users"}, []string{"users"})
 	set := loadFixtureSet(t, root)
 	state := baseline.NewBaseline(nil)
@@ -89,32 +90,90 @@ func TestMongoDBDeclarationDoesNotBlockExistingCognition(t *testing.T) {
 	if before := Assess(root, sources, set, state); !before.CognitionCurrent {
 		t.Fatalf("existing source is not current: %+v", before)
 	}
-	declared := dbevidence.SourceConfig{SourceID: "app", Engine: dbevidence.EngineMongoDB,
+	mongoSource := dbevidence.SourceConfig{SourceID: "app", Engine: dbevidence.EngineMongoDB,
 		Database: "app", CredentialEnv: "AOCI_DB_APP_URI", Enabled: true}
-	if err := dbevidence.NormalizeSource(&declared); err != nil {
+	if err := dbevidence.NormalizeSource(&mongoSource); err != nil {
 		t.Fatal(err)
 	}
-	after := Assess(root, append(sources, declared), set, state)
-	if !after.CognitionCurrent || after.BlockingSourceCount != 0 ||
-		declaredSourceState(after, "app") != machinecontract.DatabaseCognitionEngineNotImplemented {
-		t.Fatalf("MongoDB declaration blocked existing cognition: %+v", after)
+	after := Assess(root, append(sources, mongoSource), set, state)
+	if after.CognitionCurrent || after.BlockingSourceCount != 1 || after.NextAction != machinecontract.DatabaseCognitionActionSnapshotOrRepair ||
+		declaredSourceState(after, "app") != machinecontract.DatabaseCognitionEvidenceUnavailable {
+		t.Fatalf("missing MongoDB Evidence was ignored: %+v", after)
 	}
-	// A disabled MongoDB declaration owes nothing either: it is not a
-	// collectable source switched off, so it blocks no aligned source.
-	disabled := declared
+	// An uncollectable future engine declaration still stays non-blocking.
+	futureDeclared := dbevidence.SourceConfig{SourceID: "future", Engine: dbevidence.Engine("future_unimplemented"),
+		Database: "app", CredentialEnv: "AOCI_DB_FUTURE_URI", Enabled: true}
+	if future := Assess(root, append(sources, futureDeclared), set, state); !future.CognitionCurrent || future.BlockingSourceCount != 0 ||
+		declaredSourceState(future, "future") != machinecontract.DatabaseCognitionEngineNotImplemented {
+		t.Fatalf("uncollectable declaration blocked existing cognition: %+v", future)
+	}
+	// A disabled MongoDB source with no Entries does not block existing aligned sources.
+	disabled := mongoSource
 	disabled.SourceID, disabled.Enabled = "parked", false
 	if parked := Assess(root, append(sources, disabled), set, state); !parked.CognitionCurrent || parked.BlockingSourceCount != 0 {
-		t.Fatalf("a disabled MongoDB declaration blocked existing cognition: %+v", parked)
+		t.Fatalf("a disabled MongoDB source without Entries blocked existing cognition: %+v", parked)
 	}
-	// Without a Database Volume as well: a disabled declaration is no
-	// disabled source owing Evidence.
-	if parkedAlone := Assess(t.TempDir(), []dbevidence.SourceConfig{disabled}, nil, baseline.NewBaseline(nil)); parkedAlone.NextAction == machinecontract.DatabaseCognitionActionSnapshotOrRepair ||
-		declaredSourceState(parkedAlone, "parked") != machinecontract.DatabaseCognitionEngineNotImplemented {
-		t.Fatalf("a disabled MongoDB declaration without a Volume owes Evidence: %+v", parkedAlone)
+	alone := Assess(t.TempDir(), []dbevidence.SourceConfig{mongoSource}, nil, baseline.NewBaseline(nil))
+	if alone.CognitionCurrent || alone.BlockingSourceCount != 1 || alone.NextAction != machinecontract.DatabaseCognitionActionSnapshotOrRepair ||
+		declaredSourceState(alone, "app") != machinecontract.DatabaseCognitionEvidenceUnavailable {
+		t.Fatalf("MongoDB alone did not require Evidence: %+v", alone)
 	}
-	alone := Assess(t.TempDir(), []dbevidence.SourceConfig{declared}, nil, baseline.NewBaseline(nil))
-	if !alone.CognitionCurrent || alone.BlockingSourceCount != 0 ||
-		declaredSourceState(alone, "app") != machinecontract.DatabaseCognitionEngineNotImplemented {
-		t.Fatalf("MongoDB declaration required Evidence or a Database Volume: %+v", alone)
+}
+
+func TestMongoDBCollectionPlanAndSubmissionValidation(t *testing.T) {
+	root, _ := databaseFixture(t, nil, nil)
+	source := dbevidence.SourceConfig{SourceID: "mongo", Engine: dbevidence.EngineMongoDB, Database: "shop", CredentialEnv: "AOCI_DB_MONGO_URI", Enabled: true}
+	if err := dbevidence.NormalizeSource(&source); err != nil {
+		t.Fatal(err)
+	}
+	manifest := dbevidence.SourceManifest{
+		Version: dbevidence.SourceManifestVersion, SourceID: "mongo", Engine: dbevidence.EngineMongoDB,
+		Database: "shop", Namespaces: []string{"shop"},
+		IncludeNamespaces: []string{}, ExcludeNamespaces: []string{},
+		IncludeTables: []string{}, ExcludeTables: []string{},
+		CaseSemantics: dbevidence.CaseSemantics{IdentifierCase: "preserve_exact"},
+	}
+	col := dbevidence.CollectionEvidence{
+		Version:   dbevidence.CollectionEvidenceVersion,
+		ObjectRef: "database://mongo/shop/orders",
+		Engine:    dbevidence.EngineMongoDB,
+		SourceID:  "mongo",
+		Database:  "shop",
+		Namespace: "shop",
+		Name:      "orders",
+		Kind:      "collection",
+		Options:   json.RawMessage(`{}`),
+		Validator: json.RawMessage(`{"validator":{"$jsonSchema":{"required":["total"]}}}`),
+		Indexes:   []json.RawMessage{json.RawMessage(`{"key":{"_id":{"$numberInt":"1"}},"name":"_id_","v":{"$numberInt":"2"}}`)},
+	}
+	snapshot, files, err := dbevidence.BuildCollectionSnapshot(manifest, []dbevidence.CollectionEvidence{col})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dbevidence.WriteSnapshot(root, manifest, snapshot, files); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbevidence.AcceptSnapshot(root, snapshot, snapshot.SourceSnapshotSHA256); err != nil {
+		t.Fatal(err)
+	}
+	set := loadFixtureSet(t, root)
+	assessment := Assess(root, []dbevidence.SourceConfig{source}, set, baseline.NewBaseline(nil))
+	if assessment.CognitionCurrent || assessment.Summary.Missing != 1 || assessment.NextAction != machinecontract.DatabaseCognitionActionMaintain {
+		t.Fatalf("expected 1 missing MongoDB collection: %+v", assessment)
+	}
+	plan, err := BuildPlan(root, assessment, set, 10, 64*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Candidates) != 1 || plan.Candidates[0].EvidenceVersion != dbevidence.CollectionEvidenceVersion ||
+		plan.Candidates[0].EvidenceBundle.CollectionEvidence == nil || plan.Candidates[0].EvidenceBundle.TableEvidence != nil {
+		t.Fatalf("unexpected MongoDB cognition plan: %+v", plan)
+	}
+	receipt, err := ValidateSubmission(root, []dbevidence.SourceConfig{source}, plan.BatchID, []Submission{{
+		ObjectRef:   plan.Candidates[0].ObjectRef,
+		CandidateID: plan.Candidates[0].CandidateID,
+	}})
+	if err != nil || receipt.BatchID != plan.BatchID {
+		t.Fatalf("ValidateSubmission failed for MongoDB collection: receipt=%+v err=%v", receipt, err)
 	}
 }

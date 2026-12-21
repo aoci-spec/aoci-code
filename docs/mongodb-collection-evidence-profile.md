@@ -1,11 +1,12 @@
-# MongoDB collection Evidence profile (proposed)
+# MongoDB collection Evidence profile
 
-Status: a proposal from issue #135, written up by dayebishouji (#166), pending
-integration with Database Evidence. The internal collector reads the catalog
-twice into memory and exercises that boundary against MongoDB 7.0 and 8.0 in
-CI. The source declaration is documented in Database Evidence v1 under
-`spec/public`. The current binary accepts `mongodb` declarations and reports
-`engine_not_implemented` for access and collection.
+Status: implemented as `database-collection-evidence/v1` (issue #135, PR #222,
+and Database Evidence integration). The read-only collector in
+`internal/dbevidence/mongocatalog` and its Database Evidence / Database
+Cognition integration in `internal/dbevidence` and `internal/dbcognition`
+implement this profile and are verified against official MongoDB 7.0 and 8.0
+instances. The public contract is documented in
+[Database Evidence v1](../spec/public/aoci-database-evidence-v1.txt).
 
 ## 1. Authority and implementation boundary
 

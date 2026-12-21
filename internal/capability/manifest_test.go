@@ -56,6 +56,7 @@ func TestManifestIsSingleReadOnlyNineToolAuthority(t *testing.T) {
 		!containsCapability(manifest.CLILifecycleCapabilities, "database_to_code_impact_v1") ||
 		!containsCapability(manifest.DatabaseCapabilities, "opengauss_schema_evidence") ||
 		!containsCapability(manifest.DatabaseCapabilities, "sqlite_schema_evidence") ||
+		!containsCapability(manifest.DatabaseCapabilities, "mongodb_collection_evidence") ||
 		!containsCapability(manifest.InputSchemaVersions, cognition.CognitionEvolutionV1) ||
 		manifest.TTY.Mechanism != machinecontract.ApprovalMechanismInteractiveDigestConfirmation {
 		t.Fatalf("authorization contracts missing: %#v", manifest)

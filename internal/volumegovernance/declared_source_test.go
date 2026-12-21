@@ -41,7 +41,7 @@ func TestSQLiteSourceRequiresEvidenceForGovernance(t *testing.T) {
 	}
 }
 
-func TestMongoDBDeclarationKeepsGovernanceAligned(t *testing.T) {
+func TestMongoDBSourceRequiresEvidenceForGovernance(t *testing.T) {
 	for _, withDatabase := range []bool{false, true} {
 		root, cfg := alignedFixture(t, true, withDatabase)
 		cfg.DatabaseSources = append(cfg.DatabaseSources, dbevidence.SourceConfig{SourceID: "app", Engine: dbevidence.EngineMongoDB,
@@ -61,16 +61,16 @@ func TestMongoDBDeclarationKeepsGovernanceAligned(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !facts.GovernanceAligned || facts.DatabaseCognition.BlockingSourceCount != 0 {
-			t.Fatalf("declaration blocked governance (database volume=%t): %+v", withDatabase, facts)
+		if facts.Result != ResultEvidenceRequired || facts.GovernanceAligned || facts.DatabaseCognition.BlockingSourceCount != 1 ||
+			facts.NextRequiredAction != "snapshot_or_repair_evidence" {
+			t.Fatalf("MongoDB Evidence was not required (database volume=%t): result=%s next=%s findings=%#v", withDatabase, facts.Result, facts.NextRequiredAction, facts.Findings)
 		}
 	}
 }
 
-// With only MongoDB declarations and no Database Entry there is no Evidence
-// to accept: a missing Evidence Baseline owes nothing, with or without an
-// (empty) Database Volume.
-func TestMongoDBOnlyRepositoryOwesNoEvidenceBaseline(t *testing.T) {
+// With only an enabled MongoDB source and no Database Evidence yet, governance
+// requires collecting and accepting its Evidence Baseline before alignment.
+func TestMongoDBOnlyRepositoryRequiresEvidenceBaseline(t *testing.T) {
 	for _, withDatabase := range []bool{false, true} {
 		root, cfg := alignedFixture(t, true, withDatabase)
 		cfg.DatabaseSources = []dbevidence.SourceConfig{{SourceID: "app", Engine: dbevidence.EngineMongoDB,
@@ -80,7 +80,6 @@ func TestMongoDBOnlyRepositoryOwesNoEvidenceBaseline(t *testing.T) {
 		}
 		_ = os.Remove(dbevidence.BaselinePath(root))
 		if withDatabase {
-			// An empty Database Volume, recorded in the Baseline as it stands.
 			volume := filepath.Join(root, "aoci.database.txt")
 			if err := os.WriteFile(volume, []byte(cognition.DatabaseMarker+"\n"), 0o644); err != nil {
 				t.Fatal(err)
@@ -108,27 +107,19 @@ func TestMongoDBOnlyRepositoryOwesNoEvidenceBaseline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if withDatabase && (set.Volumes[cognition.ScopeDatabase] == nil || set.Volumes[cognition.ScopeDatabase].ObjectCount != 0) {
-			t.Fatalf("the fixture must hold an empty Database Volume: %+v", set.Volumes[cognition.ScopeDatabase])
-		}
 		facts, err := Assess(root, cfg, set)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !facts.GovernanceAligned || facts.DatabaseEvidence.State == ResultEvidenceRequired {
-			t.Fatalf("a MongoDB-only repository is not aligned (database volume=%t): state=%s findings=%+v", withDatabase, facts.DatabaseEvidence.State, facts.Findings)
-		}
-		for _, finding := range facts.Findings {
-			if finding.Code == "database_evidence_baseline_required" || finding.Code == "database_evidence_required" {
-				t.Fatalf("a MongoDB-only repository owes an Evidence Baseline (database volume=%t): %+v", withDatabase, facts.Findings)
-			}
+		if facts.GovernanceAligned || facts.Result != ResultEvidenceRequired {
+			t.Fatalf("a MongoDB-only repository without Evidence must not align (database volume=%t): state=%s findings=%+v", withDatabase, facts.DatabaseEvidence.State, facts.Findings)
 		}
 	}
 }
 
-// Without a Database Volume a disabled MongoDB declaration owes nothing:
+// Without a Database Volume a disabled MongoDB source owes nothing:
 // it is never reported as a disabled source owing Evidence.
-func TestDisabledMongoDBDeclarationWithoutVolumeKeepsGovernanceAligned(t *testing.T) {
+func TestDisabledMongoDBSourceWithoutVolumeKeepsGovernanceAligned(t *testing.T) {
 	root, cfg := alignedFixture(t, true, false)
 	cfg.DatabaseSources = []dbevidence.SourceConfig{{SourceID: "parked", Engine: dbevidence.EngineMongoDB,
 		Database: "app", CredentialEnv: "AOCI_DB_APP_URI", Enabled: false}}
@@ -149,10 +140,10 @@ func TestDisabledMongoDBDeclarationWithoutVolumeKeepsGovernanceAligned(t *testin
 	}
 	for _, finding := range facts.Findings {
 		if finding.Code == "source_disabled" || finding.Code == "database_source_disabled" {
-			t.Fatalf("a disabled MongoDB declaration was reported as owing: %+v", facts.Findings)
+			t.Fatalf("a disabled MongoDB source was reported as owing: %+v", facts.Findings)
 		}
 	}
 	if !facts.GovernanceAligned {
-		t.Fatalf("a disabled MongoDB declaration broke alignment: %+v", facts.Findings)
+		t.Fatalf("a disabled MongoDB source broke alignment: %+v", facts.Findings)
 	}
 }
