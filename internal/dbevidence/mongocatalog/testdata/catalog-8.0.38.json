@@ -1,0 +1,242 @@
+{
+  "serverVersion": "8.0.38",
+  "collections": [
+    {
+      "name": "events",
+      "kind": "collection",
+      "metadata": {
+        "name": "events",
+        "type": "collection",
+        "options": {},
+        "info": {
+          "readOnly": false,
+          "uuid": {
+            "$binary": {
+              "base64": "JNnnXLskTU+GXs0UkB0XnA==",
+              "subType": "04"
+            }
+          }
+        },
+        "idIndex": {
+          "v": {
+            "$numberInt": "2"
+          },
+          "key": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "_id_"
+        }
+      },
+      "indexes": [
+        {
+          "v": {
+            "$numberInt": "2"
+          },
+          "key": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "_id_"
+        },
+        {
+          "v": {
+            "$numberInt": "2"
+          },
+          "key": {
+            "created": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "expiration",
+          "expireAfterSeconds": {
+            "$numberInt": "3600"
+          }
+        }
+      ]
+    },
+    {
+      "name": "metrics",
+      "kind": "timeseries",
+      "metadata": {
+        "name": "metrics",
+        "type": "timeseries",
+        "options": {
+          "timeseries": {
+            "timeField": "time",
+            "metaField": "sensor",
+            "granularity": "seconds",
+            "bucketMaxSpanSeconds": {
+              "$numberInt": "3600"
+            }
+          }
+        },
+        "info": {
+          "readOnly": false
+        }
+      },
+      "indexes": [
+        {
+          "v": {
+            "$numberInt": "2"
+          },
+          "key": {
+            "sensor": {
+              "$numberInt": "1"
+            },
+            "time": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "sensor_1_time_1"
+        }
+      ]
+    },
+    {
+      "name": "orders",
+      "kind": "collection",
+      "metadata": {
+        "name": "orders",
+        "type": "collection",
+        "options": {
+          "validator": {
+            "$jsonSchema": {
+              "required": [
+                "quantity",
+                "amount"
+              ],
+              "properties": {
+                "quantity": {
+                  "bsonType": "long",
+                  "minimum": {
+                    "$numberLong": "1"
+                  }
+                },
+                "amount": {
+                  "bsonType": "decimal",
+                  "maximum": {
+                    "$numberDecimal": "19.9900"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "info": {
+          "readOnly": false,
+          "uuid": {
+            "$binary": {
+              "base64": "lIO615BjTRefF7lX4nhDEA==",
+              "subType": "04"
+            }
+          }
+        },
+        "idIndex": {
+          "v": {
+            "$numberInt": "2"
+          },
+          "key": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "_id_"
+        }
+      },
+      "indexes": [
+        {
+          "v": {
+            "$numberInt": "2"
+          },
+          "key": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "_id_"
+        },
+        {
+          "v": {
+            "$numberInt": "2"
+          },
+          "key": {
+            "tenant": {
+              "$numberInt": "1"
+            },
+            "created": {
+              "$numberInt": "-1"
+            }
+          },
+          "name": "tenant_created",
+          "unique": true,
+          "collation": {
+            "locale": "en",
+            "caseLevel": false,
+            "caseFirst": "off",
+            "strength": {
+              "$numberInt": "2"
+            },
+            "numericOrdering": false,
+            "alternate": "non-ignorable",
+            "maxVariable": "punct",
+            "normalization": false,
+            "backwards": false,
+            "version": "57.1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "orders_view",
+      "kind": "view",
+      "metadata": {
+        "name": "orders_view",
+        "type": "view",
+        "options": {
+          "viewOn": "orders",
+          "pipeline": [
+            {
+              "$match": {
+                "quantity": {
+                  "$gte": {
+                    "$numberLong": "1"
+                  }
+                }
+              }
+            },
+            {
+              "$project": {
+                "amount": {
+                  "$numberInt": "1"
+                },
+                "quantity": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          ]
+        },
+        "info": {
+          "readOnly": true
+        }
+      },
+      "indexes": null
+    }
+  ],
+  "ttlIndexAfter": {
+    "v": {
+      "$numberInt": "2"
+    },
+    "key": {
+      "created": {
+        "$numberInt": "1"
+      }
+    },
+    "name": "expiration",
+    "expireAfterSeconds": {
+      "$numberInt": "7200"
+    }
+  }
+}

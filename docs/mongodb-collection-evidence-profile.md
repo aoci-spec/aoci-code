@@ -1,11 +1,10 @@
 # MongoDB collection Evidence profile (proposed)
 
 Status: a proposal from issue #135, written up by dayebishouji (#166), pending
-implementation and real-engine acceptance. It records the collection profile
-for the implementation steps that follow. The implemented source declaration
-is documented in Database Evidence v1 under `spec/public`; this collection
-profile remains a proposal pending the collector and real-engine acceptance.
-The current binary accepts `mongodb` declarations and reports
+integration with Database Evidence. The internal collector reads the catalog
+twice into memory and exercises that boundary against MongoDB 7.0 and 8.0 in
+CI. The source declaration is documented in Database Evidence v1 under
+`spec/public`. The current binary accepts `mongodb` declarations and reports
 `engine_not_implemented` for access and collection.
 
 ## 1. Authority and implementation boundary
@@ -59,6 +58,13 @@ object. Engine-owned collections must not enter the inventory through an
 include rule. Selection and system-object boundaries need real-engine tests.
 
 ## 4. Catalog-only collection
+
+The internal collector runs buildInfo under the catalog-only account before
+reading metadata. It checks the server's build fields and keeps its version
+outside the structural bytes. The two reads retain UUIDs for comparison.
+Only the name, kind, logical options and listIndexes definitions enter the
+internal BSON projection. The 7.0 and 8.0 fixtures share one byte-level golden.
+This internal encoding does not define the persisted Evidence format.
 
 The metadata inventory uses listCollections and listIndexes. It exhausts
 their cursors and checks every command error. Authentication, connection
