@@ -2,7 +2,7 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
-## Unreleased
+## v0.2.4
 
 - Hardened cross-process locking, CAS recovery, and forward-compatibility guards:
   - Passed `DefaultLockStale` across all `AtomicWriteCAS`/`AtomicCreateCAS`/`AtomicMoveCAS` lock acquisitions (preventing premature stale-lock takeover under cross-PID-namespace or `hidepid=2` environments), serialized stale `.reclaim` cleanup per inode, and avoided degrading transient Windows `os.Link` sharing violations to non-reclaimable directory locks.
