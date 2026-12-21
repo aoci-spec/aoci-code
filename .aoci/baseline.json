@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-21T09:36:48Z",
+  "updated_at": "2026-12-21T10:51:23Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -41,9 +41,9 @@
     },
     ".github/workflows/release.yml": {
       "role": "index",
-      "sha256": "cc766129101951f91445e172d43b97cd6a0076f85a261b7d0058ff453730302b",
+      "sha256": "bc5664a5192dcfb2b013ad892b8ff8d10ec8fcd9a2858836dbdb54b64db1d4d6",
       "size": 29552,
-      "normalized_sha256": "cc766129101951f91445e172d43b97cd6a0076f85a261b7d0058ff453730302b"
+      "normalized_sha256": "bc5664a5192dcfb2b013ad892b8ff8d10ec8fcd9a2858836dbdb54b64db1d4d6"
     },
     ".gitignore": {
       "role": "index",
@@ -65,9 +65,9 @@
     },
     "CHANGELOG.md": {
       "role": "index",
-      "sha256": "af68faa2fa62b56b4965c39dea1edb3d0ca87bc2b881b258671408898476ff38",
-      "size": 326918,
-      "normalized_sha256": "af68faa2fa62b56b4965c39dea1edb3d0ca87bc2b881b258671408898476ff38"
+      "sha256": "fc309c72187629eb5dedc25a2a83afeee45a35ed1c0d56ac702c056df0215695",
+      "size": 326914,
+      "normalized_sha256": "fc309c72187629eb5dedc25a2a83afeee45a35ed1c0d56ac702c056df0215695"
     },
     "CODE_OF_CONDUCT.md": {
       "role": "index",
@@ -95,9 +95,9 @@
     },
     "NOTICE": {
       "role": "index",
-      "sha256": "ae3a1bccb3c8a1f2f104bb48b43761c1170edad9f814dfb37719286db77dcbc3",
-      "size": 3525,
-      "normalized_sha256": "ae3a1bccb3c8a1f2f104bb48b43761c1170edad9f814dfb37719286db77dcbc3"
+      "sha256": "20888f2770cd82da4ff35cfeb84960eaf44f8856adee883d99542fd9c9987452",
+      "size": 3579,
+      "normalized_sha256": "20888f2770cd82da4ff35cfeb84960eaf44f8856adee883d99542fd9c9987452"
     },
     "PATENTS": {
       "role": "index",
@@ -107,15 +107,15 @@
     },
     "README.md": {
       "role": "index",
-      "sha256": "74abeaed757a39e940bb9f392cd166eeeea47caa049841627fb9c9b49bc6870f",
+      "sha256": "96501733607f636ae20ba4dae06f3045e44e6ea8a13e81105f5eff863371a6a1",
       "size": 83199,
-      "normalized_sha256": "74abeaed757a39e940bb9f392cd166eeeea47caa049841627fb9c9b49bc6870f"
+      "normalized_sha256": "96501733607f636ae20ba4dae06f3045e44e6ea8a13e81105f5eff863371a6a1"
     },
     "README.zh-CN.md": {
       "role": "index",
-      "sha256": "8e4ee3ebaae74b5bed8250c506c5ccb0f010e45b09dfe31708903d76f2acdec4",
+      "sha256": "75a5d05e0ddca6f29e7b0ee9059197fea701a29282f4c8ececa8f13f8b71e6ea",
       "size": 74723,
-      "normalized_sha256": "8e4ee3ebaae74b5bed8250c506c5ccb0f010e45b09dfe31708903d76f2acdec4"
+      "normalized_sha256": "75a5d05e0ddca6f29e7b0ee9059197fea701a29282f4c8ececa8f13f8b71e6ea"
     },
     "SECURITY.md": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "d90dac10d8d021756421c8102fe4ddac0cd3c4dfe2b63d8963025632edac3a4e",
-      "size": 260422,
-      "normalized_sha256": "d90dac10d8d021756421c8102fe4ddac0cd3c4dfe2b63d8963025632edac3a4e"
+      "sha256": "f080588b5852136649970adf4d6f37d37b561654ff25b407ddea95169e2416b2",
+      "size": 260386,
+      "normalized_sha256": "f080588b5852136649970adf4d6f37d37b561654ff25b407ddea95169e2416b2"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -227,9 +227,9 @@
     },
     "docs/install.md": {
       "role": "index",
-      "sha256": "14bb095834bd3a1e25b318ec46e6149efa95b96a192d1ffea602507e32ffc21e",
+      "sha256": "f05c2103ca9a686c24cd197e4434469cf0a9bbbc9aeaa47712c32bb042a60bff",
       "size": 10067,
-      "normalized_sha256": "14bb095834bd3a1e25b318ec46e6149efa95b96a192d1ffea602507e32ffc21e"
+      "normalized_sha256": "f05c2103ca9a686c24cd197e4434469cf0a9bbbc9aeaa47712c32bb042a60bff"
     },
     "docs/localization.md": {
       "role": "index",
@@ -269,9 +269,9 @@
     },
     "docs/supply-chain.md": {
       "role": "index",
-      "sha256": "f6cf454608e97fe68e78b8615725a560bfe21428e883d22d6ea7c38e327bc253",
+      "sha256": "725ec9cafc48de2813bcba1c1a2cd082ea063cc4d18001e52a001d1a4d82587d",
       "size": 13070,
-      "normalized_sha256": "f6cf454608e97fe68e78b8615725a560bfe21428e883d22d6ea7c38e327bc253"
+      "normalized_sha256": "725ec9cafc48de2813bcba1c1a2cd082ea063cc4d18001e52a001d1a4d82587d"
     },
     "docs/troubleshooting.md": {
       "role": "index",
@@ -3880,10 +3880,10 @@
     },
     "internal/dbevidence/collector_mongodb_integration_test.go": {
       "role": "observe",
-      "sha256": "0ec3af1d8b069c0e45756221b4d0d5144c2cf807328adb7618442690fbdb8858",
-      "size": 9498,
-      "normalized_sha256": "0ec3af1d8b069c0e45756221b4d0d5144c2cf807328adb7618442690fbdb8858",
-      "format_sha256": "0ec3af1d8b069c0e45756221b4d0d5144c2cf807328adb7618442690fbdb8858",
+      "sha256": "491c9c186680af7131c7132ff80bfbb8278a58bf96d5367764f0cea4aa0185b4",
+      "size": 9405,
+      "normalized_sha256": "491c9c186680af7131c7132ff80bfbb8278a58bf96d5367764f0cea4aa0185b4",
+      "format_sha256": "491c9c186680af7131c7132ff80bfbb8278a58bf96d5367764f0cea4aa0185b4",
       "format_kind": "gofmt"
     },
     "internal/dbevidence/collector_mysql.go": {
@@ -8516,9 +8516,9 @@
     },
     "scripts/blackbox/ladder.json": {
       "role": "index",
-      "sha256": "575ca1b2382ffa71d9624755bfe955b6928fdff4a6ecad9d04b4313f67c05f67",
+      "sha256": "302475d321d0f7a3d38966bfac5ca55927c7504fb0c8b1c95604384b4e81e47d",
       "size": 17364,
-      "normalized_sha256": "575ca1b2382ffa71d9624755bfe955b6928fdff4a6ecad9d04b4313f67c05f67"
+      "normalized_sha256": "302475d321d0f7a3d38966bfac5ca55927c7504fb0c8b1c95604384b4e81e47d"
     },
     "scripts/blackbox/ladder.py": {
       "role": "index",
@@ -8802,10 +8802,10 @@
     },
     "scripts/release/manifest/signed_release_test.go": {
       "role": "observe",
-      "sha256": "4d5116617b508385a0249fd612cd5c8000ea500ef3a22edb2368ab894c7eff19",
+      "sha256": "f5ebdfeaa8b6c5bd7a26a06bee3d0644ca30976f8ec91d859586598d236611a1",
       "size": 24305,
-      "normalized_sha256": "4d5116617b508385a0249fd612cd5c8000ea500ef3a22edb2368ab894c7eff19",
-      "format_sha256": "4d5116617b508385a0249fd612cd5c8000ea500ef3a22edb2368ab894c7eff19",
+      "normalized_sha256": "f5ebdfeaa8b6c5bd7a26a06bee3d0644ca30976f8ec91d859586598d236611a1",
+      "format_sha256": "f5ebdfeaa8b6c5bd7a26a06bee3d0644ca30976f8ec91d859586598d236611a1",
       "format_kind": "gofmt"
     },
     "spec/public/README.md": {
