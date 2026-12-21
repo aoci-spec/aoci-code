@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-21T18:42:28Z",
+  "created_at": "2026-12-21T20:00:33Z",
+  "updated_at": "2026-12-21T20:17:25Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -137,15 +137,15 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "49fff780f187a23f740b5cfec8bf637b634032e400ccba33d93b27c2dd52f577",
-      "size": 245784,
-      "normalized_sha256": "49fff780f187a23f740b5cfec8bf637b634032e400ccba33d93b27c2dd52f577"
+      "sha256": "b232b47aae70987731b275bed014d7d014ea5c938b18819ef3775eafcef0fdb8",
+      "size": 240569,
+      "normalized_sha256": "b232b47aae70987731b275bed014d7d014ea5c938b18819ef3775eafcef0fdb8"
     },
     "aoci.meta.txt": {
       "role": "index",
-      "sha256": "a7818102f6ae1ee75c78556aaf21e1b8bea48e3305d76c796dcfb467ded4b9c7",
-      "size": 1137,
-      "normalized_sha256": "a7818102f6ae1ee75c78556aaf21e1b8bea48e3305d76c796dcfb467ded4b9c7"
+      "sha256": "6857176df15b977c6bf3d9fc0f7dbae889ca02d90df1ffaab06b94210ca959ca",
+      "size": 2492,
+      "normalized_sha256": "6857176df15b977c6bf3d9fc0f7dbae889ca02d90df1ffaab06b94210ca959ca"
     },
     "aoci.txt": {
       "role": "index",
@@ -10054,69 +10054,92 @@
   },
   "managed_scope": {
     "version": "managed-scope-baseline/v1",
-    "policy_identity": "c6f10f14f55698251473b4261ca5d1aa4441ba26886de80edc2e4df55f163265",
+    "policy_identity": "070dabf1fa3d907d336f6932a688961382157cef143e970c47d07f57a8fc6bb3",
     "observe_change_policy": "review_required",
-    "budget_policy_identity": "5c4b33ae5c6b8b6c3004a825fd5a83d0c6bc380f85b2b3eb97e4dbb0899d2ac8",
+    "budget_policy_identity": "587635635b2118f603e038c006ebd9810815386d37278aef48e3f19280400f7e",
     "budget_policy": {
-      "version": "cognition-budget-policy/v1",
+      "version": "cognition-budget-policy/v2",
       "mode": "enforce",
       "whole_index": {
-        "target_tokens": 120000,
-        "warning_tokens": 180000,
-        "max_tokens": 240000
+        "target_tokens": 200000,
+        "warning_tokens": 300000,
+        "max_tokens": 400000
       },
-      "r": [
-        {
-          "min_c": 1,
-          "max_c": 4,
-          "target_tokens": 25,
-          "max_tokens": 50
-        },
-        {
-          "min_c": 5,
-          "max_c": 7,
-          "target_tokens": 45,
-          "max_tokens": 90
-        },
-        {
-          "min_c": 8,
-          "max_c": 8,
-          "target_tokens": 70,
-          "max_tokens": 140
-        },
-        {
-          "min_c": 9,
-          "max_c": 9,
-          "target_tokens": 90,
-          "max_tokens": 180
-        }
-      ],
-      "s": [
-        {
-          "min_c": 1,
-          "max_c": 4,
-          "target_tokens": 20,
-          "max_tokens": 40
-        },
-        {
-          "min_c": 5,
-          "max_c": 7,
-          "target_tokens": 40,
-          "max_tokens": 80
-        },
-        {
-          "min_c": 8,
-          "max_c": 8,
-          "target_tokens": 70,
-          "max_tokens": 140
-        },
-        {
-          "min_c": 9,
-          "max_c": 9,
-          "target_tokens": 100,
-          "max_tokens": 200
-        }
-      ]
+      "fields": {
+        "f": [
+          {
+            "min_c": 1,
+            "max_c": 4,
+            "max_runes": 80,
+            "max_bytes": 160
+          },
+          {
+            "min_c": 5,
+            "max_c": 7,
+            "max_runes": 120,
+            "max_bytes": 240
+          },
+          {
+            "min_c": 8,
+            "max_c": 9,
+            "max_runes": 160,
+            "max_bytes": 320
+          }
+        ],
+        "r": [
+          {
+            "min_c": 1,
+            "max_c": 4,
+            "max_runes": 152,
+            "max_bytes": 152,
+            "target_bytes": 75
+          },
+          {
+            "min_c": 5,
+            "max_c": 7,
+            "max_runes": 272,
+            "max_bytes": 272,
+            "target_bytes": 135
+          },
+          {
+            "min_c": 8,
+            "max_c": 8,
+            "max_runes": 360,
+            "max_bytes": 422,
+            "target_bytes": 210
+          },
+          {
+            "min_c": 9,
+            "max_c": 9,
+            "max_runes": 360,
+            "max_bytes": 542,
+            "target_bytes": 270
+          }
+        ],
+        "s": [
+          {
+            "min_c": 1,
+            "max_c": 3,
+            "max_runes": 50,
+            "max_bytes": 100,
+            "target_bytes": 60
+          },
+          {
+            "min_c": 4,
+            "max_c": 7,
+            "max_runes": 200,
+            "max_bytes": 400,
+            "target_bytes": 120
+          },
+          {
+            "min_c": 8,
+            "max_c": 9,
+            "max_runes": 600,
+            "max_bytes": 1200,
+            "target_bytes": 300
+          }
+        ]
+      }
     },
     "apply_authorization_mode": "auto"
   }
