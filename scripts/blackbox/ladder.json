@@ -403,9 +403,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.3",
-    "date": "2026-12-20",
-    "evidence": "~/aoci-hosttest/summary-ryplus-d2-v023-agy.json: AGY Day-2 MySQL 8.4 collect --strict exit 0, 1 session, 0 human interventions, 10/10 attestation, 1060 entries aligned, 0 mismatches"
+    "version": "v0.2.4",
+    "date": "2026-12-21",
+    "evidence": "~/aoci-hosttest/summary-ryplus-d2-v024-agy.json (ryplus-d2-v024-agy, AGY MCP 0.2.4 + MySQL 8.4 Day-2: collect --strict exit 0, 13-chunk Overview 10/10 pass, 1 update batch 12/12 zero findings, verify/check/database verify all aligned, 21-module Maven compile pass, 0 AOCI defects)"
    }
   }
  ]
