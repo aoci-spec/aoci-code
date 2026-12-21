@@ -105,6 +105,41 @@ func TestMCPWriteReceiptsKeepReadOnlyCommandsOpenAndGuideNamesTheClosure(t *test
 	}
 }
 
+// A superseded optimization receipt can leave Maintain blocked even after
+// the original batch returns write_conflict (#257).
+func TestEntriesReceiptGuideLimitsReplay(t *testing.T) {
+	for _, tc := range []struct {
+		locale, replay, stop string
+	}{
+		{"en-US", "original complete batch", "stop retrying"},
+		{"zh-CN", "原始完整批次", "停止重试"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			root := t.TempDir()
+			mustCLI(t, root, "init", "--locale", tc.locale)
+			mustCLI(t, root, "scan", "--quiet")
+			dir := filepath.Join(root, ".aoci", "transactions")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			const file = "entries-deadbeef.json"
+			if err := os.WriteFile(filepath.Join(dir, file), []byte("{}\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			guide := volumeGuideJSON(t, root)
+			if guide.NextAction != "blocked" || guide.Stop == nil || guide.Stop.RuleCode != "recovery_pending" {
+				t.Fatalf("expected a pending receipt stop, got %+v", guide.Stop)
+			}
+			for _, want := range []string{file, tc.replay, "aoci_update_entry", "write_conflict", tc.stop, "docs/troubleshooting.md"} {
+				if !strings.Contains(guide.Stop.SafeNextAction, want) {
+					t.Errorf("recovery guidance missing %q in %q", want, guide.Stop.SafeNextAction)
+				}
+			}
+		})
+	}
+}
+
 // Every receipt kind, and a kind nobody wrote, resolves to a closure that
 // names the file; a missing catalogue key would surface as a text-asset error.
 func TestRecoveryPendingActionNamesEveryKind(t *testing.T) {
