@@ -89,3 +89,108 @@ func TestCanonicalMySQLDefaultWhitespaceChangesFingerprint(t *testing.T) {
 		})
 	}
 }
+
+func TestCanonicalMySQLExpressionsPreserveLineEndings(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		component string
+		set       func(*TableEvidence, string)
+		get       func(TableEvidence) string
+	}{
+		{
+			name:      "generation_expression",
+			component: "columns",
+			set: func(table *TableEvidence, value string) {
+				table.Columns[2].Generated = "stored"
+				table.Columns[2].GenerationExpression = "  " + value + "  "
+			},
+			get: func(table TableEvidence) string { return table.Columns[2].GenerationExpression },
+		},
+		{
+			name:      "check_expression",
+			component: "checks",
+			set: func(table *TableEvidence, value string) {
+				table.Checks = []CheckConstraint{{Name: "c_expr", Expression: "  " + value + "  "}}
+			},
+			get: func(table TableEvidence) string { return table.Checks[0].Expression },
+		},
+		{
+			name:      "index_expression",
+			component: "indexes",
+			set: func(table *TableEvidence, value string) {
+				table.Indexes[0].Elements[0] = IndexElement{Position: 1, Expression: stringPointer("  " + value + "  ")}
+			},
+			get: func(table TableEvidence) string { return *table.Indexes[0].Elements[0].Expression },
+		},
+		{
+			name:      "partition_expression",
+			component: "partition",
+			set: func(table *TableEvidence, value string) {
+				table.Partition = &Partition{
+					Partitioned: true, Method: "hash", Expression: "  " + value + "  ",
+					Definitions: []PartitionDefinition{{Name: "p0", Ordinal: 1}},
+				}
+			},
+			get: func(table TableEvidence) string { return table.Partition.Expression },
+		},
+		{
+			name:      "partition_description",
+			component: "partition",
+			set: func(table *TableEvidence, value string) {
+				table.Partition = &Partition{
+					Partitioned: true, Method: "list columns", Expression: "`name`",
+					Definitions: []PartitionDefinition{{Name: "p0", Ordinal: 1, Description: "  " + value + "  "}},
+				}
+			},
+			get: func(table TableEvidence) string { return table.Partition.Definitions[0].Description },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seenDigests := map[string]bool{}
+			seenComponents := map[ComponentHashes]bool{}
+			for _, newline := range []string{"\n", "\r\n", "\r\r\n"} {
+				expr := "concat(`name`, 'a" + newline + "b')"
+				table := fixtureTable("users")
+				table.Engine = EngineMySQL
+				tc.set(&table, expr)
+				canonical, data, digest, hashes, err := CanonicalTable(table)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := tc.get(canonical); got != expr {
+					t.Fatalf("%s for %q = %q, want %q", tc.name, newline, got, expr)
+				}
+				if seenDigests[digest] || seenComponents[hashes] {
+					t.Fatalf("%s for %q collided with another line ending", tc.name, newline)
+				}
+				seenDigests[digest], seenComponents[hashes] = true, true
+
+				var decoded TableEvidence
+				if err := decodeStrict(data, &decoded); err != nil {
+					t.Fatal(err)
+				}
+				_, again, againDigest, againHashes, err := CanonicalTable(decoded)
+				if err != nil || !reflect.DeepEqual(data, again) || againDigest != digest || againHashes != hashes {
+					t.Fatalf("%s for %q changed on reload: %v", tc.name, newline, err)
+				}
+
+				manifest := fixtureManifest()
+				manifest.Engine = EngineMySQL
+				manifest.Database = table.Database
+				manifest.Namespaces = []string{table.Namespace}
+				snapshot, files, err := BuildSnapshot(manifest, []TableEvidence{table})
+				if err != nil {
+					t.Fatal(err)
+				}
+				root := t.TempDir()
+				if err := WriteSnapshot(root, manifest, snapshot, files); err != nil {
+					t.Fatal(err)
+				}
+				_, loaded, exists, err := LoadSnapshot(root, manifest.SourceID)
+				if err != nil || !exists || loaded.SourceSnapshotSHA256 != snapshot.SourceSnapshotSHA256 {
+					t.Fatalf("%s for %q failed WriteSnapshot/LoadSnapshot round-trip: exists=%t err=%v", tc.name, newline, exists, err)
+				}
+			}
+		})
+	}
+}

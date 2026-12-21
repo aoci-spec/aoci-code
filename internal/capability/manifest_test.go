@@ -37,6 +37,8 @@ func TestManifestIsSingleReadOnlyNineToolAuthority(t *testing.T) {
 	}
 	if !containsCapability(manifest.InputSchemaVersions, machinecontract.ApplyAuthorizationPolicyV1) ||
 		!containsCapability(manifest.InputSchemaVersions, machinecontract.PolicyBoundApprovalV1) ||
+		!containsCapability(manifest.InputSchemaVersions, machinecontract.CognitionBudgetPolicyV1) ||
+		!containsCapability(manifest.InputSchemaVersions, machinecontract.CognitionBudgetPolicyV2) ||
 		!containsCapability(manifest.InputSchemaVersions, machinecontract.ModelCognitionAttestationV1) ||
 		!containsCapability(manifest.InputSchemaVersions, machinecontract.CognitionStateV2) ||
 		!containsCapability(manifest.InputSchemaVersions, machinecontract.CognitionOnboardingSessionV1) ||

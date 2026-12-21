@@ -1006,3 +1006,33 @@ func TestSafeInventoryRefusesAPathUnderALinkedDirectory(t *testing.T) {
 		t.Fatalf("the path must be reported as a filesystem boundary: %+v", report.Exclusions)
 	}
 }
+
+func TestChildRepositoryBoundaryUnchangedDetectsDirectoryGitReplacement(t *testing.T) {
+	root := t.TempDir()
+	gitDir := filepath.Join(root, "sub", ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before, ok, err := submoduleWorkTree(root, "sub")
+	if err != nil || !ok {
+		t.Fatalf("expected initialized child .git directory to be recognized, ok=%v err=%v", ok, err)
+	}
+	if !childRepositoryBoundaryUnchanged(root, "sub", before) {
+		t.Fatal("unchanged child .git directory must pass boundary recheck")
+	}
+	// Replace .git with a brand-new directory at the same path. On Windows,
+	// submoduleWorkTree must prime os.SameFile(info, info) before the swap so
+	// before retains the original FileIndex rather than lazily reading the new one.
+	// Keep the old directory alive at a sibling path so the OS cannot recycle its
+	// inode / FileIndex for the replacement directory.
+	oldDir := filepath.Join(root, "sub", ".git-old")
+	if err := os.Rename(gitDir, oldDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if childRepositoryBoundaryUnchanged(root, "sub", before) {
+		t.Fatal("replacing child .git directory with a new directory must fail boundary recheck")
+	}
+}

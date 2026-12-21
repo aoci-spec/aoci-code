@@ -93,7 +93,7 @@ func TestModelProofStillClosesCompactionReloadAttempt(t *testing.T) {
 					t.Fatalf("model proof did not exercise its expected result:\n%.600s", proof)
 				}
 				reload, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "compact-2")))
-				if int(reload["chunk_index"].(float64)) != 1 || session.capacity != nil {
+				if int(reload["chunk_index"].(float64)) != 1 || session.anyCapacityVerdict() != nil {
 					t.Fatalf("model proof must keep its independent closure: %+v", reload)
 				}
 			})

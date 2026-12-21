@@ -27,3 +27,11 @@ github.com/aoci-spec/aoci-code/internal/cognition 80.4
 github.com/aoci-spec/aoci-code/internal/index 81.5
 github.com/aoci-spec/aoci-code/internal/migrationapply 73.3
 github.com/aoci-spec/aoci-code/internal/bootstrapapply 70.5
+github.com/aoci-spec/aoci-code/internal/volumegovernance 65.0
+github.com/aoci-spec/aoci-code/internal/hooks 77.8
+github.com/aoci-spec/aoci-code/internal/config 70.4
+github.com/aoci-spec/aoci-code/internal/dbevidence 76.5
+github.com/aoci-spec/aoci-code/internal/dbcognition 80.4
+github.com/aoci-spec/aoci-code/internal/onboarding 71.2
+github.com/aoci-spec/aoci-code/internal/ui 72.8
+github.com/aoci-spec/aoci-code/scripts/release/manifest 66.1

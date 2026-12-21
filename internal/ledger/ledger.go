@@ -45,6 +45,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -53,6 +54,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/textassets"
 )
@@ -220,14 +222,24 @@ func Append(root string, enabled bool, ev Event) {
 		return
 	}
 
-	dir := filepath.Dir(ledgerPath(root))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if _, err := afs.EnsureDirInRoot(root, ".aoci", 0o755); err != nil {
 		writeDiagnostic("ledger.mkdir_failed", err)
+		return
+	}
+	target := ledgerPath(root)
+	info, statErr := os.Lstat(target)
+	if statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			writeDiagnostic("ledger.open_failed", errors.New("refusing symlink or non-regular ledger file"))
+			return
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		writeDiagnostic("ledger.open_failed", statErr)
 		return
 	}
 
 	file, err := os.OpenFile(
-		ledgerPath(root),
+		target,
 		os.O_APPEND|os.O_CREATE|os.O_WRONLY,
 		0o644,
 	)
@@ -236,6 +248,11 @@ func Append(root string, enabled bool, ev Event) {
 		return
 	}
 	defer file.Close()
+	opened, fstatErr := file.Stat()
+	if fstatErr != nil || !opened.Mode().IsRegular() || (statErr == nil && !os.SameFile(info, opened)) {
+		writeDiagnostic("ledger.open_failed", errors.New("ledger file changed or is not a regular file"))
+		return
+	}
 
 	// One event lands through one Write, so this process never splits a JSONL line into several writes on its own.
 	if _, err := file.Write(append(line, '\n')); err != nil {
@@ -351,11 +368,21 @@ func newEventID() string {
 // It returns (event list, corrupt line count); a missing file returns an empty list with zero corruption.
 // A positive n bounds retained events while still counting corruption across the whole file; n <= 0 reads all events.
 func Recent(root string, n int) ([]Event, int) {
-	file, err := os.Open(ledgerPath(root))
+	// T6-10: Refuse symlinks and non-regular files (e.g. FIFOs) before opening.
+	target := ledgerPath(root)
+	info, statErr := os.Lstat(target)
+	if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return []Event{}, 0
+	}
+	file, err := os.Open(target)
 	if err != nil {
 		return []Event{}, 0
 	}
 	defer file.Close()
+	opened, fstatErr := file.Stat()
+	if fstatErr != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return []Event{}, 0
+	}
 
 	var all []Event
 	next := 0

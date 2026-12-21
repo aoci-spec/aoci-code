@@ -37,6 +37,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/config"
@@ -141,7 +142,10 @@ func runCheckCommand(
 		return &ExitError{Code: ExitConfig, Err: err}
 	}
 
-	cfg, err := config.Load(repoRoot)
+	if buildCLIGenerationNotice(repoRoot) != nil {
+		defer baseline.DisableFingerprintCacheWrites()()
+	}
+	cfg, err := config.LoadReadOnly(repoRoot)
 	if err != nil {
 		return &ExitError{Code: ExitConfig, Err: err}
 	}
@@ -263,20 +267,22 @@ func runCheckCommand(
 	}
 
 	passed := report.OK
-	ledger.Append(
-		repoRoot,
-		cfg.LedgerEnabled,
-		ledger.Event{
-			Op:            "check",
-			Source:        ledger.SourceHuman,
-			PathsCount:    score.DiskCount,
-			DurationMs:    time.Since(start).Milliseconds(),
-			DriftWarned:   actionableDrift > 0,
-			WarningsCount: len(issues),
-			ExitCode:      &exitCode,
-			CheckPassed:   &passed,
-		},
-	)
+	if buildCLIGenerationNotice(repoRoot) == nil {
+		ledger.Append(
+			repoRoot,
+			cfg.LedgerEnabled,
+			ledger.Event{
+				Op:            "check",
+				Source:        ledger.SourceHuman,
+				PathsCount:    score.DiskCount,
+				DurationMs:    time.Since(start).Milliseconds(),
+				DriftWarned:   actionableDrift > 0,
+				WarningsCount: len(issues),
+				ExitCode:      &exitCode,
+				CheckPassed:   &passed,
+			},
+		)
+	}
 
 	out := cmd.OutOrStdout()
 
@@ -409,10 +415,12 @@ func runVolumeCheck(cmd *cobra.Command, root string, cfg *config.Config, set *co
 		Governance: facts, EScale: &escale}
 	// result says the check ran; check_passed is its verdict (#150).
 	passed := report.OK
-	ledger.Append(root, cfg.LedgerEnabled, ledger.Event{Op: "check", Source: ledger.SourceHuman,
-		PathsCount: facts.CodeSourceCount, DurationMs: time.Since(start).Milliseconds(),
-		DriftWarned: !report.OK, WarningsCount: len(report.Findings), ExitCode: &exitCode,
-		GovernanceResult: facts.Result, NextAction: facts.NextRequiredAction, CheckPassed: &passed})
+	if buildCLIGenerationNotice(root) == nil {
+		ledger.Append(root, cfg.LedgerEnabled, ledger.Event{Op: "check", Source: ledger.SourceHuman,
+			PathsCount: facts.CodeSourceCount, DurationMs: time.Since(start).Milliseconds(),
+			DriftWarned: !report.OK, WarningsCount: len(report.Findings), ExitCode: &exitCode,
+			GovernanceResult: facts.Result, NextAction: facts.NextRequiredAction, CheckPassed: &passed})
+	}
 	if flagJSON {
 		encoder := json.NewEncoder(cmd.OutOrStdout())
 		encoder.SetIndent("", "  ")

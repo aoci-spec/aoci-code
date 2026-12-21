@@ -60,7 +60,7 @@ func registerHeaderTool(
 			}
 			suffix := ""
 			if loaded, loadFail := loadCognitionCtx(root); loadFail == nil {
-				suffix = sessionCognitionSuffix(root, mcpServiceVersion, loaded.set, refreshSession)
+				suffix = sessionCognitionSuffixFor(root, mcpServiceVersion, loaded.set, refreshSession, volumeOwner(req))
 			}
 			if header == "" {
 				if err := validateMCPContracts(textassets.ContractMCPHeaderEmptyMessage); err != nil {

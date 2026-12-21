@@ -194,8 +194,8 @@ func handleVolumeOverview(
 		return textResult(renderOverviewBlocked(root, "recovery_pending", cognitionStateV2Requested(input)))
 	}
 	if !view.Available {
-		delivered, _ := refreshSession.explicitDeliveryReceipt(
-			current, assessment, eventID, false,
+		delivered, _ := refreshSession.explicitDeliveryReceiptFor(
+			owner, current, assessment, eventID, false,
 		)
 		output := renderAbsentVolumeOverview(
 			root, loaded.set, view, delivered, assessment,
@@ -205,6 +205,7 @@ func handleVolumeOverview(
 			Op: "overview", DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceAgent,
 			AOCIToolCalls: 1, OverviewReads: 1, IndexSHA256: view.ScopeIdentity,
 			OutputBytes: len(output), EstimatedTokens: len(output) / 3,
+			RefreshEventID: eventID,
 		})
 		return textResult(output)
 	}
@@ -216,12 +217,16 @@ func handleVolumeOverview(
 	framed := frameOverviewBody(root, view.EffectiveScope, view.ScopeIdentity, view.ObjectCount, body)
 	fresh := input.Cursor == "" && input.HostConfirmation == nil && input.ModelAttestation == nil
 	estimatedTokens := volumeScopeBytes(view) / 3
-	if fresh && refreshSession.capacityStopApplies(owner, estimatedTokens) {
+	if fresh && (refreshSession.capacityStopApplies(owner, estimatedTokens) || assessment.CapacityTrackingLimit) {
 		plan, planErr := planOverviewDelivery(framed, sequence, view.EffectiveScope, view.ScopeIdentity, view.ObjectCount, estimatedTokens, loaded.cfg.OverviewDelivery.ChunkTokens)
 		if planErr != nil {
 			return errResult(errBadArgs, planErr.Error(), "")
 		}
 		capacity := refreshSession.capacityFacts(owner, estimatedTokens)
+		if assessment.CapacityTrackingLimit && !capacity.Verdict {
+			capacity.CompactionReload = machinecontract.OverviewCompactionReloadCapacityStop
+			capacity.CompactionReloadReason = machinecontract.OverviewFallbackCapacityTrackingSaturated
+		}
 		receipt := refreshSession.consumeCapacityStop(owner, current, eventID)
 		output := renderOverviewCapacityStop(capacityStopView{
 			Root: root, MCPServiceVersion: mcpServiceVersion, LayoutMode: string(loaded.set.LayoutMode),
@@ -245,6 +250,7 @@ func handleVolumeOverview(
 	var deltaChallenge *overviewChallenge
 	fallbackReason := ""
 	contentBytes := volumeScopeBytes(view)
+	fullBody, fullSeq, fullTokens, fullContentBytes := body, sequence, estimatedTokens, contentBytes
 	if fresh && input.DeltaSince != "" {
 		fallbackReason = refreshSession.deltaFallbackReason(owner, input.DeltaSince, view.ScopeIdentity, assessment.Receipt.RefreshGeneration)
 		if fallbackReason == "" {
@@ -260,11 +266,12 @@ func handleVolumeOverview(
 				// Challenge, or a proof. Only aligned governance re-anchors the
 				// base; under Dirty or Stale it stays where the last reliable
 				// sequence left it (aoci-overview-delivery-v1, audit G3-04).
-				receipt := receiptWithRefresh(receiptWithState(current, cognitionStateValid, true), refreshSession.generation, refreshSession.lastReceipt.LastRefreshEventID, nil)
+				lastReceipt, _ := refreshSession.lastReceiptFor(owner)
+				receipt := receiptWithRefresh(receiptWithState(current, cognitionStateValid, true), refreshSession.generation, lastReceipt.LastRefreshEventID, nil)
 				if assessment.Semantic.GovernanceAligned {
 					base.ScopeIdentity, base.CompositeIdentity = view.ScopeIdentity, loaded.set.CompositeIdentity
 				} else {
-					receipt = receiptWithRefresh(receiptWithState(current, cognitionStateInvalid, false), refreshSession.generation, refreshSession.lastReceipt.LastRefreshEventID, assessment.RefreshReasons)
+					receipt = receiptWithRefresh(receiptWithState(current, cognitionStateInvalid, false), refreshSession.generation, lastReceipt.LastRefreshEventID, assessment.RefreshReasons)
 				}
 				facts := overviewDeltaFacts{BaseScopeIdentity: input.DeltaSince, BaseGeneration: base.Generation,
 					ChangedOrdinals: []int{}, AddedOrdinals: []int{}, RemovedIdentities: []string{}, ScopeObjectCount: view.ObjectCount}
@@ -279,6 +286,7 @@ func handleVolumeOverview(
 					Op: "overview", DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceAgent,
 					DeliveryMode: overviewDeliveryDelta, IndexSHA256: view.ScopeIdentity, AOCIToolCalls: 1,
 					OutputBytes: len(output), EstimatedTokens: len(output) / 3,
+					RefreshEventID: eventID,
 				})
 				return overviewWorkResult(overviewRendered{Output: output}, work)
 			default:
@@ -302,8 +310,8 @@ func handleVolumeOverview(
 		assessment.Semantic.GovernanceAligned = false
 		assessment.Semantic.GovernanceBlockerCount++
 	}
-	delivered, markDelivered := refreshSession.explicitDeliveryReceipt(
-		current, assessment, eventID, true,
+	delivered, markDelivered := refreshSession.explicitDeliveryReceiptFor(
+		owner, current, assessment, eventID, true,
 	)
 	delivered = receiptWithDeliveredVolumes(delivered, view)
 	sectionCount, sectionRoot := volumeSectionMetadata(view)
@@ -359,6 +367,35 @@ func handleVolumeOverview(
 		// v1 cursor stays and continuation re-runs governance as before.
 		if err := refreshSession.deliveries.put(entry); err != nil {
 			guard, entry = nil, nil
+			if deltaFacts != nil {
+				// Per aoci-overview-delivery-v1, a delta delivery requires a
+				// retained delivery for proof; if retention fails (e.g. >64 MiB),
+				// fall back to full scope with delta_retention_unavailable.
+				deltaFacts, deltaChallenge = nil, nil
+				fallbackReason = machinecontract.OverviewFallbackDeltaRetentionUnavailable
+				renderCtx.Content = fullBody
+				renderCtx.ContentBytes = fullContentBytes
+				renderCtx.EntryCount = len(fullSeq)
+				renderCtx.EstimatedTokens = fullTokens
+				renderCtx.Sequence = fullSeq
+				renderCtx.Prepared = nil
+				renderCtx.Delta = nil
+				renderCtx.DeltaChallenge = nil
+				renderCtx.FallbackReason = fallbackReason
+				renderCtx.DeliveryID = ""
+				renderCtx.Session = refreshSession
+				// T3-01: Recompute framed, estimatedTokens, and governanceKey
+				// for the full-scope fallback so governance snapshot binding
+				// and ledger metrics match the delivered full body.
+				framed = frameOverviewBody(root, view.EffectiveScope, view.ScopeIdentity, len(fullSeq), fullBody)
+				estimatedTokens = fullTokens
+				fallbackKeyDigest := sha256.Sum256([]byte(view.ScopeIdentity + "\x00" + framed.Receipt.BodySHA256))
+				governanceKey = hex.EncodeToString(fallbackKeyDigest[:])
+				delivery, renderErr = renderOverviewDelivery(renderCtx, input, loaded.cfg.OverviewDelivery.ChunkTokens)
+				if renderErr != nil {
+					return errResult(errBadArgs, renderErr.Error(), "")
+				}
+			}
 		} else {
 			renderCtx.DeliveryID = entry.id
 		}
@@ -396,10 +433,10 @@ func handleVolumeOverview(
 		refreshSession.bindVolumeGovernanceSnapshot(governanceKey, governanceIdentity, input)
 	}
 	delivery.evidence.commit()
-	refreshSession.commitTransport(owner, view.RequestedScope, deliveryID, input, delivery.Facts)
+	transportAdvanced := refreshSession.commitTransport(owner, view.RequestedScope, deliveryID, input, delivery.Facts)
 	refreshSession.recordCheckpointProof(owner, delivered, semantic.baselineSHA256, input, delivery.Facts)
 	fullScope := view.EffectiveScope == cognition.ScopeAll && deltaFacts == nil
-	refreshSession.noteDeliveryChain(owner, &delivery, framed.Receipt.BodySHA256, fresh, fullScope, assessment.RefreshReasons, estimatedTokens)
+	refreshSession.noteDeliveryChain(owner, &delivery, framed.Receipt.BodySHA256, fresh, fullScope, transportAdvanced, assessment.RefreshReasons, estimatedTokens)
 	refreshSession.recordAttestedDelivery(owner, fullScope, delivered, delivery.Attestation, markDelivered)
 	refreshSession.settleDeltaBase(renderCtx, delivery.Attestation)
 	ledger.Append(root, loaded.cfg.LedgerEnabled, delivery.Facts.ledgerEvent(time.Since(start).Milliseconds()))

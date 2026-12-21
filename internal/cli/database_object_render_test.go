@@ -11,6 +11,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
 	"github.com/aoci-spec/aoci-code/textassets"
+	"github.com/spf13/cobra"
 )
 
 func TestDatabaseCatalogObjectOutput(t *testing.T) {
@@ -91,6 +92,84 @@ func TestDatabaseCatalogObjectOutput(t *testing.T) {
 					}
 					if strings.Count(plainErr, "\n") != 1 || strings.ContainsAny(envelope.Message, "\r\n") {
 						t.Errorf("object split the diagnostic: text=%q JSON message=%q", plainErr, envelope.Message)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDatabaseVerifyIncompleteIndexOutput(t *testing.T) {
+	previousLocale, previousJSON := textassets.ActiveLocale(), flagJSON
+	t.Cleanup(func() {
+		_ = textassets.SetActiveLocale(previousLocale)
+		flagJSON = previousJSON
+	})
+
+	for _, localized := range []struct {
+		locale   string
+		guidance []string
+	}{
+		{"en-US", []string{
+			"CREATE INDEX CONCURRENTLY, REINDEX CONCURRENTLY, or DROP INDEX CONCURRENTLY",
+			"wait for it to finish and run verify again",
+			"After a failed create, drop and rebuild the invalid index",
+			"drop a _ccnew leftover and run REINDEX CONCURRENTLY again",
+			"A _ccold leftover only needs to be dropped because the rebuild succeeded",
+			"The saved snapshot and baseline were not changed",
+		}},
+		{"zh-CN", []string{
+			"CREATE INDEX CONCURRENTLY、REINDEX CONCURRENTLY 或 DROP INDEX CONCURRENTLY",
+			"请等操作完成后重新运行 verify",
+			"如果并发创建失败，请删除无效索引并重建",
+			"留下 _ccnew，请删除该残留索引后再次运行 REINDEX CONCURRENTLY",
+			"如果留下的是 _ccold，说明重建已成功，只需删除残留索引",
+			"已保存的快照和基线未改动",
+		}},
+	} {
+		t.Run(localized.locale, func(t *testing.T) {
+			if err := textassets.SetActiveLocale(localized.locale); err != nil {
+				t.Fatal(err)
+			}
+			for _, fixture := range []struct {
+				name, operation string
+				engine          dbevidence.Engine
+				hint            bool
+			}{
+				{"postgresql_incomplete_index", "catalog_query_indexes_index_state", dbevidence.EnginePostgreSQL, true},
+				{"opengauss_index_state", "catalog_query_indexes_index_state", dbevidence.EngineOpenGauss, false},
+				{"postgresql_database_identity", "catalog_query_facts_database_identity", dbevidence.EnginePostgreSQL, false},
+			} {
+				t.Run(fixture.name, func(t *testing.T) {
+					source := dbevidence.SourceConfig{SourceID: "primary", Engine: fixture.engine}
+					sourceErr := &dbevidence.SourceError{
+						Code: "unsupported_catalog_feature", Op: fixture.operation, Object: "public.users (users_idx)",
+					}
+					for _, jsonMode := range []bool{false, true} {
+						flagJSON = jsonMode
+						var actual, generic bytes.Buffer
+						cmd := &cobra.Command{}
+						cmd.SetOut(&generic)
+						renderDatabaseSourceFailure(cmd, source, string(dbevidence.DriftSourceUnavailable), "database_unsupported_catalog_feature", ExitDrift)
+						cmd.SetOut(&actual)
+						err := renderDatabaseVerifySourceUnavailable(cmd, source, sourceErr)
+						if exit, ok := err.(*ExitError); !ok || exit.Code != ExitDrift {
+							t.Fatalf("verify error = %v, want exit %d", err, ExitDrift)
+						}
+						if jsonMode || !fixture.hint {
+							if actual.String() != generic.String() {
+								t.Fatalf("generic output changed: got %q, want %q", &actual, &generic)
+							}
+							continue
+						}
+						if !strings.HasPrefix(actual.String(), generic.String()) {
+							t.Fatalf("missing status and error code in %q", &actual)
+						}
+						for _, want := range append([]string{"public.users (users_idx)"}, localized.guidance...) {
+							if !strings.Contains(actual.String(), want) {
+								t.Errorf("missing %q in %q", want, &actual)
+							}
+						}
 					}
 				})
 			}

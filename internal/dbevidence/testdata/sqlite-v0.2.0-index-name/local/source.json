@@ -1,0 +1,18 @@
+{
+  "version": "database-source-manifest/v1",
+  "source_id": "local",
+  "engine": "sqlite",
+  "database": "legacy.db",
+  "namespaces": [
+    "main"
+  ],
+  "include_namespaces": [],
+  "exclude_namespaces": [],
+  "include_tables": [],
+  "exclude_tables": [],
+  "case_semantics": {
+    "identifier_case": "preserve_ascii_case_insensitive"
+  },
+  "server_version": "3.54.1",
+  "business_data_read": false
+}

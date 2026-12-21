@@ -107,7 +107,7 @@ func TestStateReportsTheSharedGovernanceFacts(t *testing.T) {
 	if c := snapshot.Coverage; c == nil || c.Files == 0 || c.Lines == 0 || c.Unreadable != 0 || c.EstimatedTokens != c.Bytes/3 || c.IndexTokens == 0 {
 		t.Fatalf("coverage not measured: %+v", snapshot.Coverage)
 	}
-	for _, key := range []string{"claude_mcp", "claude_hook", "codex_mcp", "opencode_mcp", "qoder_mcp", "agents_block"} {
+	for _, key := range []string{"claude_mcp", "claude_hook", "codex_mcp", "opencode_mcp", "qoder_mcp", "antigravity_mcp", "agents_block"} {
 		if _, present := snapshot.Integrations[key]; !present {
 			t.Fatalf("integration %s missing", key)
 		}
@@ -369,8 +369,8 @@ func TestRawVolumeStaysBoundToCachedSnapshot(t *testing.T) {
 func TestPageStringsResolveInEveryOfficialLocale(t *testing.T) {
 	for _, locale := range []string{"en-US", "zh-CN"} {
 		keys := append([]string{}, pageStringKeys...)
-		keys = append(keys, "ui.suggest.build_index", "ui.suggest.database", "ui.suggest.recall", "ui.suggest.blocked",
-			"ui.suggest.evidence", "ui.suggest.recovery", "ui.suggest.batch", "ui.prompt.build_index", "ui.prompt.database", "ui.prompt.recall")
+		keys = append(keys, "ui.suggest.build_index", "ui.suggest.database", "ui.suggest.recall", "ui.suggest.upgrade", "ui.suggest.blocked",
+			"ui.suggest.evidence", "ui.suggest.recovery", "ui.suggest.batch", "ui.prompt.build_index", "ui.prompt.database", "ui.prompt.recall", "ui.prompt.upgrade")
 		if err := textassets.ValidateMessageKeys(locale, keys); err != nil {
 			t.Fatalf("%s: %v", locale, err)
 		}

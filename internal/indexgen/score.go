@@ -34,8 +34,6 @@ package indexgen
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
@@ -481,24 +479,10 @@ func BuildScoreWithLimit(
 				continue
 			}
 
-			absolutePath := filepath.Join(
-				root,
-				filepath.FromSlash(
+			lines, _, countErr :=
+				fs.CountFileLinesInRoot(
+					root,
 					entry.rel,
-				),
-			)
-
-			info, statErr := os.Stat(
-				absolutePath,
-			)
-			if statErr != nil ||
-				info.IsDir() {
-				continue
-			}
-
-			lines, countErr :=
-				fs.CountFileLines(
-					absolutePath,
 				)
 			if countErr != nil {
 				continue

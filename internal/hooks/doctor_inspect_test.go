@@ -291,16 +291,17 @@ func TestDoctorInspectTrackDMutationsAndS7Defenses(t *testing.T) {
 		if err != nil || status != AgentsBlockMissingEndMarker {
 			t.Fatalf("D08: missing end marker must report AgentsBlockMissingEndMarker, got status=%v err=%v", status, err)
 		}
-		// Running EnsureAgentsBlock before the user adds <!-- aoci:end --> must NOT delete userNotes.
-		if _, err := EnsureAgentsBlock(root); err != nil {
-			t.Fatalf("EnsureAgentsBlock failed: %v", err)
+		// Running EnsureAgentsBlock before the user adds <!-- aoci:end --> must fail closed
+		// (zero writes, no appended second block that would swallow userNotes on a later run).
+		if _, err := EnsureAgentsBlock(root); err == nil {
+			t.Fatalf("T6-01: EnsureAgentsBlock must fail closed when <!-- aoci:end --> is missing")
 		}
 		afterNoEnd, err := os.ReadFile(filepath.Join(root, "AGENTS.md"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(afterNoEnd), userNotes) || !strings.HasPrefix(string(afterNoEnd), prefix) {
-			t.Fatalf("Must-Fix 4: init deleted user text when end marker was missing:\n%s", afterNoEnd)
+		if string(afterNoEnd) != initial {
+			t.Fatalf("T6-01: EnsureAgentsBlock modified AGENTS.md despite missing end marker:\n%s", afterNoEnd)
 		}
 
 		// Now follow doctor's instruction: restore file, add <!-- aoci:end --> before userNotes, run EnsureAgentsBlock.
@@ -344,4 +345,31 @@ func TestDoctorInspectTrackDMutationsAndS7Defenses(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("unpaired_end_marker_and_reversed_markers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			content string
+		}{
+			{
+				name:    "stray_end_only",
+				content: "# Project Rules\n\n<!-- aoci:end -->\n",
+			},
+			{
+				name:    "end_before_begin",
+				content: "<!-- aoci:end -->\n# Middle\n<!-- aoci:begin -->\n<!-- aoci:end -->\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(tc.content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				status, err := InspectAgentsBlock(root)
+				if err != nil || status != AgentsBlockMissingEndMarker {
+					t.Fatalf("%s: got status=%v err=%v, want AgentsBlockMissingEndMarker", tc.name, status, err)
+				}
+			})
+		}
+	})
 }

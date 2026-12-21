@@ -196,6 +196,14 @@ func hostInteractionCommand(args ...string) string {
 			args = append([]string{"--repo", root}, args...)
 		}
 	}
+	if strings.ContainsAny(executable, "\x00\r\n") {
+		return ""
+	}
+	for _, arg := range args {
+		if strings.ContainsAny(arg, "\x00\r\n") {
+			return ""
+		}
+	}
 	parts := make([]string, 0, len(args)+1)
 	if runtime.GOOS == "windows" {
 		parts = append(parts, "& "+powerShellQuote(executable))

@@ -103,6 +103,21 @@ func BuildWithBudget(metaRaw []byte, domains []string, locale string, policy *co
 	if normalizeErr != nil {
 		return output, nil
 	}
+	if normalized.IsV2() {
+		effective, effErr := cognitionbudget.EffectiveFieldLimits(normalized, nil)
+		if effErr != nil {
+			return output, nil
+		}
+		limits := machinecontract.ObjectFRASV2Limits()
+		table := formatUnifiedFieldLimits(effective, locale)
+		line, messageErr := textassets.Message(locale, "volumes.authoring.unified_budget",
+			table, limits.AMaxRunes, limits.AMaxItems, limits.RMaxItems)
+		if messageErr != nil {
+			return Output{}, messageErr
+		}
+		output.Instructions = append(output.Instructions, line)
+		return output, nil
+	}
 	rBands := cognitionbudget.EffectiveRFieldBands(normalized.R)
 	sBands := cognitionbudget.EffectiveSFieldBands(normalized.S, index.ExtractSQuotaThresholds(string(metaRaw)))
 	for _, limit := range []struct{ key, bands string }{
@@ -116,6 +131,34 @@ func BuildWithBudget(metaRaw []byte, domains []string, locale string, policy *co
 		output.Instructions = append(output.Instructions, line)
 	}
 	return output, nil
+}
+
+func formatUnifiedFieldLimits(limits cognitionbudget.EffectiveLimits, locale string) string {
+	fieldSep := "; "
+	if locale == textassets.LegacyLocale {
+		fieldSep = "；"
+	}
+	return strings.Join([]string{
+		"F: " + formatFieldLimitBands(limits.F, locale),
+		"R: " + formatFieldLimitBands(limits.R, locale),
+		"S: " + formatFieldLimitBands(limits.S, locale),
+	}, fieldSep)
+}
+
+func formatFieldLimitBands(bands []cognitionbudget.FieldLimitBand, locale string) string {
+	sep, format := ", ", "%s<=%d runes/%d bytes"
+	if locale == textassets.LegacyLocale {
+		sep, format = "、", "%s<=%d字/%d字节"
+	}
+	parts := make([]string, 0, len(bands))
+	for _, current := range bands {
+		label := fmt.Sprintf("C%d", current.MaxC)
+		if current.MinC != current.MaxC {
+			label += fmt.Sprintf("-%d", current.MinC)
+		}
+		parts = append(parts, fmt.Sprintf(format, label, current.MaxRunes, current.MaxBytes))
+	}
+	return strings.Join(parts, sep)
 }
 
 // formatEffectiveRBands renders effective R rune and byte ceilings in

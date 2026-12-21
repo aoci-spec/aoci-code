@@ -45,16 +45,135 @@ type codexCompactPromptState struct {
 	ExperimentalFile bool
 }
 
-// hasCodexTable reports whether the TOML text already holds the aoci table, including the equivalent quoted-key spelling.
-// Only a complete table header with an optional trailing comment is recognized; a comment line is never mistaken for it.
-func hasCodexTable(text string) bool {
+// scanTOMLCodeLines iterates logical non-multiline-string lines in TOML text.
+// Lines inside multiline basic ("""...""") or literal (”'...”') strings are
+// skipped so bracketed text or key-like text inside a multiline prompt is never
+// mistaken for a TOML table header or top-level key (T6-05).
+func scanTOMLCodeLines(text string, fn func(trimmedLine string) bool) {
 	text = strings.TrimPrefix(text, codexUTF8BOM)
-	for _, line := range strings.Split(text, "\n") {
-		if codexMCPTableHeader.MatchString(strings.TrimSpace(line)) {
-			return true
+	var multiDelim string // `"""` or `'''` when inside a multiline string
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if multiDelim != "" {
+			multiDelim = advanceTOMLMultiline(raw, multiDelim)
+			continue
 		}
+		if !fn(line) {
+			return
+		}
+		multiDelim = advanceTOMLMultiline(raw, "")
 	}
-	return false
+}
+
+// advanceTOMLMultiline scans one TOML line and returns the active multiline
+// string delimiter (`"""` or `”'`) still open at end-of-line, or "" if closed.
+func advanceTOMLMultiline(line, openDelim string) string {
+	i := 0
+	n := len(line)
+	if openDelim != "" {
+		return scanTOMLMultilineClose(line, openDelim)
+	}
+	for i < n {
+		c := line[i]
+		if c == '#' {
+			// Comment outside any string ends the line.
+			return ""
+		}
+		if c == '"' {
+			if i+2 < n && line[i+1] == '"' && line[i+2] == '"' {
+				rest := scanTOMLMultilineClose(line[i+3:], `"""`)
+				if rest != "" {
+					return rest
+				}
+				// Closed on the same line; advance past closing `"""`.
+				end := findTOMLBasicMultilineClose(line[i+3:])
+				if end < 0 {
+					return `"""`
+				}
+				i += 3 + end
+				continue
+			}
+			// Single-line basic string.
+			i++
+			for i < n {
+				if line[i] == '\\' {
+					i += 2
+					continue
+				}
+				if line[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if c == '\'' {
+			if i+2 < n && line[i+1] == '\'' && line[i+2] == '\'' {
+				end := strings.Index(line[i+3:], `'''`)
+				if end < 0 {
+					return `'''`
+				}
+				i += 3 + end + 3
+				continue
+			}
+			// Single-line literal string.
+			i++
+			for i < n {
+				if line[i] == '\'' {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		i++
+	}
+	return ""
+}
+
+func scanTOMLMultilineClose(line, delim string) string {
+	if delim == `'''` {
+		end := strings.Index(line, `'''`)
+		if end < 0 {
+			return delim
+		}
+		return advanceTOMLMultiline(line[end+3:], "")
+	}
+	end := findTOMLBasicMultilineClose(line)
+	if end < 0 {
+		return delim
+	}
+	return advanceTOMLMultiline(line[end:], "")
+}
+
+func findTOMLBasicMultilineClose(s string) int {
+	for i := 0; i < len(s); {
+		if s[i] == '\\' {
+			i += 2
+			continue
+		}
+		if s[i] == '"' && i+2 < len(s) && s[i+1] == '"' && s[i+2] == '"' {
+			return i + 3
+		}
+		i++
+	}
+	return -1
+}
+
+// hasCodexTable reports whether the TOML text already holds the aoci table, including the equivalent quoted-key spelling.
+// Only a complete table header with an optional trailing comment is recognized; a comment line or multiline string body is never mistaken for it.
+func hasCodexTable(text string) bool {
+	found := false
+	scanTOMLCodeLines(text, func(line string) bool {
+		if codexMCPTableHeader.MatchString(line) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 // codexTopLevelKey returns the key of a simple TOML assignment line. Codex's two compaction keys
@@ -76,28 +195,26 @@ func codexTopLevelKey(line string) string {
 // The AOCI marker must sit right next to its managed compact_prompt (only blank lines or comments in between), so a
 // stray marker cannot make a user-defined prompt pass for an AOCI asset.
 func inspectCodexCompactPrompt(text string) codexCompactPromptState {
-	text = strings.TrimPrefix(text, codexUTF8BOM)
 	state := codexCompactPromptState{}
 	atRoot := true
 	managedMarkerPending := false
-	for _, raw := range strings.Split(text, "\n") {
-		line := strings.TrimSpace(raw)
+	scanTOMLCodeLines(text, func(line string) bool {
 		if line == "" {
-			continue
+			return true
 		}
 		if strings.HasPrefix(line, "#") {
 			if line == codexCompactPromptMarker {
 				managedMarkerPending = true
 			}
-			continue
+			return true
 		}
 		if strings.HasPrefix(line, "[") {
 			atRoot = false
 			managedMarkerPending = false
-			continue
+			return true
 		}
 		if !atRoot {
-			continue
+			return true
 		}
 
 		switch codexTopLevelKey(line) {
@@ -111,7 +228,8 @@ func inspectCodexCompactPrompt(text string) codexCompactPromptState {
 			state.ExperimentalFile = true
 		}
 		managedMarkerPending = false
-	}
+		return true
+	})
 	return state
 }
 
@@ -124,19 +242,20 @@ func containsCodexManagedSnippet(text, snippet string) bool {
 }
 
 func hasCodexCompactCommand(text string) bool {
-	text = strings.TrimPrefix(text, codexUTF8BOM)
-	for _, raw := range strings.Split(text, "\n") {
-		line := strings.TrimSpace(raw)
+	found := false
+	scanTOMLCodeLines(text, func(line string) bool {
 		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+			return true
 		}
 		key := codexTopLevelKey(line)
 		if (key == "command" || key == "command_windows") &&
 			strings.Contains(line, "hook codex-compact") {
-			return true
+			found = true
+			return false
 		}
-	}
-	return false
+		return true
+	})
+	return found
 }
 
 func validateCodexCompactionText(text string) error {
@@ -216,6 +335,9 @@ func validateCodexManagedSnippets(text, prompt, hook string) error {
 // ValidateCodexCompactionInstall is the zero-write conflict and asset precheck of --hooks.
 // The installer must call it before writing the MCP table, so a conflict with the user's own compaction policy leaves the repository unchanged.
 func ValidateCodexCompactionInstall(root string) error {
+	if link := FirstSymlinkUnder(root, ".codex/config.toml"); link != "" {
+		return MCPPathSymlinkError(link)
+	}
 	path := filepath.Join(root, ".codex", "config.toml")
 	existing, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -236,6 +358,9 @@ func ValidateCodexCompactionInstall(root string) error {
 // in the same .codex/config.toml. The user's existing bytes are kept as they are;
 // a missing top-level prompt is prepended and the hook fragment appended; with both present it is strictly zero-write.
 func InstallCodexCompaction(root string) (string, error) {
+	if link := FirstSymlinkUnder(root, ".codex/config.toml"); link != "" {
+		return "", MCPPathSymlinkError(link)
+	}
 	path := filepath.Join(root, ".codex", "config.toml")
 	existing, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -273,6 +398,9 @@ func InstallCodexCompaction(root string) (string, error) {
 // A missing file is created; an existing file without the table gets it appended; a file holding the table is skipped.
 // It returns the user-facing result explanation.
 func InstallCodexMCP(root string) (string, error) {
+	if link := FirstSymlinkUnder(root, ".codex/config.toml"); link != "" {
+		return "", MCPPathSymlinkError(link)
+	}
 	data := NewTplData(root)
 
 	// Render the TOML fragment (RenderTemplate has the safety scan built in; a forbidden word refuses the write)

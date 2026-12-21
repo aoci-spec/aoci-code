@@ -34,17 +34,40 @@ func BuildPlan(root string, assessment Assessment, set *cognition.Set, objectLim
 
 // PreparePlan binds the current Evidence without issuing a batch receipt.
 func PreparePlan(root string, assessment Assessment, set *cognition.Set, objectLimit, evidenceByteLimit int) (Plan, error) {
+	return PreparePlanWithTargets(root, assessment, set, objectLimit, evidenceByteLimit, nil)
+}
+
+// PreparePlanWithTargets binds the current Evidence for ordinary database
+// authoring targets plus any additional current-evidence object refs that need
+// semantic repair (such as v1 structural FRAS field-length violations).
+func PreparePlanWithTargets(root string, assessment Assessment, set *cognition.Set, objectLimit, evidenceByteLimit int, extraObjectRefs []string) (Plan, error) {
 	if assessment.DatabaseVolumeState != cognition.AssetPresent || assessment.DatabaseVolumePath == "" || assessment.DatabaseVolumeSHA256 == "" {
 		return Plan{}, errors.New(machinecontract.DatabaseCognitionVolumeAbsent)
 	}
 	if objectLimit < 1 || evidenceByteLimit < 1 {
 		return Plan{}, fmt.Errorf("database_cognition_batch_limit_invalid")
 	}
+	extra := map[string]bool{}
+	for _, ref := range extraObjectRefs {
+		if ref != "" {
+			extra[ref] = true
+		}
+	}
 	actionable := make([]Item, 0)
 	for _, item := range assessment.Items {
 		switch item.State {
 		case machinecontract.DatabaseCognitionMissing, machinecontract.DatabaseCognitionStale, machinecontract.DatabaseCognitionUnbaselined:
 			actionable = append(actionable, item)
+		case machinecontract.DatabaseCognitionCurrent:
+			if extra[item.ObjectRef] && item.record != nil {
+				// Map explicitly requested structural-repair targets from
+				// cognition_current to the actionable cognition_stale receipt
+				// state so validateReceipt keeps rejecting plain
+				// cognition_current targets unconditionally.
+				repair := item
+				repair.State = machinecontract.DatabaseCognitionStale
+				actionable = append(actionable, repair)
+			}
 		}
 	}
 	sort.Slice(actionable, func(i, j int) bool { return actionable[i].ObjectRef < actionable[j].ObjectRef })
@@ -61,6 +84,10 @@ func PreparePlan(root string, assessment Assessment, set *cognition.Set, objectL
 		canonical, err := dbevidence.CanonicalJSON(table)
 		if err != nil {
 			return Plan{}, err
+		}
+		const maxSingleTableEvidenceBytes = 1 << 20 // 1 MiB safety ceiling per table
+		if len(canonical) > maxSingleTableEvidenceBytes {
+			return Plan{}, fmt.Errorf("database_evidence_table_too_large: %s (%d bytes > %d)", item.ObjectRef, len(canonical), maxSingleTableEvidenceBytes)
 		}
 		if len(selected) > 0 && totalBytes+len(canonical) > evidenceByteLimit {
 			break

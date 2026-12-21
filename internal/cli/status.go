@@ -186,10 +186,9 @@ func init() {
 			// read. A missing Baseline already has its own answer above.
 			var volumeFacts *volumegovernance.Facts
 			if volumeSet != nil && exists {
-				cacheWrites := baseline.FingerprintCacheWritesEnabled()
-				baseline.SetFingerprintCacheWrites(false)
+				restoreCacheWrites := baseline.DisableFingerprintCacheWrites()
 				facts, assessErr := volumegovernance.Assess(root, cfg, volumeSet)
-				baseline.SetFingerprintCacheWrites(cacheWrites)
+				restoreCacheWrites()
 				if assessErr != nil {
 					return &ExitError{Code: ExitInvalid, Err: assessErr}
 				}

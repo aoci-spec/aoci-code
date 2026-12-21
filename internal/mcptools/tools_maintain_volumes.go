@@ -337,7 +337,7 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 	}
 	codeWork := volumegovernance.CodeAuthoringWork{}
 	if requested[cognition.ScopeCode] {
-		codeWork = volumegovernance.CodeAuthoringWorkFor(loaded.set, facts.CodeDrift)
+		codeWork = volumegovernance.CodeAuthoringWorkForFacts(loaded.set, facts)
 	}
 
 	// Pending Observe evidence alone is no reason to withhold the batch when
@@ -519,7 +519,7 @@ func finishVolumeMaintainResult(root string, loaded *cognitionRepoCtx, result *v
 		// back, and the plan continues while either is outstanding.
 		databaseOutstanding := 0
 		if requested[cognition.ScopeDatabase] && facts.Database.Enabled {
-			databaseOutstanding = databaseAuthoringTargetCount(facts.DatabaseCognition.Summary)
+			databaseOutstanding = databaseAuthoringTargetCountForFacts(facts)
 		}
 		result.Batch.Remaining = result.CodePlan.Remaining + databaseOutstanding
 		result.Batch.ContinuationRequired = result.CodePlan.ContinuationRequired || databaseOutstanding > 0
@@ -876,7 +876,7 @@ func buildVolumeDatabaseCandidates(root string, loaded *cognitionRepoCtx, result
 	if objectLimit > capacity {
 		objectLimit = capacity
 	}
-	plan, err := dbcognition.PreparePlan(root, assessment, loaded.set, objectLimit, evidenceLimit)
+	plan, err := dbcognition.PreparePlanWithTargets(root, assessment, loaded.set, objectLimit, evidenceLimit, volumegovernance.DatabaseStructuralFRASRefs(result.Governance.Facts))
 	if err != nil {
 		return
 	}
@@ -908,9 +908,16 @@ func volumeAuthoringTargetCount(facts *volumegovernance.Facts, requested map[str
 		total += len(work.Targets)
 	}
 	if requested[cognition.ScopeDatabase] {
-		total += databaseAuthoringTargetCount(facts.DatabaseCognition.Summary)
+		total += databaseAuthoringTargetCountForFacts(facts)
 	}
 	return total
+}
+
+func databaseAuthoringTargetCountForFacts(facts *volumegovernance.Facts) int {
+	if facts == nil {
+		return 0
+	}
+	return databaseAuthoringTargetCount(facts.DatabaseCognition.Summary) + len(volumegovernance.DatabaseStructuralFRASRefs(facts))
 }
 
 func databaseAuthoringTargetCount(summary dbcognition.Summary) int {
@@ -959,24 +966,17 @@ func candidateRefs(candidates []volumeMaintainCandidate) []string {
 
 func reviewClosure(set *cognition.Set, candidates []volumeMaintainCandidate) []string {
 	review := candidateRefs(candidates)
-	impactCandidates := []cognition.ImpactCandidate{}
-	for candidateIndex, candidate := range candidates {
+	existingRefs := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
 		if candidate.ExistingEntry == "" {
 			continue
 		}
-		impactCandidates = append(impactCandidates, cognition.ImpactCandidate{Change: cognition.ImpactChangeUpdate,
-			ObjectRef: candidate.ObjectRef, CanonicalLine: candidate.ExistingEntry, OriginalCandidateIndex: candidateIndex + 1})
+		existingRefs = append(existingRefs, candidate.ObjectRef)
 	}
-	if len(impactCandidates) == 0 {
+	if len(existingRefs) == 0 {
 		return review
 	}
-	impact, err := cognition.ResolveImpact(set, impactCandidates)
-	if err != nil {
-		return review
-	}
-	for _, item := range impact.ReviewSet {
-		review = append(review, item.Object)
-	}
+	review = append(review, cognition.ResolveReviewClosure(set, existingRefs)...)
 	return sortedUniqueStrings(review)
 }
 

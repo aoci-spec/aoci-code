@@ -555,6 +555,16 @@ func Rollback(repositoryRoot, transactionID string) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("managed_scope_recovery_not_found")
 	}
+	if _, statErr := os.Lstat(resultPath(root, transactionID, "applied")); statErr == nil {
+		return nil, fmt.Errorf("managed_scope_rollback_completed_forbidden")
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return nil, statErr
+	}
+	if _, statErr := os.Lstat(archivePath(root, transactionID)); statErr == nil {
+		return nil, fmt.Errorf("managed_scope_rollback_completed_forbidden")
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return nil, statErr
+	}
 	if err := settlePreviewTargets(root, &intent.Preview); err != nil {
 		return nil, err
 	}
@@ -586,25 +596,32 @@ func Rollback(repositoryRoot, transactionID string) (*Result, error) {
 			return nil, fmt.Errorf("managed_scope_rollback_postwrite_conflict")
 		}
 	}
-	result := resultFor(intent, "rolled_back", nil)
-	result.RecoveredPaths = recovered
-	result.IndexSHA256 = intent.Preview.IndexPostimage.PreimageSHA256
-	result.BaselineSHA256 = intent.Preview.BaselinePostimage.PreimageSHA256
-	result.RecoveryAvailable = false
-	if err := saveResult(root, intent.TransactionID, result); err != nil {
-		return nil, err
+	var result *Result
+	if existing, loadErr := loadResultAt(resultPath(root, intent.TransactionID, "rolled_back"), intent.TransactionID); loadErr == nil && existing.Status == "rolled_back" {
+		result = existing
+	} else if !errors.Is(loadErr, os.ErrNotExist) {
+		return nil, loadErr
+	} else {
+		result = resultFor(intent, "rolled_back", nil)
+		result.RecoveredPaths = recovered
+		result.IndexSHA256 = intent.Preview.IndexPostimage.PreimageSHA256
+		result.BaselineSHA256 = intent.Preview.BaselinePostimage.PreimageSHA256
+		result.RecoveryAvailable = false
+		if err := saveResult(root, intent.TransactionID, result); err != nil {
+			return nil, err
+		}
 	}
 	cfg, err := config.LoadReadOnly(root)
 	if err != nil {
 		return nil, err
 	}
 	if err := ensureScopeLedger(root, cfg.LedgerEnabled, ledger.Event{Op: "managed_scope_change_rollback",
-		Source: authorizationSource(intent), Result: ledger.ResultOK, RecoveredCount: len(recovered), RecoveryTransactionID: intent.TransactionID,
+		Source: authorizationSource(intent), Result: ledger.ResultOK, RecoveredCount: len(result.RecoveredPaths), RecoveryTransactionID: intent.TransactionID,
 		IndexSHA256: intent.Preview.IndexPostimage.PreimageSHA256, BaselineSHA256: intent.Preview.BaselinePostimage.PreimageSHA256}); err != nil {
 		return nil, err
 	}
 	intentBytes, _ := Encode(intent)
-	if err := cognitiontxn.ArchiveImmutable(intentPath(root, transactionID), archivePath(root, transactionID), intentBytes); err != nil {
+	if err := cognitiontxn.ArchiveImmutable(intentPath(root, transactionID), rolledBackArchivePath(root, transactionID), intentBytes); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -619,6 +636,9 @@ func Inspect(repositoryRoot, transactionID string) (*Status, error) {
 	active := true
 	if errors.Is(err, os.ErrNotExist) {
 		intent, err = loadIntentAt(archivePath(root, transactionID), transactionID)
+		if errors.Is(err, os.ErrNotExist) {
+			intent, err = loadIntentAt(rolledBackArchivePath(root, transactionID), transactionID)
+		}
 		active = false
 	}
 	if err != nil {
@@ -631,17 +651,25 @@ func inspectIntent(root string, intent *RecoveryIntent, active bool) (*Status, e
 	result := &Status{Version: machinecontract.ManagedScopeChangeStatusV2, TransactionID: intent.TransactionID,
 		Targets: []TargetStatus{}, RecoveryAvailable: active, RollbackAvailable: active}
 	pre, post, unknown := 0, 0, 0
+	seenPreimage := false
 	for _, image := range formalImages(&intent.Preview) {
 		state, actual, err := cognitiontxn.Classify(filepath.Join(root, filepath.FromSlash(image.Path)), image.PreimageSHA256, image.PostimageSHA256, false)
 		if err != nil {
 			return nil, err
 		}
 		result.Targets = append(result.Targets, TargetStatus{Path: image.Path, State: state, ActualSHA256: actual})
+		noop := image.PreimageSHA256 == image.PostimageSHA256
 		switch state {
 		case cognitiontxn.StatePreimage:
 			pre++
+			if !noop {
+				seenPreimage = true
+			}
 		case cognitiontxn.StatePostimage:
 			post++
+			if !noop && seenPreimage {
+				unknown++
+			}
 		default:
 			unknown++
 		}
@@ -894,12 +922,29 @@ func saveResult(root, transactionID string, result *Result) error {
 	return cognitiontxn.SaveImmutable(resultPath(root, transactionID, result.Status), data)
 }
 
+func loadResultAt(path, transactionID string) (*Result, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var value Result
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&value); err != nil || value.Version != machinecontract.ManagedScopeChangeResultV2 || value.TransactionID != transactionID {
+		return nil, fmt.Errorf("managed_scope_result_invalid")
+	}
+	return &value, nil
+}
+
 func intentFilename(id string) string { return "scope-" + id + ".json" }
 func intentPath(root, id string) string {
 	return filepath.Join(root, ".aoci", "transactions", intentFilename(id))
 }
 func archivePath(root, id string) string {
 	return filepath.Join(root, ".aoci", "transactions", "history", intentFilename(id))
+}
+func rolledBackArchivePath(root, id string) string {
+	return filepath.Join(root, ".aoci", "transactions", "history", "scope-"+id+"-rolled-back.json")
 }
 func resultPath(root, id, status string) string {
 	return filepath.Join(root, ".aoci", "transactions", "scope-"+id, "result-"+safeFaultName(status)+".json")

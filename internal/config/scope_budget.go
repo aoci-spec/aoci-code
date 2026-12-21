@@ -93,9 +93,7 @@ func cloneCognitionBudget(value *cognitionbudget.Policy) *cognitionbudget.Policy
 	if value == nil {
 		return nil
 	}
-	copyValue := *value
-	copyValue.R = append([]cognitionbudget.FieldBand{}, value.R...)
-	copyValue.S = append([]cognitionbudget.FieldBand{}, value.S...)
+	copyValue := cognitionbudget.Clone(*value)
 	return &copyValue
 }
 

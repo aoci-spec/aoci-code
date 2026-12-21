@@ -281,6 +281,9 @@ FIXTURE = {
         "package foo\n\n// Sum adds two ints.\nfunc Sum(a, b int) int { return a + b }\n",
 }
 ENTRY_F = "Fixture object authored by the upgrade-axis regression track"
+# Exactly 140 ASCII runes: legal for C3 under v1 (F<=160), rejected under v2 (C4-1 F<=80 runes / 160 bytes).
+ENTRY_F_LONG_C3 = ("Legacy v1 C3 summary authored before cognition-budget-policy/v2 tightening to prove old repos keep v1 writes while new v2 repos reject F=140")
+assert len(ENTRY_F_LONG_C3) == 140
 
 # A tracked module whose directory name is in the default exclude_dirs (#100).
 # Every release excluded it, first through a built-in rule and from rc19
@@ -358,7 +361,12 @@ def legacy_artifact_roles(version):
 # turns the shape red before the tag, on the first `--recent` run after the
 # change.
 SENSITIVE_RULES_FLOOR = release_number("v0.2.0-rc1")
-DOWNGRADE_FLOOR = SENSITIVE_RULES_FLOOR
+# Post-0.2.0 init writes cognition-budget-policy/v2 into .aoci/config.json.
+# Releases up to v0.2.0 reject unknown budget policy versions cleanly at config
+# load time (exit 3, cognition_budget_policy_version_unsupported) without
+# panicking or modifying any file; `--self` (`candidate`) is >= this floor.
+BUDGET_V2_FLOOR = release_number("v0.2.1")
+DOWNGRADE_FLOOR = BUDGET_V2_FLOOR
 
 # The read-only surface the released binary runs over the fixture, in order:
 # the planted path is the backup module, whose role every release decides by
@@ -568,7 +576,8 @@ def snapshot(repo):
 
 # Author one Entry per missing target with the *old* binary, so the formal index
 # is written entirely by the released version under test.
-def author_to_aligned(binary, repo):
+def author_to_aligned(binary, repo, long_c3_paths=None):
+    long_c3 = set(long_c3_paths or ())
     for _ in range(8):
         proc = run(binary, repo, "verify", "--json")
         try:
@@ -585,7 +594,10 @@ def author_to_aligned(binary, repo):
         for rel in targets:
             with open(os.path.join(repo, rel), "rb") as fh:
                 sha = hashlib.sha256(fh.read()).hexdigest()
-            entry = f"{os.path.basename(rel)}[CG5T]: F:{ENTRY_F} | R:- | A:- | S:-"
+            if rel in long_c3:
+                entry = f"{os.path.basename(rel)}[CG3T]: F:{ENTRY_F_LONG_C3} | R:- | A:- | S:-"
+            else:
+                entry = f"{os.path.basename(rel)}[CG5T]: F:{ENTRY_F} | R:- | A:- | S:-"
             run(binary, repo, "update-entry", "--path", rel, "--source-sha256", sha, "--entry", entry)
     return False
 
@@ -699,7 +711,8 @@ def overview_delivery(session):
 # Maintain issues and submit each batch whole through aoci_update_entry, until
 # Maintain reports aligned. Returns (aligned, authored paths, last response),
 # so a failure names the step that stopped it.
-def mcp_author_to_aligned(binary, repo, rounds=8):
+def mcp_author_to_aligned(binary, repo, rounds=8, long_c3_paths=None):
+    long_c3 = set(long_c3_paths or ())
     authored, last = [], None
     with Session(binary, repo) as s:
         for _ in range(rounds):
@@ -713,15 +726,51 @@ def mcp_author_to_aligned(binary, repo, rounds=8):
             batch = (planned.get("code_plan") or {}).get("batch_id")
             if not cands or not batch:
                 return False, authored, last
-            entries = [{"path": c["path"], "source_sha256": c["source_sha256"], "candidate_id": c["candidate_id"],
-                        "new_entry": f"{os.path.basename(c['path'])}[CG5T]: F:{ENTRY_F} | R:- | A:- | S:-"}
-                       for c in cands]
+            entries = [{
+                "path": c["path"], "source_sha256": c["source_sha256"], "candidate_id": c["candidate_id"],
+                "new_entry": (f"{os.path.basename(c['path'])}[CG3T]: F:{ENTRY_F_LONG_C3} | R:- | A:- | S:-"
+                              if c["path"] in long_c3 else
+                              f"{os.path.basename(c['path'])}[CG5T]: F:{ENTRY_F} | R:- | A:- | S:-"),
+            } for c in cands]
             applied = maintain_facts(s.call("aoci_update_entry", {"code_batch_id": batch, "entries": entries}))
             last = applied
             if not applied or applied.get("status") != "applied":
                 return False, authored, last
             authored.extend(c["path"] for c in cands)
     return False, authored, last
+
+
+def mcp_probe_v2_rejects_long_c3_f(binary, repo, target_path):
+    """Verify that a newly initialized v2 repository refuses a C3 Entry with
+    F=140 ASCII runes with zero writes and structured v2 rune/byte bounds."""
+    with Session(binary, repo) as s:
+        planned = maintain_facts(s.call("aoci_maintain"))
+        cands = (planned or {}).get("candidates") or []
+        batch = ((planned or {}).get("code_plan") or {}).get("batch_id")
+        if not batch or not any(c.get("path") == target_path for c in cands):
+            return False, f"target {target_path} not issued: {planned}"
+        entries = [{
+            "path": c["path"], "source_sha256": c["source_sha256"], "candidate_id": c["candidate_id"],
+            "new_entry": (f"{os.path.basename(c['path'])}[CG3T]: F:{ENTRY_F_LONG_C3} | R:- | A:- | S:-"
+                          if c["path"] == target_path else
+                          f"{os.path.basename(c['path'])}[CG5T]: F:{ENTRY_F} | R:- | A:- | S:-"),
+        } for c in cands]
+        res = maintain_facts(s.call("aoci_update_entry", {"code_batch_id": batch, "entries": entries}))
+        if not res:
+            return False, "empty update_entry response"
+        findings = res.get("findings") or []
+        matched = any(
+            isinstance(f, dict)
+            and f.get("rule_code") == "entry_field_budget_exceeded"
+            and f.get("field") == "F"
+            and f.get("expected") == "max_runes=80,max_bytes=160"
+            for f in findings
+        )
+        ok_refusal = (res.get("status") == "repair_required"
+                      and res.get("formal_writes_started") is False
+                      and res.get("applied") == 0
+                      and matched)
+        return ok_refusal, "" if ok_refusal else f"unexpected v2 long-F response: {json.dumps(res)[:300]}"
 
 
 def strip_budget_block(repo):
@@ -802,7 +851,8 @@ def check_version(version, shape, old_binary, workdir):
     ok(f"{tag}.post_scan_identity_stable", same,
        "" if same else f"old={old_scan} new={new_scan}")
 
-    if not author_to_aligned(old_binary, authoring):
+    v1_long_c3 = shape in ("init", "nobudget") and release_number(version) < BUDGET_V2_FLOOR
+    if not author_to_aligned(old_binary, authoring, long_c3_paths={"greet.go"} if v1_long_c3 else None):
         for name in CHECK_NAMES[1:]:  # post_scan_identity_stable already reported
             ok(f"{tag}.{name}", False, "the released binary could not author this fixture to aligned")
         return
@@ -914,6 +964,12 @@ def check_version(version, shape, old_binary, workdir):
         grew = aligned and {"greet.go", "pkg/new dir/grow.go"} <= set(authored)
         if not grew:
             how = f" mcp_authored={authored} last={json.dumps(last)[:300] if last else last}"
+    elif v1_long_c3:
+        # Old v1 / nobudget repositories must keep allowing C3 F=140 writes via MCP.
+        aligned, authored, last = mcp_author_to_aligned(BIN, repo, long_c3_paths={"pkg/new dir/grow.go"})
+        grew = aligned and "pkg/new dir/grow.go" in set(authored)
+        if not grew:
+            how = f" v1_long_c3_mcp_authored={authored} last={json.dumps(last)[:300] if last else last}"
     else:
         grew = author_to_aligned(BIN, repo)
     checkout = os.path.join(workdir, f"{version}-{shape}-checkout")
@@ -947,18 +1003,32 @@ def check_downgrade(version, old_binary, workdir):
     run(BIN, repo, "init", "--locale", "en-US", check=True)
     run(BIN, repo, "scan", check=True)
     expects_aligned = release_number(version) >= DOWNGRADE_FLOOR
+    pre_budget_v2 = release_number(version) < BUDGET_V2_FLOOR
 
     # 1. The released binary reads the identities the binary under test stamped.
     #    The desired policy identity is the floor's fact: equal from the floor
     #    on, different before it, and scope_change_required says the same.
+    #    Releases predating cognition-budget-policy/v2 refuse the new config
+    #    version cleanly at load time with cognition_budget_policy_version_unsupported.
     new_scan = verify_facts(BIN, repo)
-    old_scan = verify_facts(old_binary, repo)
-    stamped = ("active_policy_identity", "budget_mode", "budget_max_tokens", "layout_mode", "composite_identity")
-    same = old_scan is not None and new_scan is not None and all(old_scan[k] == new_scan[k] for k in stamped)
-    desired_same = bool(old_scan and new_scan and old_scan["policy_identity"] == new_scan["policy_identity"])
-    stable = same and desired_same is expects_aligned and old_scan["scope_change_required"] is (not expects_aligned)
-    ok(f"{tag}.post_scan_identity_stable", stable,
-       "" if stable else f"floor expects aligned={expects_aligned} old={old_scan} new={new_scan}")
+    if pre_budget_v2:
+        old_proc = run(old_binary, repo, "verify", "--json")
+        old_combined = (old_proc.stdout or "") + "\n" + (old_proc.stderr or "")
+        stable = (new_scan is not None and new_scan["scope_change_required"] is False
+                  and new_scan["budget_mode"] == "enforce"
+                  and old_proc.returncode in (1, 2, 3)
+                  and "panic:" not in old_combined
+                  and "cognition_budget_policy_version_unsupported" in old_combined)
+        ok(f"{tag}.post_scan_identity_stable", stable,
+           "" if stable else f"pre_budget_v2 expected clean version refusal, rc={old_proc.returncode} out={old_combined[:200]} new={new_scan}")
+    else:
+        old_scan = verify_facts(old_binary, repo)
+        stamped = ("active_policy_identity", "budget_mode", "budget_max_tokens", "layout_mode", "composite_identity")
+        same = old_scan is not None and new_scan is not None and all(old_scan[k] == new_scan[k] for k in stamped)
+        desired_same = bool(old_scan and new_scan and old_scan["policy_identity"] == new_scan["policy_identity"])
+        stable = same and desired_same is expects_aligned and old_scan["scope_change_required"] is (not expects_aligned)
+        ok(f"{tag}.post_scan_identity_stable", stable,
+           "" if stable else f"floor expects aligned={expects_aligned} old={old_scan} new={new_scan}")
 
     if not author_to_aligned(BIN, repo):
         for name in CHECK_NAMES[1:]:
@@ -973,11 +1043,16 @@ def check_downgrade(version, old_binary, workdir):
     unbounded, old_facts = [], None
     for args in DOWNGRADE_SURFACE:
         proc = run(old_binary, repo, *args)
-        why = unbounded_answer(proc, "--json" in args)
-        if why:
-            unbounded.append(f"{' '.join(args)}: {why}")
-        if args[0] == "verify":
-            old_facts = facts_from_verify(proc.stdout)
+        if pre_budget_v2:
+            combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            if proc.returncode not in (1, 2, 3) or "panic:" in combined or "goroutine " in combined or "cognition_budget_policy_version_unsupported" not in combined:
+                unbounded.append(f"{' '.join(args)}: rc={proc.returncode} {combined[:120]}")
+        else:
+            why = unbounded_answer(proc, "--json" in args)
+            if why:
+                unbounded.append(f"{' '.join(args)}: {why}")
+            if args[0] == "verify":
+                old_facts = facts_from_verify(proc.stdout)
     maintain, overview, crashed = None, None, ""
     try:
         with Session(old_binary, repo) as s:
@@ -993,8 +1068,11 @@ def check_downgrade(version, old_binary, workdir):
     #      the released binary must also have read), no Scope Change demanded.
     stays = bool(new and new["aligned"] and not new["orphans"] and not new["observed_removed"])
     ok(f"{tag}.aligned_repo_stays_aligned", stays, "" if stays else f"new={new}")
-    composite = bool(new and authored and old_facts
-                     and new["composite_identity"] == authored["composite_identity"] == old_facts["composite_identity"])
+    if pre_budget_v2:
+        composite = bool(new and authored and new["composite_identity"] == authored["composite_identity"])
+    else:
+        composite = bool(new and authored and old_facts
+                         and new["composite_identity"] == authored["composite_identity"] == old_facts["composite_identity"])
     ok(f"{tag}.composite_identity_unchanged", composite,
        "" if composite else f"before={authored and authored['composite_identity']} "
                             f"released_read={old_facts and old_facts['composite_identity']} "
@@ -1006,45 +1084,54 @@ def check_downgrade(version, old_binary, workdir):
     #      allows: `aligned` from the floor on, a named refusal before it, never
     #      a crash or an unexplained stop. Its Overview delivers the whole index
     #      either way: every release reads the index the binary under test writes.
-    findings = ((maintain or {}).get("governance") or {}).get("findings")
-    if expects_aligned:
-        terminal = bool(maintain and maintain.get("aligned") is True
-                        and maintain.get("next_action") == "none" and not findings)
+    if pre_budget_v2:
+        clean_v2_refusal = ("cognition_budget_policy_version_unsupported" in crashed and "panic:" not in crashed)
+        ok(f"{tag}.mcp_maintain_reaches_terminal", clean_v2_refusal,
+           "" if clean_v2_refusal else f"pre_budget_v2 expected clean MCP version refusal, got crashed={crashed or None} maintain={maintain}")
+        ok(f"{tag}.overview_delivers_complete_index", clean_v2_refusal,
+           "" if clean_v2_refusal else f"pre_budget_v2 expected clean MCP version refusal, got crashed={crashed or None} overview={overview}")
     else:
-        terminal = bool(maintain and maintain.get("aligned") is False
-                        and any(NAMED_REFUSAL.match(code) for code in machine_codes(maintain)))
-    ok(f"{tag}.mcp_maintain_reaches_terminal", terminal and not crashed,
-       "" if (terminal and not crashed) else
-       f"floor expects aligned={expects_aligned} crashed={crashed or None} aligned={maintain and maintain.get('aligned')} "
-       f"next={maintain and maintain.get('next_action')} states={sorted(machine_codes(maintain)) if maintain else None}")
-    code_objects = (authored or {}).get("code_object_count") or 0
-    delivered = bool(overview and overview.get("completed") and overview.get("entry_count") == code_objects
-                     and code_objects > 0)
-    ok(f"{tag}.overview_delivers_complete_index", delivered,
-       "" if delivered else f"crashed={crashed or None} completed={overview and overview.get('completed')} "
-                            f"entry_count={overview and overview.get('entry_count')} objects={code_objects}")
+        findings = ((maintain or {}).get("governance") or {}).get("findings")
+        if expects_aligned:
+            terminal = bool(maintain and maintain.get("aligned") is True
+                            and maintain.get("next_action") == "none" and not findings)
+        else:
+            terminal = bool(maintain and maintain.get("aligned") is False
+                            and any(NAMED_REFUSAL.match(code) for code in machine_codes(maintain)))
+        ok(f"{tag}.mcp_maintain_reaches_terminal", terminal and not crashed,
+           "" if (terminal and not crashed) else
+           f"floor expects aligned={expects_aligned} crashed={crashed or None} aligned={maintain and maintain.get('aligned')} "
+           f"next={maintain and maintain.get('next_action')} states={sorted(machine_codes(maintain)) if maintain else None}")
+        code_objects = (authored or {}).get("code_object_count") or 0
+        delivered = bool(overview and overview.get("completed") and overview.get("entry_count") == code_objects
+                         and code_objects > 0)
+        ok(f"{tag}.overview_delivers_complete_index", delivered,
+           "" if delivered else f"crashed={crashed or None} completed={overview and overview.get('completed')} "
+                                f"entry_count={overview and overview.get('entry_count')} objects={code_objects}")
 
     # 7. Nothing formal moved, and every command of the surface answered in bounds.
     drift = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
-    quiet = not drift and not unbounded and not crashed
+    quiet = not drift and not unbounded and (not crashed or (pre_budget_v2 and "cognition_budget_policy_version_unsupported" in crashed and "panic:" not in crashed))
     ok(f"{tag}.read_only_commands_write_nothing", quiet,
        "" if quiet else ("rewrote " + ", ".join(drift) + " " if drift else "") + "; ".join(unbounded) + (f" mcp: {crashed}" if crashed else ""))
 
-    # 8. Growth after the excursion, read from a checkout: the released Maintain
-    #    may have planned over the fixture, and the binary under test must
-    #    author on top of whatever that left, exactly as `inflight` demands.
+    # 8. Growth after the excursion, read from a checkout: first prove the newly
+    #    initialized v2 repository rejects C3 F=140 with zero writes, then author
+    #    within the v2 C-band and verify aligned in a relocated checkout.
+    code_objects = (authored or {}).get("code_object_count") or 0
     grown = os.path.join(repo, "pkg", "new dir", "grow.go")
     os.makedirs(os.path.dirname(grown), exist_ok=True)
     with open(grown, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("package grow\n\n// Grow is authored by the binary under test.\nfunc Grow() {}\n")
-    grew = mcp_author_to_aligned(BIN, repo)[0]
+    v2_rejected, v2_reject_detail = mcp_probe_v2_rejects_long_c3_f(BIN, repo, "pkg/new dir/grow.go")
+    grew = v2_rejected and mcp_author_to_aligned(BIN, repo)[0]
     checkout = os.path.join(workdir, f"{version}-downgrade-checkout")
     shutil.copytree(repo, checkout)
     moved = verify_facts(BIN, checkout)
     held = bool(grew and moved and moved["aligned"] and not moved["orphans"]
                 and moved["code_object_count"] == code_objects + 1)
     ok(f"{tag}.growth_stays_aligned_in_a_checkout", held,
-       "" if held else f"authored_in_place={grew} released_objects={code_objects} checkout={moved}")
+       "" if held else f"v2_rejected={v2_rejected} {v2_reject_detail} authored_in_place={grew} released_objects={code_objects} checkout={moved}")
 
 
 # The label `--self` runs under: the newest CHANGELOG version, or `candidate`

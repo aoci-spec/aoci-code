@@ -188,25 +188,32 @@ constraints and indexes sort by name; key/FK columns and index elements retain
 ordinal order; partition children sort by canonical identity; partition
 definitions sort by ordinal. Nil repeated collections encode as empty arrays.
 Catalog text preserves engine syntax, trims surrounding whitespace, and folds
-CRLF to LF. PostgreSQL and openGauss keep the internal bytes of catalog-rendered
-column defaults and CHECK expressions and trim surrounding whitespace.
-SQLite column defaults preserve all bytes inside quoted strings and quoted
-identifiers.
-In SQL layout and comments, a run of CR before LF folds to one LF.
+every run of CR immediately before LF to one LF. PostgreSQL and openGauss keep
+the internal bytes of catalog-rendered column defaults, generated column
+expressions, CHECK expressions, and index predicates and trim surrounding
+whitespace. The same rule applies to PostgreSQL index expressions, partition
+key expressions, and partition bounds, and to MySQL generated column
+expressions, CHECK expressions, index expressions, partition expressions, and
+partition descriptions. SQLite index names preserve their catalog spelling,
+including surrounding whitespace. SQLite column defaults preserve all bytes
+inside quoted strings and quoted identifiers. In SQL layout and comments, a run
+of CR before LF folds to one LF.
 MySQL COLUMN_DEFAULT can contain an unquoted literal value. Its
 default_expression preserves that exact UTF-8 value, including surrounding
 whitespace and CRLF. It is never rewritten or quoted by a SQL parser or heuristic.
 
 Previously saved PostgreSQL, openGauss, MySQL, and SQLite Evidence remains
-readable with its existing bytes and digests. A fresh capture corrects an
-affected default or CHECK expression, changing its component, table, and source
-fingerprints through the existing snapshot/accept workflow.
-No JSON field or version changes. A pre-fix binary rejects newly saved Evidence
-containing a preserved value that its canonicalizer would trim or fold, as
-non-canonical Evidence. Use the corrected binary on every host reading that
-source; an in-flight authoring batch bound to earlier Evidence must be replanned
-when its Evidence changes. No saved Evidence or accepted Baseline is rewritten
-automatically.
+readable with its existing bytes and digests. A fresh capture corrects affected
+defaults, generated column expressions, CHECK expressions, indexes, or
+partitions, changing the component, table, and source fingerprints through the
+existing snapshot/accept workflow.
+These canonicalization corrections add no JSON field, and the Evidence v1
+version is unchanged; the optional fields below are separate additions. A
+pre-fix binary rejects newly saved Evidence containing a preserved value that
+its canonicalizer would trim or fold, as non-canonical Evidence. Use the
+corrected binary on every host reading that source; an in-flight authoring
+batch bound to earlier Evidence must be replanned when its Evidence changes.
+No saved Evidence or accepted Baseline is rewritten automatically.
 
 Each table records engine/source/database/namespace identity; base-table kind;
 ordinal columns with native and canonical type, nullability, default, serial,
@@ -219,11 +226,35 @@ openGauss profile accepts only non-partitioned tables, so it cannot emit an
 apparently complete v1 table after discarding openGauss partition or index
 semantics.
 
+PostgreSQL collection requires each index on a selected table to be valid,
+ready, and live. Snapshot and live verify return
+database_unsupported_catalog_feature for an incomplete index, leaving any
+saved snapshot and accepted Evidence Baseline in place. This includes
+indexes left by failed concurrent builds and partitioned indexes awaiting
+required attachments.
+
 PostgreSQL index direction comes from the catalog's per-column `desc` property
 for both ordinary and expression keys. Included columns and access methods
 without an applicable ordering property are not marked descending. The existing
 optional `descending` field participates in the index component identity, so a
 direction-only change is reported as index drift without changing the v1 shape.
+
+PostgreSQL 15 and later expose the NULL uniqueness mode of indexes through
+pg_index.indnullsnotdistinct. Evidence includes nulls_not_distinct: true
+only for unique indexes that treat NULLs as equal, including indexes that
+back unique constraints. This field participates in the index component
+fingerprint. It is absent for the default behavior and on older servers.
+Earlier snapshots can also omit the field for affected indexes. They remain
+readable, and a fresh capture can report drift. AOCI v0.2.0 rejects the new
+field when reading an affected snapshot.
+
+PostgreSQL records nulls_first on an ordered index key when its NULL order
+differs from the default for its direction. The field is true for ascending
+NULLS FIRST and false for descending NULLS LAST. Default orderings, included
+columns, and unordered index methods omit the field. The field contributes
+to the index component fingerprint. Earlier snapshots remain readable and
+a fresh capture can report index drift for previously omitted ordering.
+AOCI v0.2.0 rejects the new field when reading an affected snapshot.
 
 The version is database-evidence/v1. A complete example is:
 
@@ -272,11 +303,18 @@ sample values, and last-update times never enter canonical evidence.
 
 6. Fingerprints and Snapshot
 
-PostgreSQL uses a transaction-local search_path of pg_catalog when rendering
-types and expressions. A reader's search_path therefore does not change the
-table or source fingerprint. Earlier Evidence can contain unqualified names.
-Live verify may report those tables as changed until the operator reviews and
-accepts the new Snapshot.
+PostgreSQL renders types and expressions with transaction-local search_path
+set to pg_catalog, TimeZone to UTC, DateStyle to 'ISO, MDY', IntervalStyle to
+postgres, bytea_output to hex, extra_float_digits to 1,
+standard_conforming_strings to on, quote_all_identifiers to off, and
+lc_monetary to C. openGauss pins the same transaction-local settings for its
+read-only catalog transaction in both A and PG compatibility modes, with
+extra_float_digits set to openGauss's default of 0. Differences in these
+reader settings do not change the table or source fingerprint. Earlier
+Evidence remains readable. The first capture or live verify after upgrading
+may report a one-time drift from previously unqualified names or differently
+rendered literals or identifiers until the operator reviews and accepts the
+new Snapshot.
 
 table_evidence_sha256 is lower-case SHA-256 over the exact canonical Table
 Evidence bytes, including the trailing LF. Seven component SHA-256 values bind

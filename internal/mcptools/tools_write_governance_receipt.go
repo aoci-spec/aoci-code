@@ -266,7 +266,12 @@ func loadEntriesRecoveryIncludingArchive(root, batchKey string) (*atomicBatchRec
 	if readErr != nil {
 		return nil, readErr
 	}
-	return decodeAtomicBatchRecovery(data, batchKey)
+	archived, decodeErr := decodeAtomicBatchRecovery(data, batchKey)
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
+	archived.archived = true
+	return archived, nil
 }
 
 func archiveAtomicBatchRecoveryByKey(root, batchKey string) (string, string, error) {

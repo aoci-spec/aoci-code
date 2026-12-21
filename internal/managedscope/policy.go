@@ -48,6 +48,16 @@ func Normalize(policy Policy) (Policy, error) {
 		policy.ApprovalThresholds.EntryRemovalPercent < 1 || policy.ApprovalThresholds.EntryRemovalPercent > 100 {
 		return Policy{}, fmt.Errorf("managed_scope_approval_thresholds_invalid")
 	}
+	if policy.Rules != nil {
+		clonedRules := make([]Rule, len(policy.Rules))
+		for i, r := range policy.Rules {
+			if r.Exceptions != nil {
+				r.Exceptions = append([]string(nil), r.Exceptions...)
+			}
+			clonedRules[i] = r
+		}
+		policy.Rules = clonedRules
+	}
 	seen := map[string]bool{}
 	for index := range policy.Rules {
 		rule := &policy.Rules[index]

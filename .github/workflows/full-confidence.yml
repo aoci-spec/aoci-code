@@ -26,23 +26,12 @@ on:
       - 'textassets/zh-CN/contracts/ui/messages.json'
       - 'go.mod'
       - 'go.sum'
+      - 'cmd/**'
+      - 'engine/**'
+      - 'internal/**'
+      - 'textassets/**'
+      - 'scripts/**'
       - 'third_party/**'
-      - 'scripts/release/clean-room-smoke.sh'
-      # 黑盒套件是这条门禁自己跑的东西: 改套件却不跑套件, 套件缺陷要等到下一次
-      # 无关提交才暴露(7dcd294 的 Windows 修复实测就没触发这里)。
-      - 'scripts/blackbox/**'
-      - 'internal/fs/**'
-      - 'internal/baseline/**'
-      - 'internal/cognitiontxn/**'
-      - 'internal/migrationapply/**'
-      - 'internal/bootstrapapply/**'
-      - 'internal/scopechange/**'
-      - 'internal/mcptools/**'
-      - 'internal/dbevidence/**'
-      - 'internal/machinecontract/**'
-      - 'internal/managedscope/**'
-      - 'internal/managedstate/**'
-      - 'internal/cognitionbudget/**'
       - '.github/workflows/**'
 
 permissions:
@@ -69,7 +58,7 @@ jobs:
           cache: true
       # make full 跑整个模块的 go test 与 race; internal/ui 的页面 JavaScript 回归测试
       # 在没有 node 时静默跳过, 这里显式装 Node 22 LTS。
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: install pinned analysis tools
@@ -305,9 +294,50 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: python3 scripts/blackbox/mcp_conformance.py
 
+  mongodb-catalog:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: "7.0"
+            image: mongo:7.0.48@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
+          - version: "8.0"
+            image: mongo:8.0.38@sha256:479e85ced54ffb8a40dade1dcde2da2a9ae858515b9415e9cc54bfb8f0575d01
+    name: MongoDB catalog (${{ matrix.version }})
+    services:
+      mongodb:
+        image: ${{ matrix.image }}
+        env:
+          MONGO_INITDB_ROOT_USERNAME: fixture-admin
+          MONGO_INITDB_ROOT_PASSWORD: fixture-admin-test-password
+        ports:
+          - 27017/tcp
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'quit(db.adminCommand({ping:1}).ok === 1 ? 0 : 1)'"
+          --health-interval 5s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Read-only MongoDB catalog integration
+        env:
+          AOCI_TEST_MONGODB_ADMIN_URI: mongodb://fixture-admin:fixture-admin-test-password@127.0.0.1:${{ job.services.mongodb.ports[27017] }}/?directConnection=true
+        run: go test -race -tags=integration -count=1 -v ./internal/dbevidence/mongocatalog
+
   postgresql-integration:
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 14 predates pg_index.indnullsnotdistinct (PostgreSQL 15), so it is
+        # the only leg that exercises the catalog query's fallback for older
+        # servers; 18 covers the current catalog.
+        postgres: ["14", "18"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -324,17 +354,26 @@ jobs:
           # A fixed host port collided with something already listening on the
           # runner once (run 40863357032, exit 1 right after the pull); Docker
           # picks a free loopback port and the test reads it back.
-          docker run -d --name "aoci-pg-${GITHUB_RUN_ID}" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD="${password}" postgres:18 >/dev/null
+          docker run -d --name "aoci-pg-${GITHUB_RUN_ID}" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD="${password}" "postgres:${{ matrix.postgres }}" >/dev/null
           port="$(docker port "aoci-pg-${GITHUB_RUN_ID}" 5432/tcp | head -n1 | sed 's/.*://')"
           test -n "$port"
           echo "AOCI_TEST_POSTGRES_ADMIN_ADDR=127.0.0.1:${port}" >> "$GITHUB_ENV"
-          for attempt in $(seq 1 30); do docker exec "aoci-pg-${GITHUB_RUN_ID}" pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
-          docker exec "aoci-pg-${GITHUB_RUN_ID}" pg_isready -U postgres >/dev/null
+          # Wait for the post-initdb server over TCP (-h 127.0.0.1): the image's
+          # temporary initdb instance listens on the Unix socket only, so a bare
+          # pg_isready can succeed before the entrypoint restarts into the real
+          # server (seen on postgres:18 in run 50329398328).
+          for attempt in $(seq 1 60); do
+            if docker exec -e PGPASSWORD="${password}" "aoci-pg-${GITHUB_RUN_ID}" psql -h 127.0.0.1 -U postgres -d postgres -c 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec -e PGPASSWORD="${password}" "aoci-pg-${GITHUB_RUN_ID}" psql -h 127.0.0.1 -U postgres -d postgres -c 'SELECT 1' >/dev/null
       - name: PostgreSQL read-only Evidence integration
         run: go test -v -tags=integration -count=1 -run TestPostgreSQLRealCatalogCollectionAndDrift ./internal/dbevidence
       - name: stop isolated PostgreSQL
         if: always()
-        run: docker rm -f "aoci-pg-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
+        run: docker rm -fv "aoci-pg-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
 
   mysql-integration:
     timeout-minutes: 30
@@ -560,4 +599,4 @@ jobs:
           exit "${status}"
       - name: stop isolated openGauss
         if: always()
-        run: docker rm -f "aoci-opengauss-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
+        run: docker rm -fv "aoci-opengauss-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
 
@@ -99,7 +100,8 @@ func Build(repositoryRoot, version, commit string) (*Manifest, error) {
 			machinecontract.ManagedScopeCandidateSetV1, machinecontract.ManagedScopeSafetyApprovalV1,
 			machinecontract.ManagedScopeBaselineV1, machinecontract.ScopeEntryDispositionV1,
 			machinecontract.ApplyAuthorizationPolicyV1, machinecontract.PolicyBoundApprovalV1,
-			machinecontract.CognitionBudgetPolicyV1, machinecontract.CognitionBudgetReportV1,
+			machinecontract.CognitionBudgetPolicyV1, machinecontract.CognitionBudgetPolicyV2,
+			machinecontract.CognitionBudgetReportV1,
 			machinecontract.CognitionBudgetValidationV1,
 			cognition.SystemRelationProjectionV1, cognition.CognitionLineageV1,
 			cognition.DatabaseImpactV1, cognition.CognitionSnapshotV1, cognition.CognitionEvolutionV1},
@@ -124,7 +126,11 @@ func Build(repositoryRoot, version, commit string) (*Manifest, error) {
 }
 
 func detectLayout(root string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(root, "aoci.txt"))
+	indexRel := "aoci.txt"
+	if cfg, cfgErr := config.LoadReadOnly(root); cfgErr == nil && cfg != nil && cfg.IndexPath != "" {
+		indexRel = cfg.IndexPath
+	}
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(indexRel)))
 	if errors.Is(err, os.ErrNotExist) {
 		return "uninitialized", nil
 	}

@@ -219,6 +219,14 @@ fingerprints. Changing only SQL or comment line endings leaves the fingerprint
 unchanged. Older snapshots remain readable. If an older snapshot folded a
 literal CRLF to LF, review the corrected snapshot before accepting its digest.
 
+SQLite index names retain their catalog spelling, including leading and
+trailing spaces. Existing snapshots keep their original fingerprints. After
+upgrading, a fresh capture can report index drift where an earlier version
+trimmed a name. Review the corrected snapshot before accepting its digest.
+AOCI v0.2.0 rejects new snapshots with index names its canonicalizer would
+trim or rewrite. Upgrade every host that reads that Evidence before writing
+an affected snapshot.
+
 Selected virtual tables (including FTS), generated columns, CHECK constraints,
 DEFERRABLE clauses, ON CONFLICT clauses, STRICT or WITHOUT ROWID tables,
 expression or partial indexes, explicit column COLLATE clauses, and non-BINARY
@@ -265,15 +273,57 @@ Queries use `information_schema` and the necessary `pg_catalog` functions and
 tables. `information_schema`, `pg_catalog`, `pg_toast*`, and `pg_temp_*` are
 always excluded as object namespaces.
 
-After upgrading, `aoci database verify` may report a table as `changed` even
-when its schema is unchanged. The collector now qualifies names that the
-reader's `search_path` previously left unqualified, such as a sequence in a
-`SERIAL` default or a user-defined enum, domain, or function. Review the
-saved Snapshot. If name qualification accounts for the change, accept it once
-with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
+If an index on a selected table is invalid, unready, or no longer live,
+`database snapshot` and `database verify` stop with
+`database_unsupported_catalog_feature`, leaving the saved snapshot and
+accepted baseline in place. The human-readable `database verify` output
+identifies the table and index. A concurrent index build can leave an invalid index when it fails.
+A partitioned index stays invalid until all required partition indexes are
+attached. Retry collection after the build or attachment finishes, or after
+the failed index is repaired.
 
-PostgreSQL column defaults and CHECK constraints retain the bytes inside the
-catalog expression. CRLF and LF in a quoted value yield different fingerprints.
+The collector sets transaction-local `search_path` (`pg_catalog`),
+`TimeZone` (`UTC`), `DateStyle` (`ISO, MDY`), `IntervalStyle` (`postgres`),
+`bytea_output` (`hex`), `extra_float_digits` (`1`),
+`standard_conforming_strings` (`on`), `quote_all_identifiers` (`off`), and
+`lc_monetary` (`C`) for the read-only transaction. Readers with different
+settings then see the same qualified names, identifier quoting, and temporal,
+binary, floating-point, string, and monetary literals in catalog expressions.
+
+After upgrading, the first capture or `aoci database verify` may report a
+one-time drift if an earlier snapshot used unqualified names (such as a
+sequence in a `SERIAL` default) or rendered those literals or identifiers
+differently under other reader settings. Run
+`aoci database snapshot --source <id>` and review the result. If these
+differences explain the drift, accept it once with
+`aoci database baseline accept --source <id> --snapshot-sha <digest>`.
+
+For PostgreSQL 15 and later, a unique index declared with `NULLS NOT DISTINCT`
+records `nulls_not_distinct: true` in Evidence. This applies to standalone
+unique indexes and the indexes that back unique constraints. Ordinary unique
+indexes, non-unique indexes (where PostgreSQL accepts the clause but it has no
+effect), and servers without this feature omit the field.
+
+Older snapshots remain readable with their original digests. Recapturing can
+report index drift if an older snapshot omitted this setting. Review the new
+snapshot before accepting its digest. AOCI v0.2.0 rejects snapshots that
+contain `nulls_not_distinct`. Upgrade all readers before saving affected
+snapshots.
+
+PostgreSQL index keys record `nulls_first: true` for `ASC NULLS FIRST` and
+`nulls_first: false` for `DESC NULLS LAST`. The field is omitted for default
+ordering, included columns, and unordered index methods.
+
+Older snapshots remain readable with their original digests. Recapturing can
+report index drift if an older snapshot omitted a NULL ordering override.
+Review the new snapshot before accepting its digest. AOCI v0.2.0 rejects
+snapshots that contain `nulls_first`. Upgrade all readers before saving
+affected snapshots.
+
+PostgreSQL preserves the internal bytes of column defaults, generated columns,
+CHECK constraints, index predicates and expressions, partition keys, and
+partition bounds as rendered by the catalog. CRLF and LF in a quoted value
+yield different fingerprints.
 Older snapshots remain readable. If a previous capture folded a literal CRLF
 to LF, the first corrected capture can show drift. Review the new Snapshot
 before accepting its digest. Use the corrected binary on all hosts that read
@@ -323,6 +373,18 @@ A selected table with named subpartitions stops collection with
 `unsupported_catalog_feature` (`catalog_query_partitions_mysql_subpartition`)
 and reports the table name before producing any Evidence.
 
+MySQL preserves `COLUMN_DEFAULT` verbatim and keeps the internal bytes of
+generated column expressions (`GENERATION_EXPRESSION`), CHECK clauses
+(`CHECK_CLAUSE`), index expressions (`STATISTICS.EXPRESSION`), partition
+expressions (`PARTITION_EXPRESSION`), and partition descriptions
+(`PARTITION_DESCRIPTION`) while trimming surrounding whitespace. CRLF and LF
+inside those expressions yield different fingerprints. Older snapshots remain
+readable. If a previous capture folded a literal CRLF to LF in one of those
+expressions, the first capture after upgrading can report one-time drift;
+review the new Snapshot before accepting its digest. An AOCI v0.2.0 binary
+rejects newly saved Evidence with newly preserved CRLF in those fields, so
+upgrade every host that reads the source before capturing it again.
+
 ## openGauss collector
 
 The initial openGauss profile supports exactly openGauss 6.0.5 LTS in A/PG
@@ -337,13 +399,25 @@ represent without translation loss. It verifies the server identity, 6.0.5
 profile, and A/PG compatibility mode before accepting PostgreSQL-style
 identifier case semantics.
 
-Column defaults and CHECK constraints retain the internal bytes of the catalog
-expression in both compatibility modes. CRLF and LF in a quoted value yield
-different fingerprints. Existing snapshots remain readable. A first corrected
-capture can report drift if the saved default or CHECK folded CRLF to LF.
-Review the new Snapshot before accepting it. An older binary rejects Evidence
-with newly preserved CRLF, so use the corrected binary on all hosts that read
-that source.
+For the read-only catalog transaction in both A and PG compatibility modes, the
+collector pins transaction-local `search_path` (`pg_catalog`), `TimeZone`
+(`UTC`), `DateStyle` (`ISO, MDY`), `IntervalStyle` (`postgres`), `bytea_output`
+(`hex`), `extra_float_digits` (`0`), `standard_conforming_strings` (`on`),
+`quote_all_identifiers` (`off`), and `lc_monetary` (`C`). Readers with
+different session settings then see the same qualified names, identifier
+quoting, and catalog literals. After upgrading, the first capture or
+`aoci database verify` may report a one-time drift if an earlier snapshot used
+unqualified names or different session formatting. Run
+`aoci database snapshot --source <id>`, review the result, and accept it once
+with `aoci database baseline accept --source <id> --snapshot-sha <digest>`.
+
+Column defaults, generated columns, CHECK constraints, and index predicates
+retain the internal bytes of the catalog expression in both modes. CRLF and LF
+in a quoted value yield different fingerprints. Existing snapshots remain
+readable. A first corrected capture can report drift if a previous capture
+folded a literal CRLF to LF. Review the new Snapshot before accepting it. An
+older binary rejects Evidence with newly preserved CRLF, so use the corrected
+binary on all hosts that read that source.
 
 The openGauss collector uses its own fixed query inventory. It does not route
 through the PostgreSQL collector or retry failed openGauss queries as

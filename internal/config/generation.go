@@ -112,7 +112,7 @@ func parseReleaseMatch(pattern *regexp.Regexp, raw string) (ReleaseVersion, bool
 	rcRank := math.MaxInt
 	if m[4] != "" {
 		rc, err4 := strconv.Atoi(m[4])
-		if err4 != nil {
+		if err4 != nil || rc == math.MaxInt {
 			return ReleaseVersion{}, false
 		}
 		rcRank = rc
@@ -200,29 +200,34 @@ func CheckGenerationGuardReadOnly(repoRoot, currentVersion string) (GenerationCh
 		}
 		return GenerationCheck{}, err
 	}
-	cfg := DefaultConfig()
-	if _, err := decodeTeamConfigBytes(configPath, data, cfg); err != nil {
+	probeCfg, err := decodeMinAOCIVersionOnly(configPath, data)
+	if err != nil {
 		return GenerationCheck{}, err
 	}
-	return EvaluateGenerationGuard(cfg, current), nil
+	return EvaluateGenerationGuard(probeCfg, current), nil
 }
 
 // checkGenerationGuardBeforeConfigWrite closes the lock-free -> write window on
 // direct team-config writes by checking both the in-memory cfg and the current
 // on-disk .aoci/config.json against buildinfo.Version before atomic replacement.
+// Only an absent config file is skipped; unreadable or undecodable on-disk config
+// fails closed so a newer-generation config whose schema evolved is never overwritten.
 func checkGenerationGuardBeforeConfigWrite(targetPath string, cfg *Config) error {
 	if check := EvaluateGenerationGuard(cfg, buildinfo.Version); check.Blocked() {
 		return &GenerationGuardError{Check: check}
 	}
 	data, err := readTeamConfigFile(targetPath)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
 	}
-	diskCfg := DefaultConfig()
-	if _, decErr := decodeTeamConfigBytes(targetPath, data, diskCfg); decErr != nil {
-		return nil
+	probeCfg, decErr := decodeMinAOCIVersionOnly(targetPath, data)
+	if decErr != nil {
+		return decErr
 	}
-	if check := EvaluateGenerationGuard(diskCfg, buildinfo.Version); check.Blocked() {
+	if check := EvaluateGenerationGuard(probeCfg, buildinfo.Version); check.Blocked() {
 		return &GenerationGuardError{Check: check}
 	}
 	return nil

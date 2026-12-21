@@ -85,22 +85,29 @@ func (c *Config) SetCodeCognitionBatchEntries(entries int) error {
 	return nil
 }
 
-// SetHostTransportDefaults sizes the two transport settings for the host a
-// new initialization names. Only Claude Code has a measured window wider than
-// the defaults, and only fields still at their default are touched, so an
-// explicit team value and every other host keep the conservative defaults.
+// SetHostTransportDefaults sizes the transport settings for the host a new
+// initialization names. Only hosts with a measured window wider than the
+// conservative defaults (claude, antigravity) are adjusted, and only fields
+// still at their default are touched, so an explicit team value and every
+// other host keep the defaults.
 func (c *Config) SetHostTransportDefaults(agent string) error {
-	if agent != "claude" {
-		return nil
-	}
-	if c.MaintainTransportBudgetBytes == 0 {
-		if err := c.SetMaintainTransportBudgetBytes(machinecontract.MaintainTransportBudgetBytesClaudeCode); err != nil {
-			return err
+	switch agent {
+	case "claude":
+		if c.MaintainTransportBudgetBytes == 0 {
+			if err := c.SetMaintainTransportBudgetBytes(machinecontract.MaintainTransportBudgetBytesClaudeCode); err != nil {
+				return err
+			}
 		}
-	}
-	if c.OverviewDelivery.ChunkTokens == 0 || c.OverviewDelivery.ChunkTokens == machinecontract.OverviewChunkTokensDefault {
-		if err := c.SetOverviewChunkTokens(machinecontract.OverviewChunkTokensClaudeCode); err != nil {
-			return err
+		if c.OverviewDelivery.ChunkTokens == 0 || c.OverviewDelivery.ChunkTokens == machinecontract.OverviewChunkTokensDefault {
+			if err := c.SetOverviewChunkTokens(machinecontract.OverviewChunkTokensClaudeCode); err != nil {
+				return err
+			}
+		}
+	case "antigravity":
+		if c.OverviewDelivery.ChunkTokens == 0 || c.OverviewDelivery.ChunkTokens == machinecontract.OverviewChunkTokensDefault {
+			if err := c.SetOverviewChunkTokens(machinecontract.OverviewChunkTokensAntigravity); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -512,6 +512,10 @@ func LoadApplied(root string, plan *ParallelPlan) ([]AppliedReceipt, error) {
 		if err := decoder.Decode(&receipt); err != nil {
 			return nil, err
 		}
+		var trailing any
+		if err := decoder.Decode(&trailing); err != io.EOF {
+			return nil, fmt.Errorf("code_parallel_applied_trailing_json")
+		}
 		if err := validateApplied(receipt); err != nil || receipt.LogicalPlan != plan.LogicalPlan || receipt.BatchID != batchID {
 			return nil, fmt.Errorf("code_parallel_applied_invalid")
 		}
@@ -527,34 +531,39 @@ func LoadApplied(root string, plan *ParallelPlan) ([]AppliedReceipt, error) {
 }
 
 // Replay applies the operations of the applied receipts, in order, to the
-// preimage with the same editor the writes used, and returns the bytes.
+// preimage with the same editor semantics the writes use, and returns the bytes.
 func Replay(repoRoot string, preimage []byte, applied []AppliedReceipt) ([]byte, error) {
-	text := string(preimage)
+	if len(applied) == 0 {
+		return append([]byte{}, preimage...), nil
+	}
+	editor := index.NewBatchEditor(string(preimage), repoRoot)
+	currentText := string(preimage)
+	currentSHA := BytesSHA256(preimage)
 	for _, receipt := range applied {
-		if BytesSHA256([]byte(text)) != receipt.PreSHA256 {
+		if currentSHA != receipt.PreSHA256 {
 			return nil, fmt.Errorf("code_parallel_replay_preimage_mismatch")
 		}
 		for _, operation := range receipt.Operations {
-			var next string
 			var err error
 			switch operation.Change {
 			case "create":
-				next, err = index.InsertEntry(text, operation.Path, operation.NewEntry, repoRoot)
+				err = editor.Insert(operation.Path, operation.NewEntry)
 			case "delete":
-				next, err = index.RemoveEntryForPath(text, repoRoot, operation.Path, operation.OldEntry)
+				err = editor.RemoveForPath(operation.Path, operation.OldEntry)
 			default:
-				next, err = index.ReplaceEntryForPath(text, repoRoot, operation.Path, operation.OldEntry, operation.NewEntry)
+				err = editor.ReplaceForPath(operation.Path, operation.OldEntry, operation.NewEntry)
 			}
 			if err != nil {
 				return nil, fmt.Errorf("code_parallel_replay_failed")
 			}
-			text = next
 		}
-		if BytesSHA256([]byte(text)) != receipt.PostSHA256 {
+		currentText = editor.Text()
+		currentSHA = BytesSHA256([]byte(currentText))
+		if currentSHA != receipt.PostSHA256 {
 			return nil, fmt.Errorf("code_parallel_replay_postimage_mismatch")
 		}
 	}
-	return []byte(text), nil
+	return []byte(currentText), nil
 }
 
 // ReplayProves reports whether the plan preimage plus the applied siblings
@@ -735,14 +744,15 @@ func validateParallelSubmission(root, repoRoot, batchID string, ids ParallelIden
 	if receipt.LogicalPlan == "" {
 		return Receipt{}, nil, fmt.Errorf("code_candidate_batch_not_parallel")
 	}
-	plan, err := LoadParallelPlan(root)
-	if err != nil {
-		return Receipt{}, nil, err
-	}
-	if plan == nil || plan.LogicalPlan != receipt.LogicalPlan || !plan.HasSibling(batchID) || receipt.CodeVolumePath != plan.CodeVolumePath {
-		return Receipt{}, nil, ErrPlanStale
-	}
+	var plan *ParallelPlan
 	if !allowPostimage {
+		plan, err = LoadParallelPlan(root)
+		if err != nil {
+			return Receipt{}, nil, err
+		}
+		if plan == nil || plan.LogicalPlan != receipt.LogicalPlan || !plan.HasSibling(batchID) || receipt.CodeVolumePath != plan.CodeVolumePath {
+			return Receipt{}, nil, ErrPlanStale
+		}
 		if !plan.PlanHolds(ids) {
 			return Receipt{}, nil, ErrPlanStale
 		}
@@ -756,9 +766,16 @@ func validateParallelSubmission(root, repoRoot, batchID string, ids ParallelIden
 		if replayErr != nil || !proven {
 			return Receipt{}, nil, ErrVolumePreimageStale
 		}
-	}
-	if AppliedBatchIDs(root, plan)[batchID] && !allowPostimage {
-		return Receipt{}, nil, fmt.Errorf("code_candidate_batch_already_applied")
+		if AppliedBatchIDs(root, plan)[batchID] {
+			return Receipt{}, nil, fmt.Errorf("code_candidate_batch_already_applied")
+		}
+	} else if loaded, loadErr := LoadParallelPlan(root); loadErr == nil && loaded != nil &&
+		loaded.LogicalPlan == receipt.LogicalPlan && loaded.HasSibling(batchID) && receipt.CodeVolumePath == loaded.CodeVolumePath {
+		// Recovery carries its own formal postimage and Guard proof: if the
+		// runtime logical plan was replaced or removed, recovery still verifies
+		// the issued candidate receipt below and closes without writing an
+		// applied record for a mismatched plan.
+		plan = loaded
 	}
 	sourceRoot := repoRoot
 	if sourceRoot == "" {

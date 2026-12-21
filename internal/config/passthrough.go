@@ -171,6 +171,52 @@ func readTeamConfigFile(configPath string) ([]byte, error) {
 // Array-of-object fields (database_sources, managed_scope.rules,
 // cognition_budget.r/s) are intentionally not re-attached by index because
 // array elements may be reordered, replaced, or lack a uniform immutable key.
+// decodeMinAOCIVersionOnly validates the top-level JSON object envelope and
+// extracts only min_aoci_version without unmarshaling known Config struct
+// fields, so a newer AOCI generation that changes an existing field's type
+// alongside min_aoci_version still triggers GenerationStatusBlocked cleanly.
+func decodeMinAOCIVersionOnly(configPath string, data []byte) (*Config, error) {
+	if len(data) > maxTeamConfigBytes {
+		return nil, &TeamConfigSizeError{Path: configPath, Actual: len(data), Limit: maxTeamConfigBytes}
+	}
+	if !json.Valid(data) {
+		var probe any
+		if err := json.Unmarshal(data, &probe); err != nil {
+			return nil, fmt.Errorf("configuration JSON is invalid %s (check the file): %w", configPath, err)
+		}
+		return nil, fmt.Errorf("configuration JSON is invalid %s (check the file)", configPath)
+	}
+	if err := jsonstrict.RejectDuplicateKeysFold(data); err != nil {
+		var dup *jsonstrict.DuplicateKeyError
+		if errors.As(err, &dup) {
+			return nil, &teamConfigDuplicateKeyError{dup: dup}
+		}
+		return nil, fmt.Errorf("configuration JSON is invalid %s (check the file): %w", configPath, err)
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, fmt.Errorf("configuration JSON is invalid %s (check the file): top-level value must be a JSON object", configPath)
+	}
+	var rawFields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &rawFields); err != nil {
+		return nil, fmt.Errorf("configuration JSON is invalid %s (check the file): %w", configPath, err)
+	}
+	probe := DefaultConfig()
+	for key, raw := range rawFields {
+		if strings.EqualFold(key, "min_aoci_version") {
+			probe.minAOCIVersionPresent = true
+			var parsed string
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				probe.minAOCIVersionInvalid = true
+				probe.MinAOCIVersion = string(bytes.TrimSpace(raw))
+			} else {
+				probe.MinAOCIVersion = parsed
+			}
+		}
+	}
+	return probe, nil
+}
+
 func decodeTeamConfigBytes(configPath string, data []byte, cfg *Config) (bool, error) {
 	if len(data) > maxTeamConfigBytes {
 		return false, &TeamConfigSizeError{Path: configPath, Actual: len(data), Limit: maxTeamConfigBytes}

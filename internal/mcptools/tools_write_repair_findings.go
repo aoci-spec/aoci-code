@@ -73,8 +73,13 @@ func localizeFRASCause(finding *cognition.RepairFinding) {
 	case finding.RuleCode == "impact_candidate_tag_not_compact":
 		finding.Cause = writeMessage("entry.repair.cause.tag_compact", finding.Actual)
 	case finding.RuleCode == "entry_field_budget_exceeded":
-		finding.Cause = writeMessage("entry.repair.cause.field_budget", finding.Field,
-			repairMachineValue(finding.Actual), repairMachineValue(finding.Expected))
+		if maxR, maxB, ok := parseBudgetRuneBytePair(finding.Expected); ok {
+			actR, actB, _ := parseBudgetRuneBytePair(finding.Actual)
+			finding.Cause = writeMessage("entry.repair.cause.field_budget_v2", finding.Field, actR, actB, maxR, maxB)
+		} else {
+			finding.Cause = writeMessage("entry.repair.cause.field_budget", finding.Field,
+				repairMachineValue(finding.Actual), repairMachineValue(finding.Expected))
+		}
 	case finding.RuleCode == "impact_candidate_relation_not_canonical":
 		finding.Cause = writeMessage("entry.repair.cause.relation_canonical", finding.Actual)
 	case finding.RuleCode == "impact_object_identity_invalid":
@@ -126,6 +131,9 @@ func safeRepairAction(finding cognition.RepairFinding) string {
 	case "impact_candidate_relation_not_canonical":
 		return writeMessage("entry.repair.action.r_relation")
 	case "entry_field_budget_exceeded":
+		if maxR, maxB, ok := parseBudgetRuneBytePair(finding.Expected); ok {
+			return writeMessage("entry.repair.action.field_budget_v2", finding.Field, maxR, maxB)
+		}
 		return writeMessage("entry.repair.action.field_budget", finding.Field, repairMachineValue(finding.Expected))
 	case "impact_object_identity_invalid":
 		return writeMessage("entry.repair.action.identity")
@@ -231,4 +239,29 @@ func unquotedDirectoryFact(actual string) string {
 		return unquoted
 	}
 	return value
+}
+
+func parseBudgetRuneBytePair(fact string) (runes, bytesCount int, ok bool) {
+	parts := strings.Split(fact, ",")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	var gotR, gotB bool
+	for _, part := range parts {
+		key, raw, found := strings.Cut(strings.TrimSpace(part), "=")
+		if !found {
+			return 0, 0, false
+		}
+		num, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return 0, 0, false
+		}
+		switch key {
+		case "max_runes", "actual_runes":
+			runes, gotR = num, true
+		case "max_bytes", "actual_bytes":
+			bytesCount, gotB = num, true
+		}
+	}
+	return runes, bytesCount, gotR && gotB
 }

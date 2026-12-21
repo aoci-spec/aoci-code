@@ -31,14 +31,29 @@ func parseServerCommandLine(pid int, args []string) (Instance, bool) {
 	instance := Instance{PID: pid, Args: append([]string{}, args...)}
 	isServer := false
 	for index := 1; index < len(args); index++ {
-		switch arg := args[index]; {
-		case arg == "mcp":
-			isServer = true
+		arg := args[index]
+		switch {
+		case arg == "--":
+			// Skip bare separator and continue scanning so test harness wrappers
+			// (`aoci -test.run=... -- mcp --repo <dir>`) still extract --repo.
+			continue
 		case arg == "--repo" && index+1 < len(args):
 			instance.Root = args[index+1]
 			index++
 		case strings.HasPrefix(arg, "--repo="):
 			instance.Root = strings.TrimPrefix(arg, "--repo=")
+		case strings.HasPrefix(arg, "-"):
+			// Skip value for known value-taking global flags so a flag value
+			// named "mcp" is never mistaken for the mcp subcommand (T4-15).
+			if !strings.Contains(arg, "=") && (arg == "--locale" || arg == "--log-level" || arg == "--config") && index+1 < len(args) {
+				index++
+			}
+		default:
+			// First positional argument is the Cobra subcommand.
+			if arg == "mcp" {
+				isServer = true
+			}
+			// Continue scanning remaining args in case --repo follows `mcp`.
 		}
 	}
 	if !isServer {

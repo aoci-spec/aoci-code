@@ -122,35 +122,44 @@ func newDatabaseEvidenceBundleCmd() *cobra.Command {
 		Use:   "bundle",
 		Short: cliMessage("cli.short.database_evidence_bundle"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			root, source, err := configuredDatabaseSource(sourceID)
+			trimmedObject := strings.TrimSpace(objectRef)
+			resolvedSource := strings.TrimSpace(sourceID)
+			if inferred, ok := inferDatabaseSourceFromObjectRef(trimmedObject); ok {
+				if resolvedSource == "" {
+					resolvedSource = inferred
+				} else if resolvedSource != inferred {
+					return &ExitError{Code: ExitConfig, MachineCode: "database_object_not_found", Msg: cliMessage("database.error.object_not_found", trimmedObject)}
+				}
+			}
+			root, source, err := configuredDatabaseSource(resolvedSource)
 			if err != nil {
 				return err
 			}
-			manifest, snapshot, exists, err := dbevidence.LoadSnapshot(root, sourceID)
+			manifest, snapshot, exists, err := dbevidence.LoadSnapshot(root, resolvedSource)
 			if err != nil {
-				return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_invalid", Msg: cliMessage("database.error.evidence_invalid", sourceID)}
+				return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_invalid", Msg: cliMessage("database.error.evidence_invalid", resolvedSource)}
 			}
 			if !exists {
-				return &ExitError{Code: ExitConfig, MachineCode: "database_snapshot_missing", Msg: cliMessage("database.error.snapshot_missing", sourceID)}
+				return &ExitError{Code: ExitConfig, MachineCode: "database_snapshot_missing", Msg: cliMessage("database.error.snapshot_missing", resolvedSource)}
 			}
 			if !dbevidence.SourceConfigMatchesManifest(source, manifest) {
-				return databaseSnapshotSelectionMismatch(sourceID)
+				return databaseSnapshotSelectionMismatch(resolvedSource)
 			}
 			var record *dbevidence.SnapshotTable
 			for index := range snapshot.Tables {
-				if snapshot.Tables[index].ObjectRef == objectRef {
+				if snapshot.Tables[index].ObjectRef == trimmedObject {
 					record = &snapshot.Tables[index]
 					break
 				}
 			}
 			if record == nil {
-				return &ExitError{Code: ExitConfig, MachineCode: "database_object_not_found", Msg: cliMessage("database.error.object_not_found", objectRef)}
+				return &ExitError{Code: ExitConfig, MachineCode: "database_object_not_found", Msg: cliMessage("database.error.object_not_found", trimmedObject)}
 			}
 			table, err := dbevidence.LoadTableEvidence(root, *record)
 			if err != nil {
-				return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_invalid", Msg: cliMessage("database.error.evidence_invalid", sourceID)}
+				return &ExitError{Code: ExitInvalid, MachineCode: "database_evidence_invalid", Msg: cliMessage("database.error.evidence_invalid", resolvedSource)}
 			}
-			existingEntry, codeRefs, err := databaseCognitionContext(root, objectRef)
+			existingEntry, codeRefs, err := databaseCognitionContext(root, trimmedObject)
 			if err != nil {
 				return &ExitError{Code: ExitInvalid, MachineCode: "database_cognition_invalid", Msg: cliMessage("database.error.cognition_invalid")}
 			}
@@ -165,7 +174,7 @@ func newDatabaseEvidenceBundleCmd() *cobra.Command {
 }
 
 func databaseCognitionContext(root, objectRef string) (*string, []string, error) {
-	cfg, err := config.Load(root)
+	cfg, err := config.LoadReadOnly(root)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -206,4 +215,16 @@ func relationContains(raw, target string) bool {
 		}
 	}
 	return false
+}
+
+func inferDatabaseSourceFromObjectRef(objectRef string) (string, bool) {
+	if !cognition.IsCanonicalDatabaseRef(objectRef) {
+		return "", false
+	}
+	rest := strings.TrimPrefix(objectRef, "database://")
+	parts := strings.Split(rest, "/")
+	if len(parts) != 3 || parts[0] == "" {
+		return "", false
+	}
+	return parts[0], true
 }

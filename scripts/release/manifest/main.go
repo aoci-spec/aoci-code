@@ -276,7 +276,15 @@ func verifyExisting(path string) error {
 	if manifest.Schema == releaseManifestSchema {
 		return verifySignedReleaseFiles(manifest, path)
 	}
+	if manifest.SourceDirty {
+		return errors.New("manifest declares dirty source tree")
+	}
 	dist := filepath.Dir(path)
+	// Refuse silent schema downgrade from v4 to v2/v3 when signed-release
+	// evidence (such as SHA256SUMS.sigstore.json) is present in the release dir.
+	if _, statErr := os.Stat(filepath.Join(dist, "SHA256SUMS.sigstore.json")); statErr == nil {
+		return fmt.Errorf("refusing legacy schema %q in directory containing signed-release bundles", manifest.Schema)
+	}
 	actual, err := collectArtifacts(dist, path)
 	if err != nil {
 		return err

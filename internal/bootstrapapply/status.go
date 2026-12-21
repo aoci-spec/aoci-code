@@ -52,11 +52,13 @@ func Status(root, transactionID string) (*TransactionStatus, error) {
 			status.Status = StatusRolledBack
 			status.LayoutActivated = false
 			status.FormalComplete = false
+			status.ThirdPartyConflict = false
 			status.NextActions = []string{"none"}
 		} else if _, completionErr := loadCompletion(absRoot, transactionID); completionErr == nil {
 			status.Status = StatusApplied
 			status.LayoutActivated = true
 			status.FormalComplete = true
+			status.ThirdPartyConflict = false
 			status.NextActions = []string{"none"}
 		} else {
 			return nil, fmt.Errorf("bootstrap_archived_transaction_has_no_terminal_receipt")

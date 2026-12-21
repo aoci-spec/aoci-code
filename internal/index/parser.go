@@ -77,8 +77,10 @@ var (
 // whose RelPath would collapse to its section directory.
 func matchEntryLine(line string) []string {
 	m := consistencyEntryRe.FindStringSubmatch(line)
-	if m == nil {
-		m = extendedEntryRe.FindStringSubmatch(line)
+	if m == nil || !strings.HasPrefix(strings.TrimSpace(m[3]), "F:") {
+		if ext := extendedEntryRe.FindStringSubmatch(line); ext != nil {
+			m = ext
+		}
 	}
 	if m != nil && strings.TrimSpace(m[1]) == "" {
 		return nil

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -121,18 +120,15 @@ func newScopeBudgetSetCmd() *cobra.Command {
 		}
 		err = config.MutateCognitionBudget(root, func(policy *cognitionbudget.Policy) error {
 			if policyFile != "" {
-				data, readErr := readPlannerInput(policyFile)
+				data, readErr := readBoundedPolicyInput(policyFile, cognitionbudget.MaxPolicyFileBytes)
 				if readErr != nil {
 					return readErr
 				}
-				decoder := json.NewDecoder(strings.NewReader(string(data)))
-				decoder.DisallowUnknownFields()
-				if decodeErr := decoder.Decode(policy); decodeErr != nil {
-					return fmt.Errorf("cognition_budget_policy_invalid: %w", decodeErr)
+				updated, applyErr := cognitionbudget.ApplyStrictPolicyJSON(data, *policy)
+				if applyErr != nil {
+					return applyErr
 				}
-				if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-					return errors.New("cognition_budget_policy_invalid: trailing data after policy JSON")
-				}
+				*policy = updated
 				return nil
 			}
 			if mode != "" {
@@ -160,6 +156,33 @@ func newScopeBudgetSetCmd() *cobra.Command {
 	command.Flags().IntVar(&maximum, "max-tokens", 0, cliMessage("scope.flag.max_tokens"))
 	command.Flags().StringVar(&policyFile, "policy-file", "", cliMessage("scope.flag.policy_file"))
 	return command
+}
+
+func readBoundedPolicyInput(path string, maxBytes int64) ([]byte, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, fmt.Errorf("planner_input_path_missing")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("planner_input_unavailable")
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("planner_input_not_regular")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("planner_input_unavailable")
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("planner_input_unavailable")
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("cognition_budget_policy_invalid: policy file exceeds maximum size (%d bytes)", maxBytes)
+	}
+	return data, nil
 }
 
 func newScopeObservePolicyCmd() *cobra.Command {
@@ -1200,7 +1223,7 @@ func managedScopeCurationExclusions(root string, cfg *config.Config) ([]string, 
 // matching nothing, so no repository is wedged; only new or edited rules are
 // refused, with the two spellings that work.
 func rejectUnsupportedGlob(pattern, kind string) error {
-	if kind == machinecontract.ScopePatternGlob && strings.ContainsAny(pattern, "{}") {
+	if strings.ToLower(strings.TrimSpace(kind)) == machinecontract.ScopePatternGlob && strings.ContainsAny(pattern, "{}") {
 		return fmt.Errorf("glob_brace_alternation_not_supported: write one rule per extension, or a directory rule")
 	}
 	return nil
@@ -1211,10 +1234,11 @@ func rejectUnsupportedGlob(pattern, kind string) error {
 // alone; an exact rule can only mean a misunderstanding, and the refusal says
 // which asset it would have reached (#158).
 func rejectFormalAssetRule(rule managedscope.Rule) error {
-	if rule.PatternKind != machinecontract.ScopePatternFile {
+	normKind := strings.ToLower(strings.TrimSpace(rule.PatternKind))
+	if normKind != machinecontract.ScopePatternFile {
 		return nil
 	}
-	pattern, err := managedscope.NormalizePattern(rule.Pattern, rule.PatternKind)
+	pattern, err := managedscope.NormalizePattern(rule.Pattern, normKind)
 	if err != nil {
 		return nil
 	}

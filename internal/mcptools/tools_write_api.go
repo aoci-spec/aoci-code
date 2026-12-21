@@ -474,6 +474,7 @@ func registerWriteTools(
 						return failResult(recoveryFail)
 					}
 				}
+				owner := volumeOwner(request)
 				if in.RootOverview != nil {
 					if len(in.Entries) > 0 || len(in.Removals) > 0 || in.ObserveReview != nil || in.Path != "" || in.ObjectRef != "" ||
 						in.NewEntry != "" || in.SourceSHA256 != "" || in.CandidateID != "" || in.BatchID != "" || in.CodeBatchID != "" {
@@ -481,7 +482,7 @@ func registerWriteTools(
 						// response still states that nothing was recovered or written.
 						return rootOverviewProgressFields(failResult(&Fail{Code: errBadArgs, Msg: "root_overview_stands_alone"}), rootOverviewProgress{})
 					}
-					return handleRootOverviewUpdate(root, mcpServiceVersion, *in.RootOverview, refreshSession)
+					return handleRootOverviewUpdate(root, mcpServiceVersion, *in.RootOverview, refreshSession, owner)
 				}
 				if len(in.Entries) > 0 || len(in.Removals) > 0 ||
 					((strings.TrimSpace(in.CodeBatchID) != "" || strings.TrimSpace(in.BatchID) != "") && in.Path == "" && in.ObjectRef == "" && in.NewEntry == "") {
@@ -495,6 +496,7 @@ func registerWriteTools(
 						items,
 						&in,
 						refreshSession,
+						owner,
 					)
 				}
 				if in.ObserveReview != nil {
@@ -508,6 +510,7 @@ func registerWriteTools(
 					mcpServiceVersion,
 					in,
 					refreshSession,
+					owner,
 				)
 			})
 			return withRootOverviewProgress(result, rolled), nil, nil
@@ -543,12 +546,9 @@ func handleMCPUpdateSingle(
 	root,
 	mcpServiceVersion string,
 	in updateEntryIn,
-	refreshSessions ...*cognitionRefreshSession,
+	refreshSession *cognitionRefreshSession,
+	owner volumeDeliveryOwner,
 ) *mcp.CallToolResult {
-	var refreshSession *cognitionRefreshSession
-	if len(refreshSessions) > 0 {
-		refreshSession = refreshSessions[0]
-	}
 	return handleMCPUpdateBatchReviewed(root, mcpServiceVersion, []updateEntryItemIn{{
 		Path:         in.Path,
 		ObjectRef:    in.ObjectRef,
@@ -559,7 +559,7 @@ func handleMCPUpdateSingle(
 		// The single-Entry compatibility mode keeps its contract: its
 		// bindings are whatever was sent, never completed.
 		noCompletion: true,
-	}}, &in, refreshSession)
+	}}, &in, refreshSession, owner)
 }
 
 // cognitionOptimizationTransactionComplete recognizes only an archived v4
@@ -724,7 +724,12 @@ func handleMCPUpdateBatchReviewed(
 	input []updateEntryItemIn,
 	request *updateEntryIn,
 	refreshSession *cognitionRefreshSession,
+	owners ...volumeDeliveryOwner,
 ) *mcp.CallToolResult {
+	var owner volumeDeliveryOwner
+	if len(owners) > 0 {
+		owner = owners[0]
+	}
 	if err := validateMCPContracts(
 		textassets.ContractMaintainActionUpdateRepair,
 		textassets.ContractMaintainActionUpdateStopped,
@@ -1009,6 +1014,9 @@ func handleMCPUpdateBatchReviewed(
 	}
 	reviewWrote := (review != nil && review.Status == machinecontract.ObserveReviewStatusAcknowledged) ||
 		(reviewFail != nil && reviewFail.FormalWritesStarted)
+	if outcome != nil && (reviewWrote || optimizationContext != nil) {
+		outcome.committedSnapshot = nil
+	}
 	alignment := inspectAutoAlignment(root, mcpServiceVersion, outcome, optimizationContext == nil)
 	if reviewBlocked != nil || reviewFail != nil {
 		alignment.aligned, alignment.terminalProof, alignment.rootOverview = false, nil, nil
@@ -1182,7 +1190,7 @@ func handleMCPUpdateBatchReviewed(
 			result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
 		}
 	}
-	applyAutoRefreshOutcome(&result, refreshSession, alignment.semanticRemaining > 0, alignment.hasDatabaseEvidence)
+	applyAutoRefreshOutcome(&result, refreshSession, owner, alignment.semanticRemaining > 0, alignment.hasDatabaseEvidence)
 	if optimizationContext == nil && alignment.transportBudget > 0 {
 		return textResult(renderBoundedApplyResult(result, alignment.findings, alignment.transportBudget))
 	}

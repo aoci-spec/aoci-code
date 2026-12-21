@@ -9,8 +9,8 @@ no body.
 
 `overview_delivery.chunk_tokens` is the only delivery-size setting. It defaults
 to 7,000 tokens and accepts 4,000 through 24,000. Missing configuration also
-uses 7,000; `init --agent claude` writes 12,000 when it creates the
-configuration. An invalid value fails
+uses 7,000; `init --agent claude` and `init --agent antigravity` write 12,000
+when they create the configuration. An invalid value fails
 instead of being adjusted. This setting affects transport only; it does not
 change formal cognition or any governance identity.
 
@@ -31,7 +31,13 @@ in Chunk 1, and only the final Chunk has the end marker. A single Entry larger
 than the configured budget fails without truncation.
 
 The existing `overview-chunk-receipt/v1` proves Chunk order, Entry ordinals,
-bytes, token estimate, SHA, cursor, and completion. A reconstructable v1 cursor
+bytes, token estimate, SHA, cursor, and completion. The final Chunk also
+repeats `body_sha256`, `body_utf8_bytes`, `entry_count`, and `estimated_tokens`
+alongside the Challenge so the Host has every confirmation and attestation
+input in one place, and full-delivery Chunks include optional additive
+`section_ordinals` ranges (directory or database namespace to contiguous
+`first_ordinal`..`last_ordinal`, up to 64 sections per Chunk, omitted on
+deltas) without altering formal body bytes. A reconstructable v1 cursor
 carries the Index, Chunk budget, next Entry ordinal, and prior Chunk SHA; an
 opaque v2 cursor binds the same chain state through the server's retained
 delivery. Invalid, skipped,
@@ -40,7 +46,12 @@ replay of a genuine cursor idempotently re-serves the identical Chunk. A Host
 confirmation counts only for a body the server has sent to its end, to that
 Host session, since its last fresh request: a fresh request supersedes the
 earlier deliveries of the same scope, so an earlier proof never vouches for a
-reload that was not read to its end.
+reload that was not read to its end. A delivery that started before the latest
+compaction declaration may still continue by its held cursor so an active
+conversation can finish reading it, but it remains pre-compaction and cannot
+confirm or attest current post-compaction cognition
+(`stale_pre_compaction_delivery`); establishing a reliable receipt requires a
+complete in-order delivery started in the current post-compaction generation.
 No persistent delivery Session or transaction is created.
 
 A Volumes v1 delivery whose governance is aligned is prepared once and reused
@@ -115,7 +126,7 @@ tool call: several Chunks fetched in one script and printed together are the
 usual cause of a truncated Chunk, and a smaller `chunk_tokens` does not cure
 that. When a Host collapses inline tool output for display while saving that call's
 complete output to a per-call file, reading that file through its end
-(including the chunk-end marker) counts as received rather than truncated: do
+(with the body-end marker on the final Chunk) counts as received rather than truncated: do
 not stop, lower `chunk_tokens`, or ask the model to hash the spilled file
 itself (a pseudoterminal may normalize line endings). Integrity is still proved
 by `host_delivery_confirmation` and Attestation. Only when bytes are genuinely
@@ -206,10 +217,15 @@ compaction reload be interrupted by another compaction, a fresh request for a
 scope at least that large, made while a compaction refresh is pending, answers
 `delivery_mode=capacity_stop` with `fallback_reason=host_context_capacity_exceeded`
 and no body, consumes the refresh generation, and leaves the task to continue
-source-bound. `check_only` shows the whole chain's cost first: `delivery_plan`
+source-bound. When the server's concurrent online Host tracking table is full,
+an overflow Host declaring `context_compaction` likewise stops conservatively
+with `delivery_mode=capacity_stop` and
+`fallback_reason=server_capacity_tracking_saturated` (distinguished from a Host
+capacity verdict in both `fallback_reason` and `host_capacity.compaction_reload_reason`).
+`check_only` shows the whole chain's cost first: `delivery_plan`
 carries the estimated tokens, framed-body bytes, `chunk_tokens`, and
 `chunk_count`, and `host_capacity` says whether a compaction reload of that
-scope would deliver or stop. Ledger events of one chain share a
+scope would deliver or stop (and why). Ledger events of one chain share a
 `delivery_chain_id`. See [`cognition-refresh.md`](cognition-refresh.md).
 
 Incremental delivery (the contract's section "Incremental delivery (L5)",

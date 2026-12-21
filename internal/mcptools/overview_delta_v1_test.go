@@ -533,10 +533,315 @@ func TestDeltaBaseAndProbeBelongToOneHostSession(t *testing.T) {
 	generation := session.generation
 	session.anchorDeltaBase(second, session.deltaBases[first])
 	session.noteProbePass(first, identity, generation)
+	if got := session.deltaFallbackReason(second, identity, identity, generation); got != machinecontract.OverviewFallbackDeltaBaseUnreliable {
+		t.Fatalf("another session's reliable receipt counted for an unestablished session: %q", got)
+	}
+	firstReceipt, _ := session.lastReceiptFor(first)
+	session.setOwnerReceiptLocked(second, firstReceipt)
 	if got := session.deltaFallbackReason(second, identity, identity, generation); got != machinecontract.OverviewFallbackDeltaProbeRequired {
 		t.Fatalf("another session's probe pass counted: %q", got)
 	}
 	if got := session.deltaFallbackReason(first, identity, identity, generation); got != "" {
 		t.Fatalf("the session's own base and probe pass must serve a delta: %q", got)
 	}
+}
+
+func connectMultiDeltaClients(t *testing.T, root string) (*mcp.ClientSession, *mcp.ClientSession) {
+	t.Helper()
+	server, err := NewServer(root, "delta-owner-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := func(name string) *mcp.ClientSession {
+		t.Helper()
+		ct, st := mcp.NewInMemoryTransports()
+		ss, err := server.Connect(context.Background(), st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: name, Version: "0.0.1"}, nil)
+		cs, err := client.Connect(context.Background(), ct, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cs.Close()
+			_ = ss.Close()
+		})
+		return cs
+	}
+	return connect("delta-host-a"), connect("delta-host-b")
+}
+
+// Locks: delta eligibility checks the calling Host session's own receipt
+// (lastReceiptFor(owner)), never the process-wide lastReceipt. Another
+// session's failed Attestation must not strip a proven session of delta
+// delivery, and another session's passing Attestation must not grant delta
+// delivery to an unreliable session.
+func TestDeltaReceiptIsolationAcrossHostSessions(t *testing.T) {
+	revised := func(path string) string {
+		base := filepath.Base(path)
+		return fmt.Sprintf("%s[CD5T]: F:Provides the revised fixture unit %s | R:- | A:- | S:-", base, strings.TrimSuffix(base, ".go"))
+	}
+
+	t.Run("unreliable_other_session_does_not_block_delta", func(t *testing.T) {
+		root, _ := deltaVolumesFixture(t, 10)
+		clientA, clientB := connectMultiDeltaClients(t, root)
+
+		fullA := callVolumeTool(t, clientA, "aoci_overview", map[string]any{})
+		baseA := overviewMetadataValue(t, fullA, "index_sha256")
+		if proofA := attestDelivered(t, clientA, root, fullA, false); !strings.Contains(proofA, "model_attestation: pass") || !strings.Contains(proofA, "model_full_cognition_reliable: true") {
+			t.Fatalf("session A complete Attestation did not pass: %s", proofA[:400])
+		}
+
+		reviseSources(t, clientA, root, revised, "pkg/mod000/file000.go")
+
+		// Session B fails an Attestation, overwriting the process-wide lastReceipt
+		// with an unreliable receipt while leaving session A's owner receipt intact.
+		fullB := callVolumeTool(t, clientB, "aoci_overview", map[string]any{})
+		if proofB := attestDelivered(t, clientB, root, fullB, true); !strings.Contains(proofB, "model_attestation: partial") && !strings.Contains(proofB, "model_attestation: fail") {
+			t.Fatalf("session B wrong answers must not pass: %s", proofB[:400])
+		}
+
+		passProbe(t, clientA, root)
+		deltaA := callVolumeTool(t, clientA, "aoci_overview", map[string]any{"delta_since": baseA})
+		if overviewMetadataValue(t, deltaA, "delivery_mode") != overviewDeliveryDelta ||
+			overviewMetadataValue(t, deltaA, "delta_object_count") != "1" {
+			t.Fatalf("session B's unreliable receipt blocked session A's delta: mode=%s fallback=%s\n%s",
+				overviewMetadataValue(t, deltaA, "delivery_mode"),
+				overviewMetadataValue(t, deltaA, "fallback_reason"),
+				deltaA[:min(len(deltaA), 500)])
+		}
+		if proofDelta := attestDelivered(t, clientA, root, deltaA, false); !strings.Contains(proofDelta, "model_attestation: pass") || !strings.Contains(proofDelta, "model_full_cognition_reliable: true") {
+			t.Fatalf("session A delta Attestation did not pass: %s", proofDelta[:400])
+		}
+	})
+
+	t.Run("reliable_other_session_does_not_enable_unreliable_owner_delta", func(t *testing.T) {
+		root, _ := deltaVolumesFixture(t, 10)
+		clientA, clientB := connectMultiDeltaClients(t, root)
+
+		// Session B establishes a delta base first, then fails a subsequent full
+		// Attestation so its own receipt becomes unreliable while its old base stays.
+		fullB1 := callVolumeTool(t, clientB, "aoci_overview", map[string]any{})
+		baseB := overviewMetadataValue(t, fullB1, "index_sha256")
+		if proofB1 := attestDelivered(t, clientB, root, fullB1, false); !strings.Contains(proofB1, "model_attestation: pass") {
+			t.Fatalf("session B initial Attestation did not pass: %s", proofB1[:400])
+		}
+
+		reviseSources(t, clientB, root, revised, "pkg/mod000/file000.go")
+
+		fullB2 := callVolumeTool(t, clientB, "aoci_overview", map[string]any{})
+		if proofB2 := attestDelivered(t, clientB, root, fullB2, true); !strings.Contains(proofB2, "model_attestation: partial") && !strings.Contains(proofB2, "model_attestation: fail") {
+			t.Fatalf("session B wrong answers must not pass: %s", proofB2[:400])
+		}
+
+		// Session A now passes a full Attestation, making the process-wide
+		// lastReceipt reliable while session B's own owner receipt stays unreliable.
+		fullA := callVolumeTool(t, clientA, "aoci_overview", map[string]any{})
+		if proofA := attestDelivered(t, clientA, root, fullA, false); !strings.Contains(proofA, "model_attestation: pass") {
+			t.Fatalf("session A Attestation did not pass: %s", proofA[:400])
+		}
+
+		passProbe(t, clientB, root)
+		fallbackB := callVolumeTool(t, clientB, "aoci_overview", map[string]any{"delta_since": baseB})
+		if overviewMetadataValue(t, fallbackB, "delivery_mode") != overviewDeliveryFull ||
+			overviewMetadataValue(t, fallbackB, "fallback_reason") != machinecontract.OverviewFallbackDeltaBaseUnreliable {
+			t.Fatalf("session A's reliable receipt let unreliable session B take a delta: mode=%s fallback=%s\n%s",
+				overviewMetadataValue(t, fallbackB, "delivery_mode"),
+				overviewMetadataValue(t, fallbackB, "fallback_reason"),
+				fallbackB[:min(len(fallbackB), 500)])
+		}
+	})
+}
+
+func attestDeliveredScope(t *testing.T, session *mcp.ClientSession, root, scope, delivered string, wrong bool) string {
+	t.Helper()
+	loaded, fail := loadCognitionCtx(root)
+	if fail != nil {
+		t.Fatal(fail.Msg)
+	}
+	view, err := loaded.set.Scope(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sequence, err := buildVolumeOverviewBody(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := []map[string]any{}
+	for _, ordinal := range parseOrdinalList(overviewMetadataValue(t, delivered, "challenge_ordinals")) {
+		target := sequence[ordinal-1]
+		coreF := target.CoreF
+		if wrong {
+			coreF = "something entirely different and unrelated"
+		}
+		answers = append(answers, map[string]any{"ordinal": ordinal, "object_identity": target.ObjectIdentity, "tag": target.Tag, "core_f": coreF})
+	}
+	attestation := map[string]any{
+		"version":                   modelCognitionAttestationV1,
+		"index_sha256":              overviewMetadataValue(t, delivered, "challenge_index_sha256"),
+		"entry_sequence_sha256":     overviewMetadataValue(t, delivered, "challenge_entry_sequence_sha256"),
+		"entry_count":               metadataInt(t, delivered, "challenge_entry_count"),
+		"challenge_digest":          overviewMetadataValue(t, delivered, "challenge_digest"),
+		"reported_entry_count":      metadataInt(t, delivered, "entry_count") + 700,
+		"reported_estimated_tokens": metadataInt(t, delivered, "estimated_tokens") + 90_000,
+		"coverage_percent":          100, "system_mastery_percent": 90, "confidence_percent": 90,
+		"truncation_detected": false, "unseen_sections": []string{}, "uncertainty_reasons": []string{},
+		"challenge_answers": answers,
+	}
+	confirmation := map[string]any{
+		"version": overviewDeliveryReceiptV1, "body_sha256": overviewMetadataValue(t, delivered, "body_sha256"),
+		"body_bytes": metadataInt(t, delivered, "body_utf8_bytes"), "end_marker_observed": true,
+	}
+	return callVolumeTool(t, session, "aoci_overview", map[string]any{
+		"scope":                       scope,
+		"host_delivery_confirmation":  confirmation,
+		"model_cognition_attestation": attestation,
+	})
+}
+
+// Locks: a failed complete all-scope Attestation under aligned governance marks
+// the Host session's delta base unreliable independently of subsequent scoped
+// Attestations. A passing scoped Attestation (e.g. scope=code or scope=database)
+// sets model_scope_cognition_reliable=true on the owner's latest receipt, but
+// must never restore full-base reliability for either an empty or non-empty
+// delta. Conversely, when the full base itself remains reliable, a passing
+// scoped Attestation must not break normal empty or single-entry delta delivery.
+func TestScopedAttestationCannotRestoreUnreliableFullDeltaBase(t *testing.T) {
+	revised := func(path string) string {
+		base := filepath.Base(path)
+		return fmt.Sprintf("%s[CD5T]: F:Provides the revised fixture unit %s | R:- | A:- | S:-", base, strings.TrimSuffix(base, ".go"))
+	}
+
+	t.Run("empty_delta_refused_after_failed_all_then_passing_scoped", func(t *testing.T) {
+		root, session := deltaVolumesFixture(t, 10)
+
+		// 1. Establish a reliable all-scope delta base.
+		full1 := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeAll})
+		base := overviewMetadataValue(t, full1, "index_sha256")
+		if proof := attestDelivered(t, session, root, full1, false); !strings.Contains(proof, "model_attestation: pass") || !strings.Contains(proof, "model_full_cognition_reliable: true") {
+			t.Fatalf("initial all Attestation did not pass: %s", proof[:min(len(proof), 400)])
+		}
+
+		// 2. Re-deliver full all-scope and submit a failing Attestation (delivery confirmed, aligned).
+		full2 := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeAll})
+		if proofFail := attestDelivered(t, session, root, full2, true); !strings.Contains(proofFail, "model_attestation: partial") && !strings.Contains(proofFail, "model_attestation: fail") {
+			t.Fatalf("wrong all answers must fail: %s", proofFail[:min(len(proofFail), 400)])
+		}
+
+		// 3. Complete a passing scoped Attestation (scope=code): scope reliable, full still false.
+		scoped := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeCode})
+		scopedProof := attestDeliveredScope(t, session, root, cognition.ScopeCode, scoped, false)
+		if !strings.Contains(scopedProof, "model_attestation: pass") ||
+			!strings.Contains(scopedProof, "model_scope_cognition_reliable: true") ||
+			!strings.Contains(scopedProof, "model_full_cognition_reliable: false") {
+			t.Fatalf("scoped Attestation precondition mismatch: %s", scopedProof[:min(len(scopedProof), 500)])
+		}
+
+		// 4. Pass probe and request empty delta from old base: must fall back to full / delta_base_unreliable.
+		passProbe(t, session, root)
+		out := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeAll, "delta_since": base})
+		if overviewMetadataValue(t, out, "delivery_mode") != overviewDeliveryFull ||
+			overviewMetadataValue(t, out, "fallback_reason") != machinecontract.OverviewFallbackDeltaBaseUnreliable {
+			t.Fatalf("scoped pass restored unreliable full base for empty delta: mode=%s fallback=%s\n%s",
+				overviewMetadataValue(t, out, "delivery_mode"),
+				overviewMetadataValue(t, out, "fallback_reason"),
+				out[:min(len(out), 600)])
+		}
+	})
+
+	t.Run("single_entry_delta_refused_after_failed_all_then_passing_scoped", func(t *testing.T) {
+		root, session := deltaVolumesFixture(t, 10)
+
+		// 1. Establish a reliable all-scope delta base.
+		full1 := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeAll})
+		base := overviewMetadataValue(t, full1, "index_sha256")
+		if proof := attestDelivered(t, session, root, full1, false); !strings.Contains(proof, "model_attestation: pass") {
+			t.Fatalf("initial all Attestation did not pass: %s", proof[:min(len(proof), 400)])
+		}
+
+		// 2. Revise one Code Entry, then fail a fresh all-scope Attestation.
+		reviseSources(t, session, root, revised, "pkg/mod000/file000.go")
+		full2 := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeAll})
+		if proofFail := attestDelivered(t, session, root, full2, true); !strings.Contains(proofFail, "model_attestation: partial") && !strings.Contains(proofFail, "model_attestation: fail") {
+			t.Fatalf("wrong all answers must fail: %s", proofFail[:min(len(proofFail), 400)])
+		}
+
+		// 3. Complete a passing scoped Attestation (scope=code).
+		scoped := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeCode})
+		if scopedProof := attestDeliveredScope(t, session, root, cognition.ScopeCode, scoped, false); !strings.Contains(scopedProof, "model_attestation: pass") {
+			t.Fatalf("scoped Attestation did not pass: %s", scopedProof[:min(len(scopedProof), 400)])
+		}
+
+		// 4. Pass probe and request 1-entry delta from old base: must fall back to full / delta_base_unreliable.
+		passProbe(t, session, root)
+		out := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeAll, "delta_since": base})
+		if overviewMetadataValue(t, out, "delivery_mode") != overviewDeliveryFull ||
+			overviewMetadataValue(t, out, "fallback_reason") != machinecontract.OverviewFallbackDeltaBaseUnreliable {
+			t.Fatalf("scoped pass restored unreliable full base for 1-entry delta: mode=%s fallback=%s\n%s",
+				overviewMetadataValue(t, out, "delivery_mode"),
+				overviewMetadataValue(t, out, "fallback_reason"),
+				out[:min(len(out), 600)])
+		}
+
+		// 5. Passing Attestation on that fallback full body restores full reliability and delta eligibility.
+		if recovered := attestDelivered(t, session, root, out, false); !strings.Contains(recovered, "model_attestation: pass") || !strings.Contains(recovered, "model_full_cognition_reliable: true") {
+			t.Fatalf("fallback full Attestation did not restore full reliability: %s", recovered[:min(len(recovered), 400)])
+		}
+		newBase := overviewMetadataValue(t, out, "index_sha256")
+		passProbe(t, session, root)
+		emptyAfterRecovery := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeAll, "delta_since": newBase})
+		if overviewMetadataValue(t, emptyAfterRecovery, "delivery_mode") != overviewDeliveryDelta ||
+			overviewMetadataValue(t, emptyAfterRecovery, "delta_object_count") != "0" {
+			t.Fatalf("expected delta delivery after fresh all pass, got mode=%s fallback=%s",
+				overviewMetadataValue(t, emptyAfterRecovery, "delivery_mode"),
+				overviewMetadataValue(t, emptyAfterRecovery, "fallback_reason"))
+		}
+	})
+
+	t.Run("reliable_full_base_followed_by_passing_scoped_still_serves_empty_and_single_delta", func(t *testing.T) {
+		root, session := deltaVolumesFixture(t, 10)
+
+		// 1. Establish a reliable all-scope base.
+		full1 := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeAll})
+		base := overviewMetadataValue(t, full1, "index_sha256")
+		if proof := attestDelivered(t, session, root, full1, false); !strings.Contains(proof, "model_attestation: pass") {
+			t.Fatalf("initial all Attestation did not pass: %s", proof[:min(len(proof), 400)])
+		}
+
+		// 2. Passing scoped Attestation while full base is still reliable must NOT block empty delta.
+		scoped1 := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeCode})
+		if scopedProof := attestDeliveredScope(t, session, root, cognition.ScopeCode, scoped1, false); !strings.Contains(scopedProof, "model_attestation: pass") {
+			t.Fatalf("scoped Attestation 1 did not pass: %s", scopedProof[:min(len(scopedProof), 400)])
+		}
+		passProbe(t, session, root)
+		emptyDelta := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeAll, "delta_since": base})
+		if overviewMetadataValue(t, emptyDelta, "delivery_mode") != overviewDeliveryDelta ||
+			overviewMetadataValue(t, emptyDelta, "delta_object_count") != "0" {
+			t.Fatalf("normal scoped pass wrongly broke empty delta: mode=%s fallback=%s\n%s",
+				overviewMetadataValue(t, emptyDelta, "delivery_mode"),
+				overviewMetadataValue(t, emptyDelta, "fallback_reason"),
+				emptyDelta[:min(len(emptyDelta), 500)])
+		}
+
+		// 3. Revise one Code Entry, complete another passing scoped Attestation, then request 1-entry delta.
+		reviseSources(t, session, root, revised, "pkg/mod000/file000.go")
+		scoped2 := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeCode})
+		if scopedProof := attestDeliveredScope(t, session, root, cognition.ScopeCode, scoped2, false); !strings.Contains(scopedProof, "model_attestation: pass") {
+			t.Fatalf("scoped Attestation 2 did not pass: %s", scopedProof[:min(len(scopedProof), 400)])
+		}
+		passProbe(t, session, root)
+		singleDelta := callVolumeTool(t, session, "aoci_overview", map[string]any{"scope": cognition.ScopeAll, "delta_since": base})
+		if overviewMetadataValue(t, singleDelta, "delivery_mode") != overviewDeliveryDelta ||
+			overviewMetadataValue(t, singleDelta, "delta_object_count") != "1" {
+			t.Fatalf("normal scoped pass wrongly broke 1-entry delta: mode=%s fallback=%s\n%s",
+				overviewMetadataValue(t, singleDelta, "delivery_mode"),
+				overviewMetadataValue(t, singleDelta, "fallback_reason"),
+				singleDelta[:min(len(singleDelta), 500)])
+		}
+		if deltaProof := attestDelivered(t, session, root, singleDelta, false); !strings.Contains(deltaProof, "model_attestation: pass") || !strings.Contains(deltaProof, "model_full_cognition_reliable: true") {
+			t.Fatalf("1-entry delta Attestation did not pass: %s", deltaProof[:min(len(deltaProof), 400)])
+		}
+	})
 }

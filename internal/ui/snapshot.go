@@ -4,15 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
-	"github.com/aoci-spec/aoci-code/internal/fs"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	"github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/hooks"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/internal/mcptools"
@@ -84,6 +86,13 @@ type Snapshot struct {
 // Guide. It takes no lock and writes nothing, so it may run beside a live MCP
 // server at any time.
 func buildSnapshot(root string, options Options, running []Instance) (Snapshot, []EntryView) {
+	return buildSnapshotWithStats(root, options, running, nil)
+}
+
+func buildSnapshotWithStats(root string, options Options, running []Instance, sourceStats map[string]sourceStatEntry) (Snapshot, []EntryView) {
+	// Guarantee read-only snapshot builds never mutate .aoci/fingerprints.json
+	// even when invoked directly outside Serve() (T4-16).
+	defer baseline.DisableFingerprintCacheWrites()()
 	snapshot := Snapshot{Root: root, Name: filepath.Base(root), GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		BinaryVersion: options.BinaryVersion, Integrations: map[string]bool{}, Running: running, Suggestions: map[string][]Suggestion{}}
 	snapshot.Integrations = map[string]bool{
@@ -91,8 +100,10 @@ func buildSnapshot(root string, options Options, running []Instance) (Snapshot, 
 		"codex_mcp": hooks.IsCodexMCPInstalled(root), "opencode_mcp": hooks.IsOpenCodeMCPInstalled(root),
 		// Qoder CLI reads the same project .mcp.json Claude Code does, so its
 		// row shares the Claude Code check, as the doctor row does.
-		"qoder_mcp":    hooks.IsClaudeMCPInstalled(root),
-		"agents_block": hooks.IsAgentsBlockPresent(root),
+		"qoder_mcp":       hooks.IsClaudeMCPInstalled(root),
+		"pi_mcp":          hooks.IsPiMCPInstalled(root),
+		"antigravity_mcp": hooks.IsAntigravityMCPInstalled(root),
+		"agents_block":    hooks.IsAgentsBlockPresent(root),
 	}
 	// The viewer observes; it must not record a legacy Locale upgrade in this
 	// or any discovered repository.
@@ -146,7 +157,7 @@ func buildSnapshot(root string, options Options, running []Instance) (Snapshot, 
 	if snapshot.ChunkPlan != nil && snapshot.ChunkPlan.EstimatedTokens > 0 {
 		indexTokens = snapshot.ChunkPlan.EstimatedTokens
 	}
-	snapshot.Coverage = measureCoverage(root, set, indexTokens)
+	snapshot.Coverage = measureCoverage(root, set, facts, indexTokens, sourceStats)
 	// Every official locale gets its own suggestion set so the page can switch
 	// language without a round trip; the server's locale is only the default.
 	snapshot.Suggestions = map[string][]Suggestion{}
@@ -166,48 +177,207 @@ func pageLocales() []string {
 }
 
 // Coverage measures the source the Code Volume stands for: each Code object's
-// file on disk, lines counted and tokens estimated the way the index itself is
-// measured, so the ratio between the two compares like with like.
+// file on disk, lines counted, budget tokens (UTF-8 bytes / 3) preserved for
+// governance alignment, and language-aware BPE token estimates computed on the
+// same footing for both source and Code Volume so cross-language indexes do not
+// distort the token compression ratio.
 type Coverage struct {
-	Files           int     `json:"files"`
-	Lines           int     `json:"lines"`
-	Bytes           int     `json:"bytes"`
-	EstimatedTokens int     `json:"estimated_tokens"`
-	Unreadable      int     `json:"unreadable"`
-	IndexTokens     int     `json:"index_tokens"`
-	Ratio           float64 `json:"ratio"`
+	Files              int     `json:"files"`
+	Lines              int     `json:"lines"`
+	Bytes              int     `json:"bytes"`
+	EstimatedTokens    int     `json:"estimated_tokens"`
+	EstimatedBPETokens int     `json:"estimated_bpe_tokens"`
+	Unreadable         int     `json:"unreadable"`
+	ObserveFiles       int     `json:"observe_files"`
+	IndexTokens        int     `json:"index_tokens"`
+	IndexBPETokens     int     `json:"index_bpe_tokens"`
+	CodeIndexObjects   int     `json:"code_index_objects"`
+	CodeIndexLines     int     `json:"code_index_lines"`
+	CodeIndexBytes     int     `json:"code_index_bytes"`
+	CodeIndexTokens    int     `json:"code_index_tokens"`
+	CodeIndexBPETokens int     `json:"code_index_bpe_tokens"`
+	TotalIndexLines    int     `json:"total_index_lines"`
+	TotalIndexBytes    int     `json:"total_index_bytes"`
+	Ratio              float64 `json:"ratio"`
+	TokenRatio         float64 `json:"token_ratio"`
+	LineRatio          float64 `json:"line_ratio"`
+	EntryLineRatio     float64 `json:"entry_line_ratio"`
 }
 
-// measureCoverage reads only: it stats and streams each indexed source. A file
-// that cannot be read is counted as unreadable rather than guessed, so the
-// published line count is never larger than what was actually measured.
-func measureCoverage(root string, set *cognition.Set, indexTokens int) *Coverage {
-	asset := set.Volumes[cognition.ScopeCode]
-	if asset == nil {
-		return nil
+const sourceStatRacyWindow = 2 * time.Second
+
+// measureCoverage reads only: it stats and streams each indexed source, reusing
+// in-memory per-file stats when size and mtime remain unchanged past the racy
+// window. A file that cannot be read is counted as unreadable rather than
+// guessed, so the published line count is never larger than what was measured.
+func measureCoverage(root string, set *cognition.Set, facts *volumegovernance.Facts, indexTokens int, sourceStats map[string]sourceStatEntry) *Coverage {
+	cov := &Coverage{
+		IndexTokens: indexTokens,
 	}
-	cov := &Coverage{IndexTokens: indexTokens}
-	for _, object := range asset.Objects {
-		full := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(object.CanonicalRef, "code:")))
-		info, err := os.Stat(full)
-		if err != nil || !info.Mode().IsRegular() {
-			cov.Unreadable++
+	if facts != nil {
+		cov.ObserveFiles = facts.ManagedScope.ObserveCount
+	}
+	for _, formal := range []*cognition.Asset{&set.Root, &set.Meta, set.Volumes[cognition.ScopeCode], set.Volumes[cognition.ScopeDatabase]} {
+		if formal == nil || len(formal.Raw) == 0 {
 			continue
 		}
-		lines, err := fs.CountFileLines(full)
+		info := assetInfo(*formal)
+		cov.TotalIndexLines += info.Lines
+		cov.TotalIndexBytes += info.Bytes
+		cov.IndexBPETokens += estimateBPETokens(formal.Raw)
+	}
+	asset := set.Volumes[cognition.ScopeCode]
+	if asset == nil {
+		return cov
+	}
+	codeInfo := assetInfo(*asset)
+	cov.CodeIndexObjects = codeInfo.Objects
+	cov.CodeIndexLines = codeInfo.Lines
+	cov.CodeIndexBytes = codeInfo.Bytes
+	cov.CodeIndexTokens = cognitionbudget.EstimateTokensOfSize(codeInfo.Bytes)
+	cov.CodeIndexBPETokens = estimateBPETokens(asset.Raw)
+	now := time.Now()
+	dirOK := map[string]bool{}
+	seen := make(map[string]struct{}, len(asset.Objects))
+	for _, object := range asset.Objects {
+		rel := strings.TrimPrefix(object.CanonicalRef, "code:")
+		seen[rel] = struct{}{}
+		lines, size, bpeTokens, err := measureSourceFileInRoot(root, rel, dirOK, sourceStats, now)
 		if err != nil {
 			cov.Unreadable++
 			continue
 		}
 		cov.Files++
 		cov.Lines += lines
-		cov.Bytes += int(info.Size())
+		cov.Bytes += int(size)
+		cov.EstimatedBPETokens += bpeTokens
+	}
+	for rel := range sourceStats {
+		if _, ok := seen[rel]; !ok {
+			delete(sourceStats, rel)
+		}
 	}
 	cov.EstimatedTokens = cognitionbudget.EstimateTokensOfSize(cov.Bytes)
-	if indexTokens > 0 {
-		cov.Ratio = float64(int(float64(cov.EstimatedTokens)/float64(indexTokens)*10+0.5)) / 10
-	}
+	cov.Ratio = roundOneDecimal(cov.EstimatedTokens, indexTokens)
+	cov.TokenRatio = roundOneDecimal(cov.EstimatedBPETokens, cov.CodeIndexBPETokens)
+	cov.LineRatio = roundOneDecimal(cov.Lines, cov.CodeIndexLines)
+	cov.EntryLineRatio = roundOneDecimal(cov.Lines, cov.CodeIndexObjects)
 	return cov
+}
+
+func roundOneDecimal(numerator, denominator int) float64 {
+	if numerator <= 0 || denominator <= 0 {
+		return 0
+	}
+	return float64(int(float64(numerator)/float64(denominator)*10+0.5)) / 10
+}
+
+// estimateBPETokens provides a deterministic, zero-dependency language-aware
+// token approximation (ASCII ~4 bytes/token, non-ASCII UTF-8 rune ~1.1 tokens),
+// closely tracking modern BPE tokenizers across English code and CJK prose.
+func estimateBPETokens(data []byte) int {
+	if len(data) == 0 {
+		return 0
+	}
+	var asciiBytes, nonASCIIRunes int
+	for _, b := range data {
+		if b < 0x80 {
+			asciiBytes++
+		} else if b&0xC0 == 0xC0 {
+			nonASCIIRunes++
+		}
+	}
+	tokens := (asciiBytes+2)/4 + (nonASCIIRunes*11+5)/10
+	if tokens == 0 {
+		return 1
+	}
+	return tokens
+}
+
+func countLinesAndBPETokens(r io.Reader) (int, int64, int, error) {
+	var buf [32 * 1024]byte
+	var lines int
+	var totalBytes int64
+	var asciiBytes, nonASCIIRunes int64
+	var lastByte byte
+	for {
+		n, err := r.Read(buf[:])
+		if n > 0 {
+			chunk := buf[:n]
+			totalBytes += int64(n)
+			lastByte = chunk[n-1]
+			for _, b := range chunk {
+				if b == '\n' {
+					lines++
+				}
+				if b < 0x80 {
+					asciiBytes++
+				} else if b&0xC0 == 0xC0 {
+					nonASCIIRunes++
+				}
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return 0, 0, 0, err
+		}
+	}
+	if totalBytes > 0 && lastByte != '\n' {
+		lines++
+	}
+	tokens := int((asciiBytes+2)/4 + (nonASCIIRunes*11+5)/10)
+	if totalBytes > 0 && tokens == 0 {
+		tokens = 1
+	}
+	return lines, totalBytes, tokens, nil
+}
+
+func measureSourceFileInRoot(root, rel string, dirOK map[string]bool, sourceStats map[string]sourceStatEntry, now time.Time) (int, int64, int, error) {
+	cleanRel, err := fs.NormalizeRelPath(rel)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if sourceStats != nil {
+		dir := filepath.ToSlash(filepath.Dir(filepath.FromSlash(cleanRel)))
+		ok, checked := dirOK[dir]
+		if !checked {
+			ok = dir == "." || fs.CheckDirInRoot(root, dir) == nil
+			dirOK[dir] = ok
+		}
+		if ok {
+			if cached, found := sourceStats[rel]; found {
+				if info, statErr := os.Lstat(filepath.Join(root, filepath.FromSlash(cleanRel))); statErr == nil &&
+					info.Mode().IsRegular() &&
+					info.Size() == cached.size &&
+					info.ModTime().UnixNano() == cached.mtimeNS &&
+					now.Sub(info.ModTime()) >= sourceStatRacyWindow &&
+					cached.checkedAt.Sub(info.ModTime()) >= sourceStatRacyWindow {
+					return cached.lines, cached.size, cached.bpeTokens, nil
+				}
+			}
+		}
+	}
+	file, info, err := fs.OpenRegularFileInRoot(root, cleanRel)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer file.Close()
+	lines, size, bpeTokens, err := countLinesAndBPETokens(file)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if sourceStats != nil && info != nil && info.Mode().IsRegular() {
+		sourceStats[rel] = sourceStatEntry{
+			size:      size,
+			mtimeNS:   info.ModTime().UnixNano(),
+			lines:     lines,
+			bpeTokens: bpeTokens,
+			checkedAt: now,
+		}
+	}
+	return lines, size, bpeTokens, nil
 }
 
 func assetInfo(asset cognition.Asset) AssetInfo {
@@ -287,6 +457,7 @@ func suggestions(locale string, facts *volumegovernance.Facts, guide any) []Sugg
 		list = append(list, Suggestion{Label: message(locale, "ui.suggest.database"), Prompt: message(locale, "ui.prompt.database")})
 	}
 	list = append(list, Suggestion{Label: message(locale, "ui.suggest.recall"), Prompt: message(locale, "ui.prompt.recall")})
+	list = append(list, Suggestion{Label: message(locale, "ui.suggest.upgrade"), Prompt: message(locale, "ui.prompt.upgrade")})
 	return list
 }
 
@@ -328,6 +499,9 @@ func guideProjection(guide any) (commands map[string]string, stop map[string]str
 func (s Snapshot) String() string {
 	if s.Error != "" {
 		return fmt.Sprintf("%s: %s", s.Root, s.Error)
+	}
+	if s.Facts == nil {
+		return fmt.Sprintf("%s: unavailable", s.Root)
 	}
 	return fmt.Sprintf("%s: %s aligned=%v", s.Root, s.Facts.Result, s.Facts.GovernanceAligned)
 }

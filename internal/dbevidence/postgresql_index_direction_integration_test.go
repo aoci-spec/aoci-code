@@ -90,6 +90,69 @@ func TestPostgreSQLRealCatalogCollectionAndDriftIndexDirections(t *testing.T) {
 	if report := CompareSnapshot(repeated, baseline, true); report.Summary != (DriftSummary{Unchanged: 2}) {
 		t.Fatalf("unchanged direction snapshot drifted: %+v", report)
 	}
+	execIntegrationSQL(t, admin, []string{
+		`DROP INDEX aoci_direction.mixed`,
+		`CREATE INDEX mixed ON aoci_direction.items (id ASC NULLS LAST, rank DESC NULLS FIRST) INCLUDE (label)`,
+	})
+	_, explicit, explicitFiles, err := collector.Snapshot(context.Background(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRepeatedSnapshotBytes(t, first, files, explicit, explicitFiles)
+
+	for _, tc := range []struct {
+		name, drop, original, changed, want string
+	}{
+		{
+			"asc_nulls_first",
+			`DROP INDEX aoci_direction.mixed`,
+			`CREATE INDEX mixed ON aoci_direction.items (id ASC, rank DESC) INCLUDE (label)`,
+			`CREATE INDEX mixed ON aoci_direction.items (id ASC NULLS FIRST, rank DESC) INCLUDE (label)`,
+			`"nulls_first": true`,
+		},
+		{
+			"desc_nulls_last",
+			`DROP INDEX aoci_direction.mixed`,
+			`CREATE INDEX mixed ON aoci_direction.items (id ASC, rank DESC) INCLUDE (label)`,
+			`CREATE INDEX mixed ON aoci_direction.items (id ASC, rank DESC NULLS LAST) INCLUDE (label)`,
+			`"nulls_first": false`,
+		},
+		{
+			"expression_desc_nulls_last",
+			`DROP INDEX aoci_direction.expression`,
+			`CREATE INDEX expression ON aoci_direction.items ((lower(label)) DESC)`,
+			`CREATE INDEX expression ON aoci_direction.items ((lower(label)) DESC NULLS LAST)`,
+			`"nulls_first": false`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			execIntegrationSQL(t, admin, []string{tc.drop, tc.changed})
+			t.Cleanup(func() { execIntegrationSQL(t, admin, []string{tc.drop, tc.original}) })
+			updatedManifest, next, nextFiles, err := collector.Snapshot(context.Background(), source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := CompareSnapshot(next, baseline, true)
+			if report.Summary != (DriftSummary{Unchanged: 1, Changed: 1}) || report.SourceIdentityChanged {
+				t.Fatalf("expected NULL sorting to change only the indexed table: %+v", report)
+			}
+			for _, item := range report.Items {
+				if item.Status == "changed" && (item.ObjectRef != object || !reflect.DeepEqual(item.ChangedComponents, []string{"indexes"})) {
+					t.Fatalf("unexpected NULL order drift: %+v", item)
+				}
+			}
+			assertEvidenceContains(t, map[string][]byte{object: nextFiles[object]}, tc.want)
+			if err := WriteSnapshot(root, updatedManifest, next, nextFiles); err != nil {
+				t.Fatal(err)
+			}
+			_, loaded, exists, err := LoadSnapshot(root, source.SourceID)
+			if err != nil || !exists || loaded.SourceSnapshotSHA256 != next.SourceSnapshotSHA256 {
+				t.Fatalf("reloading NULL order Evidence: exists=%t, err=%v", exists, err)
+			}
+			assertBaselineUnchanged(t, root, baselineBytes)
+		})
+	}
+
 	for _, change := range []struct {
 		name string
 		ddl  []string

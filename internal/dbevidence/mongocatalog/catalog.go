@@ -16,17 +16,8 @@ import (
 // ErrCatalogChanged indicates that two complete observations differed.
 var ErrCatalogChanged = errors.New("MongoDB catalog changed between reads")
 
-type queryError struct {
-	command string
-	cause   error
-}
-
-func (err *queryError) Error() string { return "MongoDB catalog " + err.command + " failed" }
-func (err *queryError) Unwrap() error { return err.cause }
-
-// Collection holds the raw BSON observations for one logical collection or view.
-// The BSON preserves scalar encodings and the order inside index keys and pipelines.
-type Collection struct {
+// observation retains raw catalog bytes, including UUIDs, only for the two reads.
+type observation struct {
 	Name     string
 	Kind     string
 	Metadata bson.Raw
@@ -35,10 +26,18 @@ type Collection struct {
 	bucketUUID bson.RawValue
 }
 
-// Collect reads the selected database twice through its catalog commands. It
-// returns no observations on query errors or disagreement. Matching reads
-// cannot detect a change that was reverted before the second observation.
-func Collect(ctx context.Context, database *mongo.Database) ([]Collection, error) {
+// Matching passes cannot detect changes reverted between observations.
+func collect(ctx context.Context, database *mongo.Database) (*Catalog, error) {
+	if ctx == nil || database == nil {
+		return nil, &Error{Code: "connection_failed", Op: "open"}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	version, err := serverVersion(ctx, database)
+	if err != nil {
+		return nil, err
+	}
 	first, err := readCatalog(ctx, database)
 	if err != nil {
 		return nil, err
@@ -53,16 +52,23 @@ func Collect(ctx context.Context, database *mongo.Database) ([]Collection, error
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return second, nil
+	encoded, err := encodeEvidence(second)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &Catalog{ServerVersion: version, Evidence: encoded}, nil
 }
 
-func readCatalog(ctx context.Context, database *mongo.Database) ([]Collection, error) {
+func readCatalog(ctx context.Context, database *mongo.Database) ([]observation, error) {
 	listing, err := readDocuments(ctx, database, bson.D{{Key: "listCollections", Value: 1}})
 	if err != nil {
 		return nil, err
 	}
 	if err := sortNames(listing); err != nil {
-		return nil, &queryError{command: "listCollections", cause: err}
+		return nil, queryError(ctx, "listCollections", err)
 	}
 
 	buckets := make(map[string]bson.RawValue)
@@ -72,45 +78,56 @@ func readCatalog(ctx context.Context, database *mongo.Database) ([]Collection, e
 			buckets[name] = item.Lookup("info", "uuid")
 		}
 	}
-	collections := make([]Collection, 0, len(listing))
+	collections := make([]observation, 0, len(listing))
 	for _, item := range listing {
 		name := item.Lookup("name").StringValue()
 		if strings.HasPrefix(name, "system.") {
 			continue
 		}
-		kind, _ := item.Lookup("type").StringValueOK()
-		entry := Collection{Name: name, Kind: kind, Metadata: item}
-		switch kind {
-		case "view":
-		case "collection", "timeseries":
-			if kind == "timeseries" {
-				// A logical time-series collection can omit its UUID from the
-				// listing. Its bucket is a consistency guard, not an object.
-				entry.bucketUUID = buckets["system.buckets."+name]
-				subtype, uuid, ok := entry.bucketUUID.BinaryOK()
-				if !ok || subtype != 4 || len(uuid) != 16 {
-					return nil, errors.New("MongoDB time-series bucket has no UUID")
-				}
-			}
+		entry, err := observe(item, buckets["system.buckets."+name])
+		if err != nil {
+			return nil, err
+		}
+		if entry.Kind != "view" {
 			entry.Indexes, err = readDocuments(ctx, database, bson.D{{Key: "listIndexes", Value: name}})
 			if err != nil {
 				return nil, err
 			}
 			if err := sortNames(entry.Indexes); err != nil {
-				return nil, &queryError{command: "listIndexes", cause: err}
+				return nil, queryError(ctx, "listIndexes", err)
 			}
-		default:
-			return nil, errors.New("MongoDB catalog returned an unsupported collection type")
 		}
 		collections = append(collections, entry)
 	}
 	return collections, nil
 }
 
+func observe(item bson.Raw, bucket bson.RawValue) (observation, error) {
+	name, _ := item.Lookup("name").StringValueOK()
+	kind, _ := item.Lookup("type").StringValueOK()
+	entry := observation{Name: name, Kind: kind, Metadata: item}
+	switch kind {
+	case "collection", "view":
+	case "timeseries":
+		// The logical listing may omit its UUID. Use the backing bucket only as a guard.
+		subtype, uuid, ok := bucket.BinaryOK()
+		if !ok || subtype != 4 || len(uuid) != 16 {
+			return observation{}, unsupported(name)
+		}
+		entry.bucketUUID = bucket
+	default:
+		return observation{}, unsupported(name)
+	}
+	return entry, nil
+}
+
 func readDocuments(ctx context.Context, database *mongo.Database, command bson.D) ([]bson.Raw, error) {
+	if ctx == nil || database == nil || len(command) == 0 {
+		return nil, &Error{Code: "catalog_query_failed", Op: "cursor"}
+	}
 	cursor, err := database.RunCommandCursor(ctx, command)
 	if err != nil {
-		return nil, &queryError{command: command[0].Key, cause: err}
+		return nil, queryError(ctx, command[0].Key, err)
 	}
 	defer func() {
 		// A canceled read can still leave a server-side cursor. Give its
@@ -124,7 +141,7 @@ func readDocuments(ctx context.Context, database *mongo.Database, command bson.D
 		documents = append(documents, bytes.Clone(cursor.Current))
 	}
 	if err := cursor.Err(); err != nil {
-		return nil, &queryError{command: command[0].Key, cause: err}
+		return nil, queryError(ctx, command[0].Key, err)
 	}
 	return documents, nil
 }
@@ -146,8 +163,8 @@ func sortNames(documents []bson.Raw) error {
 	return nil
 }
 
-func equalCollection(left, right Collection) bool {
-	return bytes.Equal(left.Metadata, right.Metadata) &&
+func equalCollection(left, right observation) bool {
+	return left.Name == right.Name && left.Kind == right.Kind && bytes.Equal(left.Metadata, right.Metadata) &&
 		left.bucketUUID.Equal(right.bucketUUID) &&
 		slices.EqualFunc(left.Indexes, right.Indexes, func(a, b bson.Raw) bool { return bytes.Equal(a, b) })
 }

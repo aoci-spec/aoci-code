@@ -2,13 +2,56 @@ package cognition
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
+	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/index"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
+
+// frasValidationLimits carries the effective FRAS length rules for one load or
+// write check.
+//
+// Loading (forLoad == true, used by cognition.Load, BuildProjectedSet, and
+// ValidateProjectedObjectVolume) never reads .aoci/config.json and never depends
+// on desired budget policies: it enforces only fixed structural ceilings
+// (ObjectFRASV2LoadMax*Runes) with Meta #S quota (LimitForC) as a lower bound
+// for S, so every historically legal v0.2.0 or v2 Entry remains loadable across
+// any policy transition.
+//
+// Write-candidate validation (forLoad == false, via ResolveImpactWithBudget)
+// receives the caller's already-loaded effective cognitionbudget.Policy from
+// internal/config: v1 preserves the exact v0.2.0 Meta #S quota and FRAS v2
+// limits; v2 completely ignores Meta #S quota and enforces the v2 policy's
+// C-band limits under enforce (or structural load ceilings under observe).
+type frasValidationLimits struct {
+	sQuota   *index.SQuotaThresholds
+	v2Policy *cognitionbudget.Policy
+	forLoad  bool
+}
+
+func loadFRASLimits(metaRaw []byte) frasValidationLimits {
+	return frasValidationLimits{
+		sQuota:  index.ExtractSQuotaThresholds(string(metaRaw)),
+		forLoad: true,
+	}
+}
+
+func writeFRASLimits(metaRaw []byte, budget *cognitionbudget.Policy) frasValidationLimits {
+	if budget != nil && budget.IsV2() {
+		cloned := cognitionbudget.Clone(*budget)
+		return frasValidationLimits{v2Policy: &cloned, forLoad: false}
+	}
+	return frasValidationLimits{
+		sQuota:  index.ExtractSQuotaThresholds(string(metaRaw)),
+		forLoad: false,
+	}
+}
 
 var databaseSectionPattern = regexp.MustCompile(`^===(.*?)/(database://[^\s=]+/)===\s*$`)
 var databaseNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$-]*$`)
@@ -21,11 +64,32 @@ func IsCanonicalDatabaseRef(ref string) bool {
 		return false
 	}
 	parts := strings.Split(strings.TrimPrefix(ref, "database://"), "/")
-	return len(parts) == 3 && databaseNamePattern.MatchString(parts[0]) &&
-		databaseNamePattern.MatchString(parts[1]) && databaseNamePattern.MatchString(parts[2])
+	if len(parts) != 3 || !databaseNamePattern.MatchString(parts[0]) {
+		return false
+	}
+	return isCanonicalDatabaseSegment(parts[1]) && isCanonicalDatabaseSegment(parts[2])
 }
 
-func parseCodeVolume(repositoryRoot string, raw []byte, sq *index.SQuotaThresholds) (*index.Document, []Object, []Finding) {
+func isCanonicalDatabaseSegment(segment string) bool {
+	if segment == "" || segment == "." || segment == ".." {
+		return false
+	}
+	if databaseNamePattern.MatchString(segment) {
+		return true
+	}
+	for _, r := range segment {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	unescaped, err := url.PathUnescape(segment)
+	if err != nil || unescaped == "" || unescaped == "." || unescaped == ".." || !utf8.ValidString(unescaped) {
+		return false
+	}
+	return url.PathEscape(unescaped) == segment
+}
+
+func parseCodeVolume(repositoryRoot string, raw []byte, fl frasValidationLimits) (*index.Document, []Object, []Finding) {
 	doc, warnings := index.Parse(string(raw))
 	index.ResolveRelPaths(doc, repositoryRoot)
 	findings := make([]Finding, 0, len(warnings))
@@ -40,13 +104,17 @@ func parseCodeVolume(repositoryRoot string, raw []byte, sq *index.SQuotaThreshol
 				findings = append(findings, Finding{Code: "code_object_path_unresolved", AssetID: "code", Line: entry.LineNo, Message: "code Entry cannot be mapped to a repository-relative path"})
 				continue
 			}
+			if _, pathErr := afs.NormalizeRelPath(entry.RelPath); pathErr != nil {
+				findings = append(findings, Finding{Code: "code_object_path_unsafe", AssetID: "code", Line: entry.LineNo, Message: "code Entry path escapes or is invalid for repository root"})
+				continue
+			}
 			key := strings.ToLower(entry.RelPath)
 			if previous := seen[key]; previous != 0 {
 				findings = append(findings, Finding{Code: "code_object_duplicate", AssetID: "code", Line: entry.LineNo, Message: fmt.Sprintf("code object duplicates line %d under cross-platform case folding", previous)})
 				continue
 			}
 			seen[key] = entry.LineNo
-			for _, violation := range validateFRASV2(entry, sq) {
+			for _, violation := range validateFRASV2(entry, fl) {
 				findings = append(findings, Finding{
 					Code: violation.Code, AssetID: "code", Line: entry.LineNo, Message: violation.Message,
 				})
@@ -57,7 +125,7 @@ func parseCodeVolume(repositoryRoot string, raw []byte, sq *index.SQuotaThreshol
 	return doc, objects, findings
 }
 
-func parseDatabaseVolume(raw []byte, sq *index.SQuotaThresholds) ([]Object, []Finding) {
+func parseDatabaseVolume(raw []byte, fl frasValidationLimits) ([]Object, []Finding) {
 	lines := splitLines(raw)
 	seen := map[string]int{}
 	var objects []Object
@@ -79,7 +147,7 @@ func parseDatabaseVolume(raw []byte, sq *index.SQuotaThresholds) ([]Object, []Fi
 			}
 			namespace = strings.TrimSuffix(match[2], "/")
 			parts := strings.Split(strings.TrimPrefix(namespace, "database://"), "/")
-			if len(parts) != 2 || !databaseNamePattern.MatchString(parts[0]) || !databaseNamePattern.MatchString(parts[1]) {
+			if len(parts) != 2 || !databaseNamePattern.MatchString(parts[0]) || !isCanonicalDatabaseSegment(parts[1]) {
 				findings = append(findings, Finding{Code: "database_namespace_invalid", AssetID: "database", Line: lineNumber, Message: "database namespace must be database://source/namespace"})
 				namespace, section = "", ""
 				continue
@@ -92,7 +160,7 @@ func parseDatabaseVolume(raw []byte, sq *index.SQuotaThresholds) ([]Object, []Fi
 			findings = append(findings, Finding{Code: "database_entry_invalid", AssetID: "database", Line: lineNumber, Message: "database business content must be a table FRAS Entry inside a database section"})
 			continue
 		}
-		if !databaseNamePattern.MatchString(entry.Filename) {
+		if !isCanonicalDatabaseSegment(entry.Filename) {
 			findings = append(findings, Finding{Code: "database_table_name_invalid", AssetID: "database", Line: lineNumber, Message: "Database v1 object_name must be one unqualified table name"})
 			continue
 		}
@@ -102,7 +170,7 @@ func parseDatabaseVolume(raw []byte, sq *index.SQuotaThresholds) ([]Object, []Fi
 			continue
 		}
 		seen[key] = lineNumber
-		for _, violation := range validateFRASV2(entry, sq) {
+		for _, violation := range validateFRASV2(entry, fl) {
 			findings = append(findings, Finding{
 				Code: violation.Code, AssetID: "database", Line: lineNumber, Message: violation.Message,
 			})
@@ -112,7 +180,7 @@ func parseDatabaseVolume(raw []byte, sq *index.SQuotaThresholds) ([]Object, []Fi
 	return objects, findings
 }
 
-func validateFRASV2(entry *index.Entry, sq *index.SQuotaThresholds) []RepairFinding {
+func validateFRASV2(entry *index.Entry, fl frasValidationLimits) []RepairFinding {
 	var findings []RepairFinding
 	violations := index.ValidateEntryLine(entry.Filename, entry.FullLine)
 	for _, violation := range violations {
@@ -144,12 +212,38 @@ func validateFRASV2(entry *index.Entry, sq *index.SQuotaThresholds) []RepairFind
 			))
 		}
 	}
+	importance := 0
+	if value := entry.TagsParsed["C"]; len(value) == 1 && value[0] >= '1' && value[0] <= '9' {
+		importance = int(value[0] - '0')
+	}
 	limits := machinecontract.ObjectFRASV2Limits()
+	fMax, rMax := limits.FMaxRunes, limits.RMaxRunes
+	var v2Eff *cognitionbudget.EffectiveLimits
+	if fl.forLoad {
+		fMax = machinecontract.ObjectFRASV2LoadMaxFRunes
+		rMax = machinecontract.ObjectFRASV2LoadMaxRRunes
+	} else if fl.v2Policy != nil {
+		if fl.v2Policy.Mode == machinecontract.BudgetModeObserve {
+			fMax = machinecontract.ObjectFRASV2LoadMaxFRunes
+			rMax = machinecontract.ObjectFRASV2LoadMaxRRunes
+		}
+		if eff, err := cognitionbudget.EffectiveFieldLimits(*fl.v2Policy, nil); err == nil {
+			v2Eff = &eff
+			if importance > 0 && fl.v2Policy.Mode != machinecontract.BudgetModeObserve {
+				if band, ok := cognitionbudget.LimitForFieldBand(eff.F, importance); ok && band.MaxRunes > fMax {
+					fMax = band.MaxRunes
+				}
+				if band, ok := cognitionbudget.LimitForFieldBand(eff.R, importance); ok && band.MaxRunes > rMax {
+					rMax = band.MaxRunes
+				}
+			}
+		}
+	}
 	checks := []struct {
 		name, value string
 		max         int
 	}{
-		{"F", entry.F, limits.FMaxRunes}, {"R", entry.R, limits.RMaxRunes}, {"A", entry.Api, limits.AMaxRunes},
+		{"F", entry.F, fMax}, {"R", entry.R, rMax}, {"A", entry.Api, limits.AMaxRunes},
 	}
 	for _, check := range checks {
 		actual := utf8.RuneCountInString(check.value)
@@ -176,24 +270,42 @@ func validateFRASV2(entry *index.Entry, sq *index.SQuotaThresholds) []RepairFind
 			))
 		}
 	}
-	importance := 0
-	if value := entry.TagsParsed["C"]; len(value) == 1 && value[0] >= '1' && value[0] <= '9' {
-		importance = int(value[0] - '0')
-	}
-	// The effective limit comes from index.LimitForC, the single place that
-	// resolves a C band against the repository's Meta declaration. This gate used
-	// to call machinecontract directly and so ignored the declaration entirely,
-	// while the authoring contract the model is handed honours it: a repository
-	// declaring a wider band was told 500, authored to it, and was refused at 200
-	// with no edit that could clear the block. LimitForC only ever loosens, so a
-	// Volume that loads today still loads.
 	if importance > 0 {
-		maximum, declared := sq.LimitForC(importance)
-		if actual := utf8.RuneCountInString(entry.S); actual > maximum {
-			source := "the machine default"
+		var maximum int
+		source := "the machine default"
+		switch {
+		case fl.forLoad:
+			// Config-independent load ceiling: guard the fixed structural load
+			// cap while preserving any wider Meta #S quota declaration as a
+			// lower bound so historical v0.2.0 and v2 Entries always load.
+			maximum = machinecontract.ObjectFRASV2LoadMaxSRunes
+			if metaLimit, declared := fl.sQuota.LimitForC(importance); metaLimit > maximum {
+				maximum = metaLimit
+				if declared {
+					source = "this repository's Meta S quota declaration"
+				}
+			}
+		case fl.v2Policy != nil && v2Eff != nil:
+			// Under cognition-budget-policy/v2 write validation, Meta #S quota
+			// is never consulted: observe mode guards the structural load
+			// ceiling while enforce mode uses the v2 policy's C-band S rune
+			// limit as the sole authority.
+			if fl.v2Policy.Mode == machinecontract.BudgetModeObserve {
+				maximum = machinecontract.ObjectFRASV2LoadMaxSRunes
+			} else if band, ok := cognitionbudget.LimitForFieldBand(v2Eff.S, importance); ok {
+				maximum = band.MaxRunes
+				source = "this repository's cognition budget policy"
+			} else {
+				maximum = machinecontract.SQuotaHighRunes
+			}
+		default:
+			var declared bool
+			maximum, declared = fl.sQuota.LimitForC(importance)
 			if declared {
 				source = "this repository's Meta S quota declaration"
 			}
+		}
+		if actual := utf8.RuneCountInString(entry.S); actual > maximum {
 			findings = append(findings, frasFinding(
 				"S", "fras_s_too_long", fmt.Sprintf("max_runes=%d", maximum),
 				fmt.Sprintf("rune_count=%d", actual),

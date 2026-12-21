@@ -274,7 +274,7 @@ func AtomicCreateCASMode(targetPath string, data []byte, mode os.FileMode) error
 	if err := validateAtomicCreateTarget(absTarget); err != nil {
 		return err
 	}
-	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, 0)
+	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, DefaultLockStale)
 	if err != nil {
 		return fmt.Errorf("获取原子创建互斥锁失败: %w", err)
 	}
@@ -348,7 +348,7 @@ func AtomicMoveCAS(sourcePath, recoveryPath, expectedSHA256 string) error {
 		}
 		return fmt.Errorf("%w: recovery target exists", ErrAtomicCreateConflict)
 	}
-	lock, err := acquireLockWith(atomicCASLockPath(absSource), DefaultLockTimeout, 0)
+	lock, err := acquireLockWith(atomicCASLockPath(absSource), DefaultLockTimeout, DefaultLockStale)
 	if err != nil {
 		return err
 	}
@@ -434,7 +434,7 @@ func AtomicWriteCAS(targetPath string, data []byte, expectedSHA256 string) error
 		return &atomicCASOperationError{"resolve_target", fmt.Errorf("解析CAS目标路径失败: %w", err)}
 	}
 	lockPath := atomicCASLockPath(absTarget)
-	lock, err := acquireLockWith(lockPath, atomicCASLockTimeout, 0)
+	lock, err := acquireLockWith(lockPath, atomicCASLockTimeout, DefaultLockStale)
 	if err != nil {
 		return &atomicCASOperationError{"acquire_lock", fmt.Errorf("获取CAS互斥锁失败: %w", err)}
 	}
@@ -524,7 +524,7 @@ func RecoverAtomicWriteCAS(targetPath string) error {
 	if err != nil {
 		return err
 	}
-	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, 0)
+	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, DefaultLockStale)
 	if err != nil {
 		return fmt.Errorf("获取CAS互斥锁失败: %w", err)
 	}
@@ -552,7 +552,7 @@ func SettlePendingAtomicWriteCASDeleteOnly(targetPath string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, 0)
+	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, DefaultLockStale)
 	if err != nil {
 		return 0, fmt.Errorf("获取CAS互斥锁失败: %w", err)
 	}
@@ -806,17 +806,36 @@ func atomicCASLockPath(targetPath string) string {
 	return filepath.Join(atomicCASLockDir(), hex.EncodeToString(digest[:])+".lock")
 }
 
+func isSafeUserLockDir(dir string) bool {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return info.Mode()&os.ModeSymlink == 0 && info.IsDir() && ownedByCurrentUser(info) && info.Mode().Perm()&0o022 == 0
+}
+
 // atomicCASLockDir is the shared temporary lock directory while it belongs to
 // this user. Another user's directory there (a multi-user host, audit G1-06)
-// cannot take this user's lock files, so this user gets its own; keeping the
-// shared name otherwise keeps every binary of one user on the same locks.
+// cannot take this user's lock files, so this user gets its own; if the
+// per-user temp name is also squatted or unsafe, it falls back to the user's
+// private cache directory.
 func atomicCASLockDir() string {
 	shared := filepath.Join(os.TempDir(), "aoci-cas-locks")
-	info, err := os.Lstat(shared)
-	if err != nil || (info.IsDir() && ownedByCurrentUser(info)) {
+	if info, err := os.Lstat(shared); err == nil {
+		if info.Mode()&os.ModeSymlink == 0 && info.IsDir() && ownedByCurrentUser(info) {
+			return shared
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
 		return shared
 	}
-	return shared + "-" + currentUserTag()
+	perUser := shared + "-" + currentUserTag()
+	if isSafeUserLockDir(perUser) {
+		return perUser
+	}
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		return filepath.Join(cacheDir, "aoci", "cas-locks")
+	}
+	return perUser
 }
 
 func atomicFileSHA256(path string) (string, error) {

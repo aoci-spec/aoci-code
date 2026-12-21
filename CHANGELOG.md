@@ -2,6 +2,312 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## Unreleased
+
+- Hardened cross-process locking, CAS recovery, and forward-compatibility guards:
+  - Passed `DefaultLockStale` across all `AtomicWriteCAS`/`AtomicCreateCAS`/`AtomicMoveCAS` lock acquisitions (preventing premature stale-lock takeover under cross-PID-namespace or `hidepid=2` environments), serialized stale `.reclaim` cleanup per inode, and avoided degrading transient Windows `os.Link` sharing violations to non-reclaimable directory locks.
+  - Verified both Volume and Baseline preimages and re-proved orphan/ownership-repair status under `.aoci/lock` in `commitVolumeRemove` before discarding stale receipts or persisting new recovery receipts; fixed `index.Parse` warning handling in parallel-sibling recovery and zero-write replay; strengthened post-Apply alignment reuse with a pure-filesystem tree/ignore/Git-metadata digest so newly created files or ignore changes between commit and alignment always trigger a live scan without spawning extra `git` subprocesses.
+  - Hardened `scopechange.Rollback` (refusing rollback after `result-applied.json`, idempotent retry reuse of `result-rolled_back.json`, separate rolled-back archive path, and publish-order prefix checks in `inspectIntent`), `migrationapply` reversal (`ledger_enabled=false` completion and archived terminal status without false conflicts), `onboarding.Abort` (moving aborted session artifact directories and binding post-rollback abort to the active session's transaction ID), cross-locale `.aoci/.gitignore` acceptance in Bootstrap/Migration `Prepare`, and `databasebootstrap.AutoBootstrap` (checking `Pending` before skipping an existing Database Volume).
+  - Hardened `min_aoci_version` forward-compatibility guards: `checkGenerationGuardBeforeConfigWrite` now extracts `min_aoci_version` directly from raw JSON without decoding known fields and fails closed on non-ENOENT read/decode errors; `parseReleaseMatch` rejects `rc == math.MaxInt`; `aoci cognition onboard preview` is classified as mutating; `verify` and `check` skip `.aoci/verify_history`, Ledger, and fingerprint-cache writes when `generation_notice` is active.
+- Hardened core governance, MCP delivery/approval protocols, and host integrations:
+  - Unified `parseDatabaseVolume` to accept canonical percent-escaped and digit-leading schema/table segments (`isCanonicalDatabaseSegment`), matching `IsCanonicalDatabaseRef` and `dbevidence`.
+  - Gated `DatabaseStructuralFRASRefs` budget violations on `enforce` mode so `v2 observe` stays aligned with `verify`/`check`; set `ManagedScope.Aligned=false` when `managed == nil`; tightened `CodeReadyForDatabaseBootstrap()` (`RecoveryPending`, blocked `CodeDriftStatus`, `root_locale_mismatch`, `cognition_budget_exceeded`); excluded informational findings from `AffectedDomains` and `BlockingRemediation` fallback; emitted blocking `cognition_budget_policy_invalid` regardless of budget mode; cloned `Rules`/`Exceptions` in `managedscope.Normalize`; saved fingerprint cache in `managedscope.SnapshotReusing` only on full walk success; fixed `ApplyStrictPolicyJSON` v1 version normalization and `ValidateProjected` entry matching.
+  - Recomputed `framed`/`estimatedTokens`/`governanceKey` on L5 delta retention fallback; allowed zero-entry header-only deltas to pass attestation cleanly; upgraded MCP `2026-07-28` `human_approval` `RequestState` to single-use, TTL-bounded, session- and repository-bound HMAC tokens consumed atomically on first reply.
+  - Made `EnsureAgentsBlockWithBackup` fail closed on unpaired/inverted markers and preserve CRLF blocks idempotently; made `InstallClaudeHook` skip rewriting unchanged executable scripts and write atomically with mode `0755`; added multiline TOML string tracking (`"""`/`'''`) in Codex config inspection; required non-empty `command` in `mcpServersFileHasAOCI`; wired `Pi MCP` into `aoci doctor` and `aoci ui`; made `capability.detectLayout` respect `config.IndexPath`.
+- Polished `aoci ui`, CLI/Ledger edge cases, release verification, and CI gates:
+  - Supported Database-only repositories in `measureCoverage`, guarded zero-file/tiny-source ratios and error-snapshot KPIs, fixed rapid double-click copy button label locking, reset stale state when switching away from an exited discovered repo, kept **Copy full index** resilient to background refreshes, added a 2s `/proc` discovery cache, canonicalized discovered roots, pruned idle `repoCache` slots, serialized concurrent `aoci ui --detach` with a cross-process lock, and ensured `buildSnapshotWithStats` and `Serve` disable fingerprint-cache writes via idempotent `sync.Once` restore closures.
+  - Added symlink/regular-file guards to `ledger.Recent`, trimmed `--object` and checked `--source` conflicts in `database evidence bundle`, fixed `BatchEditor.ReplaceForPath` when replacing with a non-Entry line, added cross-platform exchange-artifact refusal on Darwin/other platforms, and added `EnsureLedgerForRecovery` fallback in `remove` and `root_overview`.
+  - Added stdlib ECDSA/RSA/Ed25519 leaf-signature verification and Fulcio OID v2 (`.1.8`) issuer support to `scripts/release/manifest/signed_bundle.go`; expanded `.github/workflows/full-confidence.yml` `push.paths` to cover `cmd/**`, `engine/**`, `internal/**`, `textassets/**`, and `scripts/**` with a safety contract test; added 8 previously ungated core packages to `scripts/coverage-floors.txt`.
+- Hardened the vendored `openGauss-connector-go-pq` v1.0.8 patch set:
+  - Validated backend column format codes in `parsePortalRowDescribe`, replaced `encode.go`'s `panic("not reached")` with `errorf`, and converted non-`error` panics in `conn.errRecover` into driver errors; closed `*url.Error`, `sslpassword`, and unterminated-quote password redaction bypasses; armed `watchCancel(ctx)` before `cn.begin(mode)` in `BeginTx` and cleared `cn.txnFinish` in `closeTxn`.
+
+## v0.2.3
+
+- Upgraded the read-only local status page (`aoci ui`) for accurate showcase metrics and faster refreshes:
+  - Added language-aware BPE token approximation (`ASCII ÷ 4 + non-ASCII × 1.1`) alongside the preserved AOCI governance budget estimate (`UTF-8 ÷ 3`) and split pure Code-to-Code **Token compression ratio** (primary) and **Line compression ratio** (secondary, plus average source lines per Entry) so cross-language indexes and enabled Database Volumes no longer distort code compression figures.
+  - Added full formal-asset line and byte totals (`Root + Meta + Code + Database`), `observe` file count context, per-repository read-only in-memory `sourceStats` caching (avoiding full source re-reads on unchanged files during periodic refreshes), and dynamic discovery of newly started `aoci mcp` repositories when `Discover` is enabled.
+  - Redesigned the page around four KPI cards, light/dark/auto theme switching, a prominent **Copy full index** button (copying the complete Overview body from any tab), line wrapping, debounced search, `Managed Scope` and `C9–C1` S-coverage bars, and always-expanded **Recommended input** cards including a one-click bilingual prompt to upgrade AOCI CLI and MCP to the latest official release.
+- Improved database evidence CLI usability and PostgreSQL verify diagnostics:
+  - `aoci database evidence bundle --object database://<source>/<namespace>/<table>` now infers `--source` automatically from a canonical `database://` reference when `--source` is omitted while preserving `database_source_required` for non-canonical inputs.
+  - Clarified PostgreSQL `database verify` guidance in both `en-US` and `zh-CN` to retry the drop when a failed `DROP INDEX CONCURRENTLY` leaves an invalid index behind (#275).
+
+## v0.2.2
+
+- Hardened symlink, path, and shell boundaries across host integration,
+  initialization, runtime assets, cognition loading, E-scale line counting, and
+  Windows command quoting:
+  - `aoci init` and host installers now reject symlinked or non-regular
+    `AGENTS.md`, `.gitignore`, `.codex/config.toml`, Antigravity workspace
+    plugin targets, and other host targets before reading or writing; malformed
+    or `null`-typed `mcpServers`/`hooks` JSON and non-ENOENT read errors fail
+    closed instead of panicking or silently overwriting.
+  - `.aoci/` runtime directories and files (`ledger.jsonl`, `verify-history.jsonl`,
+    `curation.json`, `config.json`, `baseline.json`, and index lock creation)
+    are verified inside the repository root without following symlinks; curation
+    backups are written mode `0600`; per-user atomic CAS lock directories verify
+    ownership and fall back to the user cache directory when squatted.
+  - Formal cognition loading, E-scale source line counting, and `ui` coverage
+    counting open files through component-level no-follow regular-file checks
+    (`OpenRegularFileInRoot` / `CountFileLinesInRoot`), refusing FIFOs, device
+    nodes, and out-of-repository symlinks; `parseCodeVolume` rejects unsafe code
+    object paths and `ParseProjectedRoot` validates the line-1 layout marker.
+  - Windows shell quoting in volume governance and `aoci doctor` now uses
+    PowerShell single-quoted verbatim escaping covering all single-quote
+    codepoints; `hostInteractionCommand` rejects control characters (`\r`, `\n`,
+    `\x00`), and POSIX literal backslashes are preserved in Guide paths.
+- Hardened concurrency, lock-reclaim, batch editing, snapshot reuse, and
+  read-only side-effect boundaries:
+  - Stale index-lock reclamation in `internal/fs/lock.go` now serializes through
+    an exclusive `.reclaim` coordinator gate to close the cross-process reclaim
+    TOCTOU race.
+  - `index.BatchEditor` now re-resolves relative paths and rebuilds lookup maps
+    after empty-section pruning, rolls back in-memory state on failed mutating
+    operations, and keeps duplicate `#`-named and new-section inserts synchronized.
+  - Post-Apply alignment snapshot reuse now verifies every business source file
+    in the committed snapshot against disk (regular file, unchanged digest/size)
+    without running Git, forcing a fresh live scan if any concurrent external
+    source edit occurred between commit and alignment.
+  - `baseline.FingerprintCache` write suppression is now atomic and re-entrant,
+    and read-only `engine.Repository.Governance()` and `aoci status` keep cache
+    writes disabled.
+- Fixed transaction recovery deadlocks, cross-surface recovery, and protocol
+  state-machine edge cases:
+  - Archived Entries batch recovery receipts under `history/` are now bound only
+    for idempotent postimage replay and never mistaken for active in-flight
+    recovery after a revert.
+  - `databasebootstrap` and `bootstrapapply`/`migrationapply` rollbacks are now
+    idempotent when rollback artifacts already exist, and `Resume` refuses to
+    republish over a recorded rollback.
+  - `aoci config set locale` no longer treats no-op participants as publish-order
+    violations when repairing `root_locale_mismatch`.
+  - Cross-surface recovery ledger matching (`EnsureLedgerForRecovery`) handles
+    `agent` vs `human` source differences without wedging recovery; failed
+    zero-write `onboarding.Apply` restores session state so `Abort` succeeds.
+  - `aoci_rules` and Maintain authoring contracts now honor the repository's
+    live configured `cfg.Locale` rather than stale startup process locale;
+    v2 `entry_field_budget_exceeded` findings are deduplicated when already
+    covered by a structural `fras_*_too_long` finding; `aoci init --agent
+    antigravity` prints `--agent antigravity --json` for the Guide command.
+  - Fixed mixed zero-write Code + Database parallel sibling guard refresh,
+    `scope=database` Maintain inclusion of v2 `database://` budget violations,
+    Overview capacity-tracking eviction of active delivery chains, delta
+    delivery fallback when retention fails, `.git` gitfile target verification,
+    SQLite path traversal/UNC/symlink checks, canonical database ref encoding
+    for escaped segments, the 1 MiB single-table Evidence ceiling, Legacy
+    `curation_exclude` matching, `scope rule` pattern-kind normalization,
+    release manifest dirty/downgrade guards, UTF-8 BOM handling in `DetectLocale`
+    and `RelocateSectionRoots`, `foo[bar]:baz.go` / bare-`\r` entry validation,
+    multi-digit `S10:` quota parsing, `config.local.json` `index_path`
+    protection, and `internal/ui` registry/cmdline bounds.
+- Hardened the carried `openGauss-connector-go-pq` v1.0.8 patch: `errRecover`
+  converts `runtime.Error` panics into driver errors, password redaction covers
+  query strings / `opengauss://` URLs / spaced `=`, failed cancellation applies
+  a grace deadline even without a context deadline, and `recvMessage` reads
+  incrementally instead of pre-allocating up to 1 GiB. Updated canonical patch
+  and provenance hashes.
+- Added Antigravity to the host integration tables and examples in `README.md`
+  and `README.zh-CN.md`.
+
+## v0.2.1
+
+- Added first-class Antigravity host integration (`aoci init --agent antigravity`):
+  writes a workspace plugin under `.agents/plugins/aoci/{plugin.json,mcp_config.json}`
+  with short plugin/server names (`aoci`/`aoci`) respecting Antigravity's 64-char
+  qualified MCP tool-name limit, guards against symlinked targets, keeps the
+  plugin files out of Git and Managed Scope before the first scan, sets
+  `overview_delivery.chunk_tokens=12000` on new configurations, and wires
+  detection, `aoci doctor` binary-binding checks, and the local status page.
+- Added additive Overview chunk-receipt ergonomics without changing formal body
+  bytes or `overview-chunk-receipt/v1`: the final Chunk (`completed=true`) now
+  repeats `body_sha256`, `body_utf8_bytes`, `entry_count`, and
+  `estimated_tokens` alongside the Challenge metadata so Hosts need not scroll
+  back to Chunk 1 before confirming and attesting, and full-delivery Chunks now
+  carry optional bounded `section_ordinals` (`section`, `first_ordinal`,
+  `last_ordinal`, up to 64 sections per Chunk, omitted on deltas) derived from
+  the exact formal Entry sequence.
+- Added a single-parse `index.BatchEditor` for Code batch planning, parallel
+  sibling reprojection, and parallel replay (`codebatch.Replay`), replacing
+  per-entry full-document re-parses and re-joins with one parse and one
+  assembly per batch (byte-for-byte identical output). On a 24,000-entry Code
+  Volume with 47 edits this cuts batch editing from ~4.3 s / 2.45 GB allocated
+  to ~61 ms / 36 MB (~70x faster; Refs #224).
+- Reduced `aoci_update_entry` to a single locked inventory pass across create,
+  update, mixed create+update, and Baseline-only Code batches (including
+  parallel siblings and final aligned batches carrying `terminal_proof`):
+  pre-lock inventory is now deferred to the locked prewrite check for update
+  batches as well, post-baseline verification no longer repeats the inventory
+  scan on Baseline-only reconciliations, and post-write alignment and
+  `terminal_proof` reuse the locked commit's validated managed state whenever
+  Root, Meta, Volume, Baseline, configuration, and Curation digests remain
+  unchanged under the alignment lock (falling back to a fresh scan on any
+  concurrent change). On a 50-child-repository container this cuts Git
+  subprocess starts per aligned update batch by 75% (from four inventory passes
+  to one; Refs #224).
+- Safe Inventory and the Git ignore probe no longer follow symbolic-link (or
+  unsafe platform-object) `.git` entries into external directories: root
+  repositories, non-Git container children, and recursed submodules now require
+  `.git` to be a real directory or a regular gitfile (preserving `git worktree`
+  and `git submodule` support) and fail closed with
+  `safe_inventory_git_boundary_unavailable` without invoking Git.
+- Untracked files written into policy-excluded directories (even when not
+  ignored by Git) between a Scope Change preview and `Apply` no longer
+  invalidate the approved replay envelope with `managed_scope_replay_mismatch`.
+- `aoci doctor` now reports stray or reversed `<!-- aoci:end -->` markers in
+  `AGENTS.md` using the same pairing rule as `aoci init`, and the expanded
+  child-repository `.git` identity check primes `os.SameFile` before running
+  Git queries so directory-form `.git` replacements on Windows are caught.
+- Clarified the spilled-output guidance in `aoci_rules`, `aoci_overview`,
+  `AGENTS.md`, and `docs/overview-delivery.md` so it states that only the final
+  Chunk carries the body-end marker and that `next_cursor` is submitted as
+  `cursor`.
+- With `recurse_submodules` on, an issued Code batch no longer publishes files
+  from a submodule that lost its `.git` while its sources stayed on disk.
+  Before writing, the batch checks that every target still holds the Index
+  role, using the assessment it already runs, so no extra inventory scan is
+  added; otherwise it stops with zero writes and asks for a fresh
+  `aoci_maintain`.
+- With `recurse_submodules` on, a single-Entry update that does not come from
+  an issued batch (`aoci_update_entry` with `path`, `new_entry`, and
+  `source_sha256`, or `aoci update-entry`) no longer writes a file whose
+  submodule lost its `.git`. It now makes the same check under the write lock
+  as an issued batch and stops with zero writes, asking for a fresh
+  `aoci_maintain`; an update that would only move the Baseline is refused
+  before the Baseline is touched. The inventory also checks, before it
+  returns, that each child repository's `.git` is still the same file it
+  expanded, so a `.git` that disappears or is swapped for another during the
+  scan stops the write instead of being trusted.
+- A Code batch that only creates new Entries (including create-only parallel
+  sibling batches) no longer walks every child repository before taking the
+  write lock; the inventory is deferred to the locked check that runs before
+  anything is written. On a container of 50 child repositories this removed about a third
+  of the git processes a write started (#263, thanks @dayebishouji). Updates,
+  removals, mixed batches, previews, and recovery keep the earlier check.
+- Two sessions that submitted the same parallel sibling batch at once with
+  different Entry text no longer overwrite each other. The second used to
+  replace the first one's Entries and then stop, leaving a recovery intent
+  behind. Each sibling now checks under the write lock whether it was already
+  applied: different text is refused with zero writes and a hint to run
+  `aoci_maintain` again, and an identical resubmission returns without
+  writing. Crash recovery of a sibling is stricter too: it records the batch
+  as applied only after replaying the plan proves it, refuses to finish over a
+  damaged applied record, and still closes when the plan was replaced, so the
+  remaining siblings can be replanned.
+- New repositories get one length table for Entry fields, chosen by the
+  Entry's C level and counted in both characters and UTF-8 bytes: `F` C9-8
+  160/320, C7-5 120/240, C4-1 80/160; `R` C9 360/542, C8 360/422, C7-5
+  272/272, C4-1 152/152; `S` C9-8 600/1200, C7-4 200/400, C3-1 50/100; `A`
+  stays at 400 characters and 6 items. It is stored as
+  `cognition-budget-policy/v2` in `.aoci/config.json`, the starter Meta no
+  longer carries an `#S quota:` line, and the authoring contract shows the
+  table. Existing repositories keep their saved policy and identity, so
+  upgrading asks for no Scope Change. A repository created with v2 needs this
+  version or newer on every machine that works on it. Moving an existing
+  repository to v2 while some Entries are too long: `scope activate` suggests
+  switching to `observe`, shortening them with `cognition_optimization`, then
+  turning `enforce` back on.
+- An Entry longer than its repository's limits (in an existing repository,
+  `F` over 160 characters, `R` over 360, or `S` over the Meta quota) no longer
+  stops the whole index from loading. `verify` and `check` now report it as
+  `fras_f_too_long`, `fras_r_too_long`, or `fras_s_too_long` and fail with
+  exit code 1 instead of 3, and `aoci_maintain` hands out that Entry for
+  rewriting instead of answering `index_invalid`; this works for Database
+  Entries too, including `aoci_maintain` with `scope=database`. Repositories
+  without such Entries behave exactly as in 0.2.0. Bootstrap and migration
+  plans are checked against the same limits.
+- SQLite now collects a table whose name only looks like the reserved
+  `sqlite_` prefix, such as `SQLİTE_orders` with a dotted capital I. SQLite
+  reserves the prefix in ASCII letters only, but AOCI compared it with Unicode
+  lowercasing and dropped the table from the snapshot (#265, thanks
+  @dayebishouji). The first capture after the upgrade adds that table as drift.
+- SQLite index names keep their catalog spelling, including leading and
+  trailing spaces. AOCI used to trim them, so `"ix "` was saved as `ix`, and a
+  table with both `"ix"` and `"ix "` could not be captured at all (#267,
+  thanks @dayebishouji). Saved Evidence still loads with the same digest; a
+  fresh capture of an affected index reports drift once.
+- PostgreSQL keeps CRLF inside the literals of index predicates, index
+  expressions, partition keys, partition bounds, and generated column
+  expressions, as it already did for column defaults and CHECK constraints;
+  openGauss does the same for index predicates and generated column
+  expressions (#262, #264, thanks @dayebishouji). Saved Evidence still loads with the same digest; the first
+  capture of an affected object reports drift once.
+- MySQL keeps internal CRLF bytes in generated column expressions, CHECK
+  clauses, index expressions, partition expressions, and partition
+  descriptions, as it already did for `COLUMN_DEFAULT`. Saved Evidence still
+  loads with the same digest; the first capture of an affected object reports
+  drift once, and a 0.2.0 binary rejects newly saved Evidence carrying newly
+  preserved CRLF in those fields.
+- PostgreSQL Evidence no longer depends on the reader's session settings for
+  time zone, date style, and interval style. Every capture now runs with
+  `TimeZone` `UTC`, `DateStyle` `ISO, MDY`, and `IntervalStyle` `postgres`,
+  so two readers with different role settings save the same bytes for
+  temporal defaults (#266, thanks @dayebishouji). If an earlier snapshot was
+  taken under other settings, the first capture reports drift once.
+- PostgreSQL Evidence also pins `bytea_output` (`hex`), `extra_float_digits`
+  (`1`), `standard_conforming_strings` (`on`), `quote_all_identifiers`
+  (`off`), and `lc_monetary` (`C`) locally for the read-only catalog
+  transaction, and openGauss pins the same nine settings (with
+  `extra_float_digits` at openGauss's default `0`) in both A and PG
+  compatibility modes (Refs #271). Two readers with different role or database
+  defaults now save the same bytes for binary, floating-point, escaped-string,
+  monetary, and identifier-heavy catalog expressions; if an earlier snapshot
+  was captured under other settings, the first capture reports drift once.
+- PostgreSQL index Evidence records two settings it used to miss, so changing
+  either one now shows up as index drift: `nulls_not_distinct: true` for a
+  unique index or constraint declared `NULLS NOT DISTINCT` (PostgreSQL 15 and
+  later, #268), and `nulls_first` on an index key whose NULL order differs
+  from the default for its direction (#269, thanks @dayebishouji for both).
+  Both fields are optional and omitted in the default case, so Evidence without
+  them keeps its digest; Evidence v1 keeps its version.
+- PostgreSQL `database snapshot` and `database verify` now stop when an index
+  on a selected table is invalid, not yet ready, or being dropped, instead of
+  saving it as if it were a working index. This happens while a concurrent
+  `CREATE`, `REINDEX`, or `DROP INDEX` is running, after one of them fails, or
+  while a partitioned index is missing partition attachments. The command
+  reports `database_unsupported_catalog_feature`, keeps the saved snapshot and
+  baseline unchanged, and the human `database verify` output names the table
+  and index and says how to clear it (#270, thanks @dayebishouji).
+- A 0.2.0 binary rejects newly saved Evidence that carries SQLite index names
+  with leading or trailing spaces (#267), newly preserved CRLF in PostgreSQL,
+  openGauss, or MySQL expressions (#262, #264), or PostgreSQL's
+  `nulls_not_distinct` and `nulls_first` fields (#268, #269); upgrade every
+  machine that reads an affected source before capturing it again. Snapshots
+  that only add newly admitted non-ASCII `sqlite_`-like SQLite tables (#265) or
+  reflect pinned reader session settings (#266, #271) remain readable by 0.2.0.
+- Several conversations sharing one `aoci mcp` process no longer lock each
+  other out of Overview. When one conversation declared `context_compaction`
+  while another was reading chunks, AOCI blamed the reader as a Host that had
+  run out of room, answered every later reload with `capacity_stop`, and never
+  cleared the verdict. Now each conversation keeps its own reload state,
+  verdict, and cognition receipt: what one conversation does no longer stops,
+  clears, or vouches for another, and a closed conversation's state is freed
+  without handing its receipt to anyone else. A blamed conversation that keeps
+  reading in order past the chunk it was blamed at gets the verdict withdrawn.
+  A chain that started before the compaction still cannot confirm or attest
+  cognition; reading a fresh ordinary Overview gives a reliable receipt. A Host
+  that really runs out of room is still stopped after a bounded number of
+  tries. Ordinary `overview` Ledger rows also record `refresh_event_id`.
+- An incremental Overview (`delta_since`) now looks only at the calling
+  conversation's own cognition receipt. Before, when several conversations
+  shared one `aoci mcp` process, one conversation whose cognition was no longer
+  reliable could borrow another's reliable receipt and be sent only the changes,
+  and a failed attestation in one conversation could push another back to a
+  full delivery. A failed full attestation also now marks that conversation's
+  delta base unreliable until a full attestation passes again; a passing
+  attestation of only part of the index (for example `scope=database`) no
+  longer restores it.
+- One server tracks reload state for up to 64 conversations at once and never
+  drops a live one to make room. A further conversation that declares
+  `context_compaction` while all 64 are live gets a conservative stop with the
+  new reason `server_capacity_tracking_saturated` instead of
+  `host_context_capacity_exceeded`, and its task continues from source the same
+  way. Once a slot is free, that conversation's next compaction reload is
+  tracked normally, and a complete Overview it proves clears the stop. `aoci_rules`, the `aoci_overview` description, and the Codex
+  compaction hook now tell the two reasons apart. The `AGENTS.md` block and the
+  Codex compaction prompt that `aoci init` writes into repositories still
+  describe the stop only as running out of room; they are left unchanged so
+  installed blocks do not drift, and the instruction they give is the same for
+  both reasons.
+
 ## v0.2.0
 
 AOCI-CODE 0.2.0 promotes `v0.2.0-rc16` to the stable release and sums up the

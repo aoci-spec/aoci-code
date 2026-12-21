@@ -708,6 +708,174 @@ def group_a():
            "damaged delivery-id segment exempts ev2; fault-free ev3 still stops"
            if not a11_failed else f"failed={a11_failed} bad={bad_id_text[:80]} ev2={ev2_a11_text[:80]} ev3={ev3_a11_text[:80]}")
 
+    # A12: multi-conversation shared stdio MCP session — conversation A starts a
+    # compaction reload and reads chunk 2, conversation B declares a fresh
+    # context_compaction on the same session (getting capacity_stop without
+    # superseding A), and A continues its chain in order to completion.
+    # Continuing the blamed chain retracts the false capacity verdict BEFORE any
+    # confirmation is submitted; the pre-compaction chain's own confirmation is
+    # still rejected as incomplete/stale; a fresh ordinary full Overview in the
+    # current generation delivers, confirms, closes the armed attempt, and
+    # unblocks B's next compaction reload.
+    s = Session(REAL)
+    a12_ch1_text, a12_ch1_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a12-conv-a-1"}))
+    a12_ch1, _ = meta_and_body(a12_ch1_text)
+    a12_cur = (a12_ch1 or {}).get("next_cursor") or ""
+    a12_ch2_text, a12_ch2_err = text_of(s.call("aoci_overview", {"cursor": a12_cur})) if a12_cur else ("", True)
+    a12_ch2, _ = meta_and_body(a12_ch2_text) if not a12_ch2_err else (None, None)
+    a12_stop_text, a12_stop_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a12-conv-b-1"}))
+    a12_stop = parse_kv(a12_stop_text)
+    a12_chk_before_text, a12_chk_before_err = text_of(s.call("aoci_overview", {"check_only": True}))
+    a12_chk_before = jload(a12_chk_before_text) if not a12_chk_before_err else {}
+    a12_cap_before = a12_chk_before.get("host_capacity") or {}
+    a12_last = a12_ch2 or {}
+    a12_drain_err = False
+    a12_hops = 0
+    while a12_last.get("continuation_required") and a12_hops < 128:
+        nt, nt_err = text_of(s.call("aoci_overview", {"cursor": a12_last["next_cursor"]}))
+        nm, _ = meta_and_body(nt)
+        if nt_err or not nm:
+            a12_drain_err = True
+            break
+        a12_last = nm
+        a12_hops += 1
+    # Check capacity state BEFORE any confirmation or fresh delivery!
+    a12_chk_after_text, a12_chk_after_err = text_of(s.call("aoci_overview", {"check_only": True}))
+    a12_chk_after = jload(a12_chk_after_text) if not a12_chk_after_err else {}
+    a12_cap_after = a12_chk_after.get("host_capacity") or {}
+    a12_old_confirm_text, a12_old_confirm_err = text_of(s.call("aoci_overview", {
+        "host_delivery_confirmation": {
+            "version": "overview-delivery-receipt/v1",
+            "body_sha256": (a12_ch1 or {}).get("body_sha256", ""),
+            "body_bytes": int((a12_ch1 or {}).get("body_utf8_bytes") or 0),
+            "end_marker_observed": True,
+        }
+    }))
+    a12_old_confirm = parse_kv(a12_old_confirm_text)
+    # Fresh ordinary Overview in the current generation delivers and confirms cleanly.
+    a12_fresh_text, a12_fresh_err = text_of(s.call("aoci_overview", {}))
+    a12_fresh, _ = meta_and_body(a12_fresh_text)
+    a12_fresh_last = a12_fresh or {}
+    a12_fresh_drain_err = False
+    a12_fresh_hops = 0
+    while a12_fresh_last.get("continuation_required") and a12_fresh_hops < 128:
+        nt, nt_err = text_of(s.call("aoci_overview", {"cursor": a12_fresh_last["next_cursor"]}))
+        nm, _ = meta_and_body(nt)
+        if nt_err or not nm:
+            a12_fresh_drain_err = True
+            break
+        a12_fresh_last = nm
+        a12_fresh_hops += 1
+    a12_fresh_confirm_text, a12_fresh_confirm_err = text_of(s.call("aoci_overview", {
+        "host_delivery_confirmation": {
+            "version": "overview-delivery-receipt/v1",
+            "body_sha256": (a12_fresh or {}).get("body_sha256", ""),
+            "body_bytes": int((a12_fresh or {}).get("body_utf8_bytes") or 0),
+            "end_marker_observed": True,
+        }
+    }))
+    a12_fresh_confirm = parse_kv(a12_fresh_confirm_text)
+    a12_next_text, a12_next_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a12-conv-b-2"}))
+    a12_next, _ = meta_and_body(a12_next_text)
+    s.close()
+    a12_checks = {
+        "a_started_and_chunk2": not a12_ch1_err and not a12_ch2_err and (a12_ch1 or {}).get("chunk_index") == 1
+                                and (a12_ch2 or {}).get("chunk_index") == 2 and (a12_ch2 or {}).get("continuation_required") is True,
+        "b_initially_stops_at_chunk2": not a12_stop_err and a12_stop.get("delivery_mode") == "capacity_stop"
+                                       and a12_stop.get("interrupted_chunks_served") == 2,
+        "verdict_active_before_resume": not a12_chk_before_err and a12_cap_before.get("verdict") is True
+                                        and a12_cap_before.get("compaction_reload") == "capacity_stop",
+        "a_drains_to_completion": not a12_drain_err and a12_last.get("completed") is True,
+        "verdict_revoked_before_confirmation": not a12_chk_after_err and a12_cap_after.get("verdict") is False
+                                               and a12_cap_after.get("compaction_reload") == "deliver",
+        "pre_compaction_chain_confirmation_rejected": not a12_old_confirm_err
+                                                      and a12_old_confirm.get("host_delivery_status") == "host_delivery_incomplete"
+                                                      and a12_old_confirm.get("server_delivery_complete") is False,
+        "fresh_ordinary_delivery_confirms": not a12_fresh_err and not a12_fresh_drain_err and not a12_fresh_confirm_err
+                                            and a12_fresh_last.get("completed") is True
+                                            and a12_fresh_confirm.get("host_delivery_status") == "host_delivery_confirmed"
+                                            and a12_fresh_confirm.get("server_delivery_complete") is True,
+        "b_next_compaction_delivers": not a12_next_err and a12_next is not None
+                                      and a12_next.get("chunk_index") == 1 and a12_next.get("delivery_mode") == "chunked_full",
+    }
+    a12_failed = [name for name, ok in a12_checks.items() if not ok]
+    record(g, "A12.interleaved-multisession-compaction-revokes-false-capacity-stop", "PASS" if not a12_failed else "FAIL",
+           "in-order continuation revokes verdict before confirmation; pre-compaction proof stays rejected; fresh delivery confirms and unblocks next compaction"
+           if not a12_failed else f"failed={a12_failed} cap_after={a12_cap_after} old_confirm={a12_old_confirm_text[:80]} next={a12_next_text[:80]}")
+
+    # A13: Path A — after conversation A drains the pre-compaction chain
+    # (retracting B's false verdict while compactionAttempt stays armed) and
+    # starts a fresh ordinary full Overview (chain2), chain2 takes over the
+    # armed attempt. When conversation C declares compaction after chain2 chunk
+    # 1, capacity_stop blames chain2 at chunk 1 (not the superseded old chain);
+    # when A drains chain2 chunks 2..N, check_only reports verdict=False /
+    # deliver; and without proof, a subsequent compaction stops at chain2 N/N.
+    s = Session(REAL)
+    a13_ch1_text, a13_ch1_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a13-conv-a-1"}))
+    a13_ch1, _ = meta_and_body(a13_ch1_text)
+    a13_count = int((a13_ch1 or {}).get("chunk_count") or 0)
+    a13_last = a13_ch1 or {}
+    a13_pre_err = False
+    while a13_last.get("continuation_required") and int(a13_last.get("chunk_index") or 0) < a13_count - 1:
+        nt, nt_err = text_of(s.call("aoci_overview", {"cursor": a13_last["next_cursor"]}))
+        nm, _ = meta_and_body(nt)
+        if nt_err or not nm:
+            a13_pre_err = True
+            break
+        a13_last = nm
+    a13_stop_b_text, a13_stop_b_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a13-conv-b-1"}))
+    a13_stop_b = parse_kv(a13_stop_b_text)
+    a13_old_chain_id = a13_stop_b.get("interrupted_delivery_chain_id") or ""
+    a13_fin_text, a13_fin_err = text_of(s.call("aoci_overview", {"cursor": a13_last.get("next_cursor") or ""}))
+    a13_fin, _ = meta_and_body(a13_fin_text)
+    # Fresh ordinary full Overview (chain2 chunk 1) takes over the armed attempt.
+    a13_new1_text, a13_new1_err = text_of(s.call("aoci_overview", {}))
+    a13_new1, _ = meta_and_body(a13_new1_text)
+    # Conversation C compacts after chain2 chunk 1 -> must blame chain2 at chunk 1.
+    a13_stop_c_text, a13_stop_c_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a13-conv-c-1"}))
+    a13_stop_c = parse_kv(a13_stop_c_text)
+    a13_new_chain_id = a13_stop_c.get("interrupted_delivery_chain_id") or ""
+    # Conversation A drains chain2 chunks 2..N without proof -> retracts C's verdict.
+    a13_new_last = a13_new1 or {}
+    a13_new_drain_err = False
+    a13_new_hops = 0
+    while a13_new_last.get("continuation_required") and a13_new_hops < 128:
+        nt, nt_err = text_of(s.call("aoci_overview", {"cursor": a13_new_last["next_cursor"]}))
+        nm, _ = meta_and_body(nt)
+        if nt_err or not nm:
+            a13_new_drain_err = True
+            break
+        a13_new_last = nm
+        a13_new_hops += 1
+    a13_chk_text, a13_chk_err = text_of(s.call("aoci_overview", {"check_only": True}))
+    a13_chk = jload(a13_chk_text) if not a13_chk_err else {}
+    a13_cap = a13_chk.get("host_capacity") or {}
+    # Without proof, next compaction still stops at chain2's final chunk N/N.
+    a13_stop_d_text, a13_stop_d_err = text_of(s.call("aoci_overview", {"refresh_reasons": COMPACTION, "refresh_event_id": "a13-conv-d-1"}))
+    a13_stop_d = parse_kv(a13_stop_d_text)
+    s.close()
+    a13_checks = {
+        "setup_at_least_3_chunks": not a13_ch1_err and not a13_pre_err and a13_count >= 3,
+        "b_stops_at_penultimate": not a13_stop_b_err and a13_stop_b.get("delivery_mode") == "capacity_stop"
+                                  and a13_stop_b.get("interrupted_chunks_served") == a13_count - 1 and bool(a13_old_chain_id),
+        "a_finishes_old_chain": not a13_fin_err and (a13_fin or {}).get("completed") is True,
+        "a_starts_fresh_chain2": not a13_new1_err and (a13_new1 or {}).get("chunk_index") == 1
+                                 and (a13_new1 or {}).get("continuation_required") is True,
+        "c_blames_new_chain_at_chunk1": not a13_stop_c_err and a13_stop_c.get("delivery_mode") == "capacity_stop"
+                                        and a13_stop_c.get("interrupted_chunks_served") == 1
+                                        and bool(a13_new_chain_id) and a13_new_chain_id != a13_old_chain_id,
+        "a_drains_chain2_and_revokes_verdict": not a13_new_drain_err and a13_new_last.get("completed") is True
+                                               and not a13_chk_err and a13_cap.get("verdict") is False
+                                               and a13_cap.get("compaction_reload") == "deliver",
+        "unproved_chain2_still_stops_at_final": not a13_stop_d_err and a13_stop_d.get("delivery_mode") == "capacity_stop"
+                                                and a13_stop_d.get("interrupted_chunks_served") == a13_count
+                                                and a13_stop_d.get("interrupted_delivery_chain_id") == a13_new_chain_id,
+    }
+    a13_failed = [name for name, ok in a13_checks.items() if not ok]
+    record(g, "A13.ordinary-reread-takes-over-armed-compaction-attempt", "PASS" if not a13_failed else "FAIL",
+           "fresh ordinary reread takes over armed attempt; C blames new chain chunk 1; drain revokes verdict; unproved chain stops at final"
+           if not a13_failed else f"failed={a13_failed} stop_c={a13_stop_c} cap={a13_cap} stop_d={a13_stop_d}")
+
 # ================================================================ GROUP B (+A5)
 def group_b():
     """Write lifecycle on a 160-file fixture: establish, stale refresh, repair
@@ -754,6 +922,146 @@ def group_b():
             record("A", "A5.chunk-tokens-change", "PASS" if is_rejection(t, err) else "FAIL", t[:150])
             cli(fx, "config", "set", "overview_delivery.chunk_tokens", "8000")
         sc.close()
+
+    # A14: Path B — after A finishes the pre-compaction chain (retracting B's
+    # false verdict while compactionAttempt stays armed) and another session
+    # updates the index (changing ScopeIdentity while keeping fx aligned), A
+    # runs an ordinary full Overview, drains it, and submits only
+    # host_delivery_confirmation; the taken-over attempt closes so the next
+    # compaction delivers normally instead of capacity_stop blaming old chain1.
+    rc14, _, out14, _ = cli(fx, "config", "set", "overview_delivery.chunk_tokens", "4000")
+    if rc14 != 0:
+        record("A", "A14.index-change-ordinary-reread-host-confirmation-closes-attempt", "FAIL", out14[:150])
+    else:
+        s14 = Session(fx)
+        a14_ch1_text, a14_ch1_err = text_of(s14.call("aoci_overview", {"refresh_reasons": ["context_compaction"], "refresh_event_id": "a14-conv-a-1"}))
+        a14_ch1, _ = meta_and_body(a14_ch1_text)
+        a14_old_sha = (a14_ch1 or {}).get("index_sha256") or ""
+        a14_count = int((a14_ch1 or {}).get("chunk_count") or 0)
+        a14_last = a14_ch1 or {}
+        a14_pre_err = False
+        while a14_last.get("continuation_required") and int(a14_last.get("chunk_index") or 0) < a14_count - 1:
+            nt, nt_err = text_of(s14.call("aoci_overview", {"cursor": a14_last["next_cursor"]}))
+            nm, _ = meta_and_body(nt)
+            if nt_err or not nm:
+                a14_pre_err = True
+                break
+            a14_last = nm
+        a14_stop_b_text, a14_stop_b_err = text_of(s14.call("aoci_overview", {"refresh_reasons": ["context_compaction"], "refresh_event_id": "a14-conv-b-1"}))
+        a14_stop_b = parse_kv(a14_stop_b_text)
+        a14_fin_text, a14_fin_err = text_of(s14.call("aoci_overview", {"cursor": a14_last.get("next_cursor") or ""}))
+        a14_fin, _ = meta_and_body(a14_fin_text)
+        # Another session updates an entry while keeping fx governance-aligned.
+        a14_write_status = land_write(fx, "f050.go", "updated semantic summary for path b capacity takeover regression check")
+        a14_al, _ = fixture_aligned(fx)
+        # Conversation A runs ordinary full Overview on the updated index and submits host confirmation only.
+        a14_new1_text, a14_new1_err = text_of(s14.call("aoci_overview", {}))
+        a14_new1, _ = meta_and_body(a14_new1_text)
+        a14_new_sha = (a14_new1 or {}).get("index_sha256") or ""
+        a14_new_last = a14_new1 or {}
+        a14_new_drain_err = False
+        a14_new_hops = 0
+        while a14_new_last.get("continuation_required") and a14_new_hops < 128:
+            nt, nt_err = text_of(s14.call("aoci_overview", {"cursor": a14_new_last["next_cursor"]}))
+            nm, _ = meta_and_body(nt)
+            if nt_err or not nm:
+                a14_new_drain_err = True
+                break
+            a14_new_last = nm
+            a14_new_hops += 1
+        a14_confirm_text, a14_confirm_err = text_of(s14.call("aoci_overview", {
+            "host_delivery_confirmation": {
+                "version": "overview-delivery-receipt/v1",
+                "body_sha256": (a14_new1 or {}).get("body_sha256", ""),
+                "body_bytes": int((a14_new1 or {}).get("body_utf8_bytes") or 0),
+                "end_marker_observed": True,
+            }
+        }))
+        a14_confirm = parse_kv(a14_confirm_text)
+        a14_next_text, a14_next_err = text_of(s14.call("aoci_overview", {"refresh_reasons": ["context_compaction"], "refresh_event_id": "a14-conv-c-1"}))
+        a14_next, _ = meta_and_body(a14_next_text)
+        s14.close()
+        cli(fx, "config", "set", "overview_delivery.chunk_tokens", "8000")
+        a14_checks = {
+            "setup_chunked": not a14_ch1_err and not a14_pre_err and a14_count >= 2 and bool(a14_old_sha),
+            "b_stopped": not a14_stop_b_err and a14_stop_b.get("delivery_mode") == "capacity_stop",
+            "a_finished_old": not a14_fin_err and (a14_fin or {}).get("completed") is True,
+            "index_updated_and_aligned": a14_write_status == "applied" and a14_al,
+            "scope_identity_changed": not a14_new1_err and bool(a14_new_sha) and a14_new_sha != a14_old_sha,
+            "fresh_host_confirmed": not a14_new_drain_err and not a14_confirm_err and a14_new_last.get("completed") is True
+                                    and a14_confirm.get("host_delivery_status") == "host_delivery_confirmed"
+                                    and a14_confirm.get("server_delivery_complete") is True,
+            "next_compaction_delivers": not a14_next_err and a14_next is not None
+                                        and a14_next.get("chunk_index") == 1 and a14_next.get("delivery_mode") == "chunked_full",
+        }
+        a14_failed = [name for name, ok in a14_checks.items() if not ok]
+        record("A", "A14.index-change-ordinary-reread-host-confirmation-closes-attempt", "PASS" if not a14_failed else "FAIL",
+               "index-changed ordinary reread takes over armed attempt; host confirmation closes it and unblocks next compaction"
+               if not a14_failed else f"failed={a14_failed} confirm={a14_confirm_text[:80]} next={a14_next_text[:100]}")
+
+        # A15: on the governance-aligned fixture fx (so recordAttestedDelivery is
+        # eligible), a scoped proof (scope=meta with host_delivery_confirmation
+        # and model_cognition_attestation) must NOT close an armed full-scope
+        # compaction attempt kept open after in-order continuation retracted a
+        # false verdict; the next full compaction must still capacity_stop on
+        # the original chain at chunk 2.
+        cli(fx, "config", "set", "overview_delivery.chunk_tokens", "4000")
+        s15 = Session(fx)
+        a15_ch1_text, a15_ch1_err = text_of(s15.call("aoci_overview", {"refresh_reasons": ["context_compaction"], "refresh_event_id": "a15-ev1"}))
+        a15_ch1, _ = meta_and_body(a15_ch1_text)
+        a15_stop1_text, a15_stop1_err = text_of(s15.call("aoci_overview", {"refresh_reasons": ["context_compaction"], "refresh_event_id": "a15-ev2"}))
+        a15_stop1 = parse_kv(a15_stop1_text)
+        a15_chain_id = a15_stop1.get("interrupted_delivery_chain_id") or ""
+        a15_ch2_text, a15_ch2_err = text_of(s15.call("aoci_overview", {"cursor": (a15_ch1 or {}).get("next_cursor") or ""}))
+        a15_ch2, _ = meta_and_body(a15_ch2_text)
+        a15_meta_text, a15_meta_err = text_of(s15.call("aoci_overview", {"scope": "meta"}))
+        a15_meta = parse_kv(a15_meta_text)
+        a15_meta_proof_text, a15_meta_proof_err = text_of(s15.call("aoci_overview", {
+            "scope": "meta",
+            "host_delivery_confirmation": {
+                "version": "overview-delivery-receipt/v1",
+                "body_sha256": a15_meta.get("body_sha256", ""),
+                "body_bytes": int(a15_meta.get("body_utf8_bytes") or 0),
+                "end_marker_observed": True,
+            },
+            "model_cognition_attestation": {
+                "version": "model-cognition-attestation/v1",
+                "index_sha256": a15_meta.get("challenge_index_sha256") or a15_meta.get("index_sha256", ""),
+                "entry_sequence_sha256": a15_meta.get("challenge_entry_sequence_sha256", ""),
+                "entry_count": int(a15_meta.get("entry_count") or 0),
+                "challenge_digest": a15_meta.get("challenge_digest", ""),
+                "reported_entry_count": int(a15_meta.get("entry_count") or 0),
+                "reported_estimated_tokens": int(a15_meta.get("estimated_tokens") or 0),
+                "coverage_percent": 100,
+                "system_mastery_percent": 50,
+                "confidence_percent": 50,
+                "truncation_detected": False,
+                "unseen_sections": [],
+                "uncertainty_reasons": [],
+                "challenge_answers": [],
+            },
+        }))
+        a15_meta_proof = parse_kv(a15_meta_proof_text)
+        a15_stop2_text, a15_stop2_err = text_of(s15.call("aoci_overview", {"refresh_reasons": ["context_compaction"], "refresh_event_id": "a15-ev3"}))
+        a15_stop2 = parse_kv(a15_stop2_text)
+        s15.close()
+        cli(fx, "config", "set", "overview_delivery.chunk_tokens", "8000")
+        a15_checks = {
+            "ch1_and_stop1": not a15_ch1_err and not a15_stop1_err and (a15_ch1 or {}).get("chunk_index") == 1
+                             and a15_stop1.get("delivery_mode") == "capacity_stop" and bool(a15_chain_id),
+            "ch2_served": not a15_ch2_err and (a15_ch2 or {}).get("chunk_index") == 2,
+            "meta_delivered_and_confirmed": not a15_meta_err and not a15_meta_proof_err
+                                            and a15_meta_proof.get("governance_aligned") is True
+                                            and a15_meta_proof.get("host_delivery_status") == "host_delivery_confirmed"
+                                            and a15_meta_proof.get("model_attestation") == "fail",
+            "next_compaction_still_stops": not a15_stop2_err and a15_stop2.get("delivery_mode") == "capacity_stop"
+                                           and a15_stop2.get("interrupted_delivery_chain_id") == a15_chain_id
+                                           and a15_stop2.get("interrupted_chunks_served") == 2,
+        }
+        a15_failed = [name for name, ok in a15_checks.items() if not ok]
+        record("A", "A15.scoped-proof-does-not-close-armed-full-compaction-attempt", "PASS" if not a15_failed else "FAIL",
+               "scoped meta confirmation+attestation on aligned fixture leaves armed full compaction attempt open so next compaction stops at chunk 2"
+               if not a15_failed else f"failed={a15_failed} meta_proof={a15_meta_proof} stop2={a15_stop2_text[:120]}")
 
     # B2: stale entry refresh with preserved semantics
     with open(os.path.join(fx, "pkg", "f001.go"), "a") as f:
@@ -3426,6 +3734,84 @@ def group_g_container():
            f"init={rc_init} scan={rc_scan} ignored={ignored.get('role')}/{ignored.get('git_status')} tracked={tracked.get('role')}/{tracked.get('git_status')} tool={tool.get('role')} child={'child_repositories' in summary}"[:200])
 
     group_g_batch_exclusions()
+    group_g_submodule_lost_dotgit()
+
+
+def group_g_submodule_lost_dotgit():
+    """Under recurse_submodules, removing a submodule's .git while leaving its
+    source files on disk drops those files from the Index role; an already-issued
+    Code batch must fail closed with zero writes and direct the caller to re-run
+    aoci_maintain, which then aligns without the unavailable submodule."""
+    g, name = "G", "G3.submodule-losing-dotgit-rejects-issued-batch"
+    d = os.path.join(WORK, "fx-submodule-dotgit")
+    origin = os.path.join(WORK, "fx-submodule-origin")
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.rmtree(origin, ignore_errors=True)
+    os.makedirs(origin, exist_ok=True)
+    with open(os.path.join(origin, "source.go"), "w", encoding="utf-8") as fh:
+        fh.write("package sub\nfunc Value() int { return 1 }\n")
+    sh(origin, "git", "init", "-q")
+    sh(origin, "git", "config", "user.email", "fixture@test.invalid")
+    sh(origin, "git", "config", "user.name", "fixture")
+    sh(origin, "git", "add", "-A")
+    sh(origin, "git", "commit", "-q", "-m", "init submodule")
+
+    os.makedirs(os.path.join(d, "pkg"), exist_ok=True)
+    with open(os.path.join(d, "pkg", "app.go"), "w", encoding="utf-8") as fh:
+        fh.write("package pkg\nfunc App() int { return 1 }\n")
+    sh(d, "git", "init", "-q")
+    sh(d, "git", "config", "user.email", "fixture@test.invalid")
+    sh(d, "git", "config", "user.name", "fixture")
+    sh(d, "git", "add", "-A")
+    sh(d, "git", "commit", "-q", "-m", "init superproject")
+    sh(d, "git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", origin, "sub")
+    sh(d, "git", "commit", "-q", "-m", "add submodule")
+
+    rc_i, _, out_i, err_i = cli(d, "init", "--locale", "en-US", "--agent=", "--hooks=false")
+    rc_c, _, out_c, err_c = cli(d, "config", "set", "recurse_submodules", "true")
+    rc_s, _, out_s, err_s = cli(d, "scan")
+    if rc_i != 0 or rc_c != 0 or rc_s != 0:
+        record(g, name, "FAIL", f"setup rc=({rc_i},{rc_c},{rc_s}) {(out_i+err_i+out_c+err_c+out_s+err_s)[:180]}")
+        return
+
+    s = Session(d)
+    try:
+        m1, t1, err1 = maintain(s)
+        cands1 = {c["path"] for c in (m1.get("candidates") or [])}
+        code_path = os.path.join(d, "aoci.code.txt")
+        bl_path = os.path.join(d, ".aoci", "baseline.json")
+        code_before = open(code_path, "rb").read()
+        bl_before = open(bl_path, "rb").read()
+
+        # Remove sub/.git while retaining sub/source.go with identical bytes.
+        os.remove(os.path.join(d, "sub", ".git"))
+        source_kept = os.path.isfile(os.path.join(d, "sub", "source.go"))
+
+        rej, rej_t, rej_err = submit_batch(s, m1)
+        code_unchanged = open(code_path, "rb").read() == code_before
+        bl_unchanged = open(bl_path, "rb").read() == bl_before
+
+        # Follow guidance: re-run maintain and apply fresh batch without sub/source.go.
+        m2, t2, err2 = maintain(s)
+        cands2 = {c["path"] for c in (m2.get("candidates") or [])}
+        ok_apply, ok_t, ok_err = submit_batch(s, m2)
+        al, _ = fixture_aligned(d)
+    finally:
+        s.close()
+
+    checks = {
+        "issued_included_sub": not err1 and "sub/source.go" in cands1,
+        "source_kept_on_disk": source_kept,
+        "rejected_zero_write": rej.get("status") == "stopped" and rej.get("formal_writes_started") is False and rej.get("applied") == 0,
+        "code_and_baseline_unchanged": code_unchanged and bl_unchanged,
+        "guides_re_maintain": "aoci_maintain" in (rej.get("next_action") or ""),
+        "re_maintain_excludes_sub": not err2 and "sub/source.go" not in cands2 and "pkg/app.go" in cands2,
+        "fresh_batch_aligns": not ok_err and ok_apply.get("status") == "applied" and al,
+    }
+    failed = [k for k, v in checks.items() if not v]
+    record(g, name, "PASS" if not failed else "FAIL",
+           "lost sub/.git with source retained rejected zero-write; re-maintain excluded sub and aligned"
+           if not failed else f"failed={failed} rej={rej_t[:120]} ok={ok_t[:100]}")
 
 
 def group_g_batch_exclusions():
@@ -3758,7 +4144,7 @@ def group_u_detach():
     g = "U"
     fx = make_fixture("ui-detach", 5)
     env = dict(os.environ, AOCI_UI_REGISTRY_DIR=os.path.join(WORK, "ui-registry"))
-    want = os.path.normcase(os.path.normpath(fx))
+    want = os.path.normcase(os.path.realpath(fx))
 
     def run(*extra):
         p = subprocess.run([BIN, "ui", "--repo", fx, "--discover=false", "--json", *extra],
@@ -3773,7 +4159,7 @@ def group_u_detach():
     def answers(url):
         try:
             _, body = ui_get(url, "/api/repos")
-            return any(os.path.normcase(os.path.normpath(item.get("root", ""))) == want
+            return any(item.get("root") and os.path.normcase(os.path.realpath(item["root"])) == want
                        for item in json.loads(body))
         except Exception:
             return False
@@ -4176,6 +4562,52 @@ def group_l_parallel():
     record(g, "L8.apply-findings-fit-transport-and-retain-counts", "PASS" if ok else "FAIL",
            f"bytes={size8}/{BUDGET} shown={len(findings8)} total={r8.get('finding_count')}/{total8} "
            f"remaining={r8.get('remaining')} by_kind={truncated8.get('by_kind')}")
+
+    # L9: two sessions submit the same sibling batch ID concurrently with
+    # different Entry text; the winner's text sticks, the loser stops with zero
+    # formal writes and replan guidance, and no recovery intent is left behind.
+    fx9 = parallel_fixture("fx-parallel-same-sibling-conflict")
+    a9, b9 = Session(fx9), Session(fx9)
+    m9, _, err9 = maintain(a9)
+    t9 = targets(m9)
+    barrier9 = threading.Barrier(2)
+    res9 = {}
+    def submit_tagged(name, sess, marker):
+        def tag(entries):
+            for item in entries:
+                base = os.path.basename(item["path"])
+                item["new_entry"] = f"{base}[CG5T]: F:{marker} owns fixture unit | R:- | A:- | S:-"
+        barrier9.wait()
+        res9[name] = submit_batch(sess, m9, mutate=tag)
+    th9 = [
+        threading.Thread(target=submit_tagged, args=("alpha", a9, "Session alpha")),
+        threading.Thread(target=submit_tagged, args=("beta", b9, "Session beta")),
+    ]
+    for th in th9: th.start()
+    for th in th9: th.join()
+    a9.close(); b9.close()
+    ra9, rb9 = res9["alpha"][0], res9["beta"][0]
+    winners9 = [(k, r) for k, r in (("Session alpha", ra9), ("Session beta", rb9)) if r.get("status") == "applied"]
+    losers9 = [(k, r) for k, r in (("Session alpha", ra9), ("Session beta", rb9)) if r.get("status") == "stopped"]
+    with open(os.path.join(fx9, "aoci.code.txt"), encoding="utf-8") as fh:
+        code9 = fh.read()
+    tx_dir9 = os.path.join(fx9, ".aoci", "transactions")
+    active_tx9 = [f for f in (os.listdir(tx_dir9) if os.path.isdir(tx_dir9) else []) if f.startswith("entries-") and f.endswith(".json")]
+    win_ok = len(winners9) == 1 and winners9[0][1].get("applied") == len(t9) and len(t9) > 0
+    lose_r = losers9[0][1] if len(losers9) == 1 else {}
+    lose_findings = " ".join(
+        str(f.get("message") or f.get("cause") or "") if isinstance(f, dict) else str(f)
+        for f in (lose_r.get("findings") or [])
+    )
+    lose_ok = (len(losers9) == 1 and lose_r.get("applied") == 0 and lose_r.get("formal_writes_started") is False
+               and "code_candidate_batch_already_applied" in lose_findings
+               and "aoci_maintain" in str(lose_r.get("next_action") or ""))
+    text_ok = win_ok and lose_ok and (winners9[0][0] in code9) and (losers9[0][0] not in code9)
+    ok = (not err9) and win_ok and lose_ok and text_ok and not active_tx9
+    record(g, "L9.same-sibling-different-text-concurrent-rejected-zero-write", "PASS" if ok else "FAIL",
+           f"alpha={ra9.get('status')}/{ra9.get('applied')}/{ra9.get('formal_writes_started')} "
+           f"beta={rb9.get('status')}/{rb9.get('applied')}/{rb9.get('formal_writes_started')} "
+           f"active_tx={len(active_tx9)} lose_msg={lose_findings[:60]} next={str(lose_r.get('next_action'))[:40]}")
 
 GROUP_RUNS = [
     ("A", group_a), ("B", group_b), ("C", group_c), ("D", group_d), ("E", group_e), ("F", group_f),

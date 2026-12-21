@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aoci-spec/aoci-code/textassets"
@@ -61,7 +62,7 @@ var pageStringKeys = []string{
 	"ui.page.database_index", "ui.page.none", "ui.page.recovery", "ui.page.recovery_pending",
 	"ui.page.no_action", "ui.page.replaced_on_disk", "ui.page.no_running_server",
 	"ui.page.integration.claude_mcp", "ui.page.integration.claude_hook", "ui.page.integration.codex_mcp",
-	"ui.page.integration.opencode_mcp", "ui.page.integration.qoder_mcp", "ui.page.integration.agents_block",
+	"ui.page.integration.opencode_mcp", "ui.page.integration.qoder_mcp", "ui.page.integration.pi_mcp", "ui.page.integration.antigravity_mcp", "ui.page.integration.agents_block",
 	"ui.page.refreshed", "ui.page.up_to_date", "ui.page.disconnected", "ui.page.unauthorized",
 	"ui.page.tab_all", "ui.page.copy_all", "ui.page.overview_hint", "ui.page.refresh_every",
 	"ui.page.refresh_now", "ui.page.interval_10s", "ui.page.interval_30s", "ui.page.interval_1m",
@@ -71,24 +72,34 @@ var pageStringKeys = []string{
 	"ui.page.index_label", "ui.page.cov_label", "ui.page.cov_files", "ui.page.cov_lines", "ui.page.cov_lines_small",
 	"ui.page.cov_tokens", "ui.page.cov_ratio", "ui.page.cov_unreadable", "ui.page.cov_hint", "ui.page.ratio_hint",
 	"ui.page.db_label", "ui.page.db_tables", "ui.page.db_none", "ui.page.coverage", "ui.page.ratio",
+	"ui.page.token_ratio", "ui.page.token_ratio_hint", "ui.page.line_ratio", "ui.page.line_ratio_hint",
+	"ui.page.bpe_tokens_hint", "ui.page.budget_tokens_note", "ui.page.observe_note", "ui.page.index_total_lines",
+	"ui.page.wrap_lines", "ui.page.theme_auto", "ui.page.theme_light", "ui.page.theme_dark",
+	"ui.page.loading", "ui.page.importance_dist", "ui.page.scope_dist",
 }
 
 type server struct {
-	options     Options
-	roots       []string
-	cache       *repoCache
-	page        []byte
-	allowedHost string
-	accessToken string
+	options       Options
+	roots         []string
+	cache         *repoCache
+	page          []byte
+	allowedHost   string
+	accessToken   string
+	discoverMu    sync.Mutex
+	discoverAt    time.Time
+	discoverCache []Instance
 }
+
+const discoverCacheTTL = 2 * time.Second
 
 // Serve binds a loopback listener, calls ready with the URL, and serves until
 // ctx is cancelled. It returns nil after a clean shutdown.
 func Serve(ctx context.Context, options Options, ready func(url string, repositories int)) error {
 	// The page is documented to change no byte of a repository it reads, and
 	// its state handler assesses governance, which hashes sources through the
-	// fingerprint cache; reads stay, saves are off for the page's process.
-	baseline.SetFingerprintCacheWrites(false)
+	// fingerprint cache; reads stay, saves are disabled for the duration of
+	// Serve and restored on exit (T4-16).
+	defer baseline.DisableFingerprintCacheWrites()()
 	host := options.Host
 	if host == "" {
 		host = "127.0.0.1"
@@ -141,6 +152,16 @@ func Serve(ctx context.Context, options Options, ready func(url string, reposito
 	return nil
 }
 
+// canonicalRootPath resolves symlinks when the path exists so a symlinked
+// --repo argument and a real /proc/<pid>/cwd collapse to one canonical root.
+func canonicalRootPath(candidate string) string {
+	cleaned := filepath.Clean(candidate)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return cleaned
+}
+
 // NormalizeRoots returns unique absolute roots in input order, skipping blank
 // or unresolvable paths. Serving and registry lookups must share this identity.
 func NormalizeRoots(roots []string) []string {
@@ -153,13 +174,13 @@ func NormalizeRoots(roots []string) []string {
 		if err != nil {
 			continue
 		}
-		result = appendRoot(result, absolute)
+		result = appendRoot(result, canonicalRootPath(absolute))
 	}
 	return result
 }
 
 func appendRoot(roots []string, candidate string) []string {
-	candidate = filepath.Clean(candidate)
+	candidate = canonicalRootPath(candidate)
 	for _, existing := range roots {
 		if existing == candidate {
 			return roots
@@ -252,21 +273,48 @@ func (s *server) running() []Instance {
 	if !s.options.Discover {
 		return nil
 	}
-	return discoverRunningServers()
+	now := time.Now()
+	s.discoverMu.Lock()
+	defer s.discoverMu.Unlock()
+	if !s.discoverAt.IsZero() && now.Sub(s.discoverAt) < discoverCacheTTL {
+		return append([]Instance(nil), s.discoverCache...)
+	}
+	fresh := discoverRunningServers()
+	s.discoverCache = fresh
+	s.discoverAt = now
+	return append([]Instance(nil), fresh...)
+}
+
+func (s *server) effectiveRoots(running []Instance) []string {
+	roots := append([]string(nil), s.roots...)
+	if s.options.Discover {
+		for _, instance := range running {
+			if instance.Root != "" {
+				roots = appendRoot(roots, instance.Root)
+			}
+		}
+	}
+	return roots
 }
 
 func (s *server) serveRepos(w http.ResponseWriter, _ *http.Request) {
 	running := s.running()
+	roots := s.effectiveRoots(running)
+	activeRoots := make(map[string]bool, len(roots))
+	for _, r := range roots {
+		activeRoots[r] = true
+	}
+	s.cache.prune(activeRoots)
 	type repo struct {
 		Root    string `json:"root"`
 		Name    string `json:"name"`
 		Running int    `json:"running"`
 	}
-	list := make([]repo, 0, len(s.roots))
-	for _, root := range s.roots {
+	list := make([]repo, 0, len(roots))
+	for _, root := range roots {
 		entry := repo{Root: root, Name: filepath.Base(root)}
 		for _, instance := range running {
-			if filepath.Clean(instance.Root) == root {
+			if canonicalRootPath(instance.Root) == root {
 				entry.Running++
 			}
 		}
@@ -276,10 +324,11 @@ func (s *server) serveRepos(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *server) lookup(w http.ResponseWriter, r *http.Request) (*cacheEntry, bool) {
-	requested := r.URL.Query().Get("repo")
+	requested := canonicalRootPath(r.URL.Query().Get("repo"))
+	allRunning := s.running()
 	root := ""
-	for _, candidate := range s.roots {
-		if candidate == filepath.Clean(requested) {
+	for _, candidate := range s.effectiveRoots(allRunning) {
+		if candidate == requested {
 			root = candidate
 		}
 	}
@@ -288,8 +337,8 @@ func (s *server) lookup(w http.ResponseWriter, r *http.Request) (*cacheEntry, bo
 		return nil, false
 	}
 	running := []Instance{}
-	for _, instance := range s.running() {
-		if filepath.Clean(instance.Root) == root {
+	for _, instance := range allRunning {
+		if canonicalRootPath(instance.Root) == root {
 			running = append(running, instance)
 		}
 	}

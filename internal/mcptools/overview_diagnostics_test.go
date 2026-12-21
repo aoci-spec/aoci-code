@@ -314,8 +314,8 @@ func TestOverviewGuardCategoriesAndPostflightRejectionMarking(t *testing.T) {
 			t.Fatalf("V06 unexpected ledger event: %+v", ev)
 		}
 		ev2, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev2")))
-		if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.capacity != nil {
-			t.Fatalf("V06: mismatch rejection must exempt ev1 so ev2 delivers cleanly: ev2=%+v cap=%+v", ev2, session.capacity)
+		if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.anyCapacityVerdict() != nil {
+			t.Fatalf("V06: mismatch rejection must exempt ev1 so ev2 delivers cleanly: ev2=%+v cap=%+v", ev2, session.anyCapacityVerdict())
 		}
 	})
 
@@ -360,8 +360,8 @@ func TestOverviewGuardCategoriesAndPostflightRejectionMarking(t *testing.T) {
 			t.Fatal(err)
 		}
 		ev2, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev2")))
-		if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.capacity != nil {
-			t.Fatalf("S08: postflight rejection must mark attempt exempt so ev2 delivers: ev2=%+v cap=%+v", ev2, session.capacity)
+		if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || session.anyCapacityVerdict() != nil {
+			t.Fatalf("S08: postflight rejection must mark attempt exempt so ev2 delivers: ev2=%+v cap=%+v", ev2, session.anyCapacityVerdict())
 		}
 	})
 

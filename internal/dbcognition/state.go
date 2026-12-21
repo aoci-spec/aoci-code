@@ -45,11 +45,6 @@ func Assess(root string, sources []dbevidence.SourceConfig, set *cognition.Set, 
 			result.Sources = append(result.Sources, SourceState{SourceID: source.SourceID, State: machinecontract.DatabaseCognitionSourceDisabled})
 			continue
 		}
-		if !dbevidence.EngineCollectable(source.Engine) {
-			sourceStatus[source.SourceID] = machinecontract.DatabaseCognitionEngineNotImplemented
-			result.Sources = append(result.Sources, SourceState{SourceID: source.SourceID, State: machinecontract.DatabaseCognitionEngineNotImplemented})
-			continue
-		}
 		manifest, snapshot, exists, err := dbevidence.LoadSnapshot(root, source.SourceID)
 		if err != nil {
 			sourceStatus[source.SourceID] = machinecontract.DatabaseCognitionEvidenceInvalid

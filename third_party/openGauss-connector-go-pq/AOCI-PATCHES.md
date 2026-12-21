@@ -22,10 +22,24 @@ the following narrowly scoped production hardening:
   PBKDF2 iteration counts outside `1..1,000,000` before parsing or computation;
   and
 - refuse a backend message whose length is below its own header or above the
-  server's 1 GiB allocation limit as a driver error, instead of panicking on
-  a negative slice bound or allocating whatever the frame names;
+  server's 1 GiB allocation limit as a driver error, and read large frames
+  incrementally instead of eagerly pre-allocating up to 1 GiB from a 5-byte
+  header;
+- convert `runtime.Error` wire-decoding panics in `errRecover` into driver
+  errors on a bad connection rather than crashing the host process;
+- bound the main socket deadline on query cancellation even when the cancel
+  socket itself completes, and redact query-string, `opengauss://`, spaced, and
+  escaped-quote password forms in `redactPW`/`redactURL`;
 - refuse a connection string whose quoted value ends in a backslash instead of
   stepping past the end of the input, which panicked in every parser entry
-  point (found by fuzzing `ParseConfigStrict`).
+  point (found by fuzzing `ParseConfigStrict`);
+- validate backend column format codes (`formatText`/`formatBinary`) in
+  `parsePortalRowDescribe`, replace `encode.go`'s `panic("not reached")` with
+  `errorf`, and convert non-`error` panics in `conn.errRecover` into driver
+  errors on a bad connection instead of crashing the host process;
+- redact `*url.Error` messages, `sslpassword`, and unterminated quoted password
+  values in `parseConfigError`/`redactPW`/`redactURL`;
+- arm `watchCancel(ctx)` before `cn.begin(mode)` in `BeginTx` so transaction
+  startup honors context cancellation, and clear `cn.txnFinish` in `closeTxn`.
 
 The upstream `LICENSE.md` remains authoritative for this vendored module.

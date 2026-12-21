@@ -263,12 +263,13 @@ func humanApprovalAsk(ctx context.Context, request *mcp.CallToolRequest, session
 		}
 		return answer, nil, false
 	}
-	state := humanApprovalState(pending)
+	sessionKey := humanApprovalSessionKey(session)
 	response, answered := request.Params.InputResponses[humanApprovalInputKey]
 	if !answered {
+		state := issueHumanApprovalState(sessionKey, pending)
 		return nil, &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{humanApprovalInputKey: form}, RequestState: state}, false
 	}
-	if !hmac.Equal([]byte(request.Params.RequestState), []byte(state)) {
+	if !consumeHumanApprovalState(request.Params.RequestState, sessionKey, pending) {
 		return nil, nil, true
 	}
 	answer, _ := response.(*mcp.ElicitResult)
@@ -291,16 +292,121 @@ var humanApprovalStateKey = sync.OnceValue(func() []byte {
 	return key
 })
 
-// humanApprovalState binds a dialog round to what the person is shown: the
-// kind, where the approval is recorded, and the exact dialog text, under a
-// key only this process holds. An answer to another dialog, from before a
-// restart, or beside an edited state therefore records nothing.
-func humanApprovalState(pending *pendingApproval) string {
+const (
+	humanApprovalRoundTTL      = 15 * time.Minute
+	humanApprovalRoundMaxCount = 256
+)
+
+type humanApprovalRound struct {
+	sessionKey   string
+	kind         string
+	approvalPath string
+	approvalRel  string
+	dialog       string
+	expiresAt    time.Time
+}
+
+var (
+	humanApprovalRoundsMu sync.Mutex
+	humanApprovalRounds   = map[string]humanApprovalRound{}
+	humanApprovalNow      = func() time.Time { return time.Now().UTC() }
+)
+
+func humanApprovalSessionKey(session *mcp.ServerSession) string {
+	if session == nil {
+		return ""
+	}
+	return fmt.Sprintf("%p", session)
+}
+
+func humanApprovalStateMAC(sessionKey string, pending *pendingApproval, nonce string, expiresUnix int64) string {
 	mac := hmac.New(sha256.New, humanApprovalStateKey())
-	for _, part := range []string{"aoci-human-approval-state/v1", pending.kind, pending.approvalRel, pending.dialog} {
+	for _, part := range []string{
+		"aoci-human-approval-state/v2",
+		sessionKey,
+		pending.kind,
+		pending.approvalPath,
+		pending.approvalRel,
+		pending.dialog,
+		nonce,
+		fmt.Sprintf("%d", expiresUnix),
+	} {
 		fmt.Fprintf(mac, "%d:%s;", len(part), part)
 	}
-	return "v1:" + hex.EncodeToString(mac.Sum(nil))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// issueHumanApprovalState mints a single-use, TTL-bounded, session- and
+// repository-bound RequestState for one 2026-07-28 input-request round (T3-03).
+func issueHumanApprovalState(sessionKey string, pending *pendingApproval) string {
+	var raw [16]byte
+	_, _ = rand.Read(raw[:])
+	nonce := hex.EncodeToString(raw[:])
+	now := humanApprovalNow()
+	expiresAt := now.Add(humanApprovalRoundTTL)
+
+	humanApprovalRoundsMu.Lock()
+	for k, round := range humanApprovalRounds {
+		if !now.Before(round.expiresAt) {
+			delete(humanApprovalRounds, k)
+		}
+	}
+	for len(humanApprovalRounds) >= humanApprovalRoundMaxCount {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, round := range humanApprovalRounds {
+			if oldestKey == "" || round.expiresAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = round.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(humanApprovalRounds, oldestKey)
+	}
+	humanApprovalRounds[nonce] = humanApprovalRound{
+		sessionKey:   sessionKey,
+		kind:         pending.kind,
+		approvalPath: pending.approvalPath,
+		approvalRel:  pending.approvalRel,
+		dialog:       pending.dialog,
+		expiresAt:    expiresAt,
+	}
+	humanApprovalRoundsMu.Unlock()
+
+	return "v1:" + nonce + ":" + humanApprovalStateMAC(sessionKey, pending, nonce, expiresAt.Unix())
+}
+
+// consumeHumanApprovalState validates and atomically consumes a minted round
+// state on first reply (whether approved, rejected, or dismissed) so a spent
+// RequestState can never be replayed to forge an approval (T3-03).
+func consumeHumanApprovalState(state, sessionKey string, pending *pendingApproval) bool {
+	if !strings.HasPrefix(state, "v1:") {
+		return false
+	}
+	rest := strings.TrimPrefix(state, "v1:")
+	nonce, macHex, ok := strings.Cut(rest, ":")
+	if !ok || nonce == "" || macHex == "" {
+		return false
+	}
+	now := humanApprovalNow()
+	humanApprovalRoundsMu.Lock()
+	round, exists := humanApprovalRounds[nonce]
+	if exists {
+		delete(humanApprovalRounds, nonce)
+	}
+	humanApprovalRoundsMu.Unlock()
+	if !exists || now.After(round.expiresAt) {
+		return false
+	}
+	if round.sessionKey != sessionKey || round.kind != pending.kind ||
+		round.approvalPath != pending.approvalPath || round.approvalRel != pending.approvalRel ||
+		round.dialog != pending.dialog {
+		return false
+	}
+	expected := humanApprovalStateMAC(sessionKey, pending, nonce, round.expiresAt.Unix())
+	return hmac.Equal([]byte(macHex), []byte(expected))
 }
 
 // terminalApprovalResult is every outcome that leaves the decision to a

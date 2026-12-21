@@ -4,8 +4,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -287,7 +289,7 @@ func TestReleaseProfileAcceptsPrereleaseAndStableTags(t *testing.T) {
 func TestReleaseWorkflowDerivesGitHubReleaseChannel(t *testing.T) {
 	workflow := readRepositoryFile(t, ".github", "workflows", "release.yml")
 	required := []string{
-		"default: 0.2.0",
+		"default: 0.2.3",
 		"is_prerelease: ${{ steps.identity.outputs.is_prerelease }}",
 		"is_latest: ${{ steps.identity.outputs.is_latest }}",
 		"*-*)",
@@ -430,7 +432,7 @@ func TestBundleRejectsMultipleLeafCertificates(t *testing.T) {
 			},
 		},
 	}
-	if err := verifyBundleCertificate(material, identity, githubOIDCIssuer); err == nil || !strings.Contains(err.Error(), "more than one leaf") {
+	if _, err := verifyBundleCertificate(material, identity, githubOIDCIssuer); err == nil || !strings.Contains(err.Error(), "more than one leaf") {
 		t.Fatalf("expected ambiguous leaf chain to fail, got %v", err)
 	}
 }
@@ -506,11 +508,16 @@ func writeSignatureFixture(t *testing.T, path, checksumDigest, identity, issuer 
 	if err != nil {
 		t.Fatal(err)
 	}
+	certB64, privKey := testCertificateWithKey(t, identity, issuer, false)
+	sigBytes, err := ecdsa.SignASN1(rand.Reader, privKey, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
 	bundle := map[string]any{
 		"mediaType": sigstoreBundleMediaType,
 		"verificationMaterial": map[string]any{
 			"x509CertificateChain": map[string]any{
-				"certificates": []map[string]string{{"rawBytes": testCertificate(t, identity, issuer)}},
+				"certificates": []map[string]string{{"rawBytes": certB64}},
 			},
 		},
 		"messageSignature": map[string]any{
@@ -518,7 +525,7 @@ func writeSignatureFixture(t *testing.T, path, checksumDigest, identity, issuer 
 				"algorithm": "SHA2_256",
 				"digest":    base64.StdEncoding.EncodeToString(digest),
 			},
-			"signature": base64.StdEncoding.EncodeToString([]byte("test-signature")),
+			"signature": base64.StdEncoding.EncodeToString(sigBytes),
 		},
 	}
 	writeJSONFixture(t, path, bundle)
@@ -581,21 +588,34 @@ func writeProvenanceFixture(t *testing.T, fixture *signedReleaseFixture, options
 	if err != nil {
 		t.Fatal(err)
 	}
+	certB64, privKey := testCertificateWithKey(t, publisherCertificateIdentity(*fixture.manifest.Publisher), githubOIDCIssuer, false)
+	pae := dssePAE("application/vnd.in-toto+json", payload)
+	paeDigest := sha256.Sum256(pae)
+	sigBytes, err := ecdsa.SignASN1(rand.Reader, privKey, paeDigest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
 	bundle := map[string]any{
 		"mediaType": sigstoreBundleMediaType,
 		"verificationMaterial": map[string]any{
-			"certificate": map[string]string{"rawBytes": testCertificate(t, publisherCertificateIdentity(*fixture.manifest.Publisher), githubOIDCIssuer)},
+			"certificate": map[string]string{"rawBytes": certB64},
 		},
 		"dsseEnvelope": map[string]any{
 			"payload":     base64.StdEncoding.EncodeToString(payload),
 			"payloadType": "application/vnd.in-toto+json",
-			"signatures":  []map[string]string{{"sig": base64.StdEncoding.EncodeToString([]byte("test-signature"))}},
+			"signatures":  []map[string]string{{"sig": base64.StdEncoding.EncodeToString(sigBytes)}},
 		},
 	}
 	writeJSONFixture(t, filepath.Join(fixture.dir, fixture.manifest.Provenance.Path), bundle)
 }
 
 func testCertificate(t *testing.T, identity, issuer string) string {
+	t.Helper()
+	cert, _ := testCertificateWithKey(t, identity, issuer, false)
+	return cert
+}
+
+func testCertificateWithKey(t *testing.T, identity, issuer string, useV2OID bool) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -605,23 +625,67 @@ func testCertificate(t *testing.T, identity, issuer string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ext := pkix.Extension{Id: fulcioOIDCIssuerOID, Value: []byte(issuer)}
+	if useV2OID {
+		encoded, marshalErr := asn1.MarshalWithParams(issuer, "utf8")
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		ext = pkix.Extension{Id: fulcioOIDCIssuerV2OID, Value: encoded}
+	}
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{},
-		NotBefore:    time.Unix(0, 0),
-		NotAfter:     time.Unix(3600, 0),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
-		URIs:         []*url.URL{identityURI},
-		ExtraExtensions: []pkix.Extension{{
-			Id: fulcioOIDCIssuerOID, Value: []byte(issuer),
-		}},
+		SerialNumber:    big.NewInt(1),
+		Subject:         pkix.Name{},
+		NotBefore:       time.Unix(0, 0),
+		NotAfter:        time.Unix(3600, 0),
+		KeyUsage:        x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+		URIs:            []*url.URL{identityURI},
+		ExtraExtensions: []pkix.Extension{ext},
 	}
 	raw, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return base64.StdEncoding.EncodeToString(raw)
+	return base64.StdEncoding.EncodeToString(raw), key
+}
+
+func TestSignedBundleRejectsForgedLeafSignatureAndAcceptsFulcioV2OID(t *testing.T) {
+	fixture := newSignedReleaseFixture(t)
+	// Replace signature bytes with a forged signature — must fail closed (T6-02).
+	sigPath := filepath.Join(fixture.dir, fixture.manifest.Signature.Path)
+	raw, err := os.ReadFile(sigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["messageSignature"].(map[string]any)["signature"] = base64.StdEncoding.EncodeToString([]byte("forged-signature"))
+	writeJSONFixture(t, sigPath, doc)
+	if err := verifyExisting(fixture.manifestPath); err == nil || !strings.Contains(err.Error(), "cryptographic verification failed") {
+		t.Fatalf("forged signature must fail closed, got: %v", err)
+	}
+
+	// Verify Fulcio OID v2 (.1.8 ASN.1 UTF8String) is accepted alongside .1.1.
+	certV2, privKey := testCertificateWithKey(t, fixture.manifest.Signature.CertificateIdentity, fixture.manifest.Signature.OIDCIssuer, true)
+	digest, err := hex.DecodeString(fixture.manifest.Checksum.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigV2, err := ecdsa.SignASN1(rand.Reader, privKey, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc["verificationMaterial"] = map[string]any{
+		"certificate": map[string]string{"rawBytes": certV2},
+	}
+	doc["messageSignature"].(map[string]any)["signature"] = base64.StdEncoding.EncodeToString(sigV2)
+	writeJSONFixture(t, sigPath, doc)
+	if err := verifyExisting(fixture.manifestPath); err != nil {
+		t.Fatalf("Fulcio OID v2 (.1.8) with valid ECDSA signature should verify, got: %v", err)
+	}
 }
 
 func writeJSONFixture(t *testing.T, path string, value any) {

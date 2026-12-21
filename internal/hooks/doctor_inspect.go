@@ -24,9 +24,14 @@ type HostBinaryBinding struct {
 	NonRegularFile    bool
 }
 
-// readRegularNoSymlink checks path via os.Lstat before reading so symlinks are
-// never followed and non-regular files (such as FIFOs) never hang Doctor.
-func readRegularNoSymlink(fullPath string) (data []byte, nonRegular bool, err error) {
+// readRegularUnderRoot verifies every component of relativePath under root via
+// os.Lstat before reading so neither symlinked parent directories nor symlinked
+// or non-regular leaf files (such as FIFOs) can be followed or block Doctor.
+func readRegularUnderRoot(root, relativePath string) (data []byte, nonRegular bool, err error) {
+	if link := FirstSymlinkUnder(root, relativePath); link != "" {
+		return nil, true, nil
+	}
+	fullPath := filepath.Join(root, filepath.FromSlash(relativePath))
 	info, statErr := os.Lstat(fullPath)
 	if statErr != nil {
 		return nil, false, statErr
@@ -67,11 +72,12 @@ func InspectHostBinaryBindings(root string) ([]HostBinaryBinding, string) {
 		{host: "Pi MCP", agent: "pi", configRel: ".pi/mcp.json", parse: parseMCPServersCommand},
 		{host: "Codex MCP", agent: "codex", configRel: ".codex/config.toml", parse: parseCodexMCPCommand},
 		{host: "OpenCode MCP", agent: "opencode", configRel: "opencode.json", parse: parseOpenCodeMCPCommand},
+		{host: "Antigravity MCP", agent: "antigravity", configRel: antigravityMCPConfigRel, parse: parseMCPServersCommand},
 	}
 
 	var bindings []HostBinaryBinding
 	for _, item := range probes {
-		data, nonRegular, readErr := readRegularNoSymlink(filepath.Join(root, filepath.FromSlash(item.configRel)))
+		data, nonRegular, readErr := readRegularUnderRoot(root, item.configRel)
 		if readErr != nil {
 			continue
 		}
@@ -180,33 +186,36 @@ func parseMCPServersCommand(data []byte) (string, bool) {
 }
 
 func parseCodexMCPCommand(data []byte) (string, bool) {
-	text := strings.TrimPrefix(string(data), codexUTF8BOM)
 	inAOCITable := false
-	for _, raw := range strings.Split(text, "\n") {
-		line := strings.TrimSpace(raw)
+	found := ""
+	ok := false
+	scanTOMLCodeLines(string(data), func(line string) bool {
 		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+			return true
 		}
 		if strings.HasPrefix(line, "[") {
 			inAOCITable = codexMCPTableHeader.MatchString(line)
-			continue
+			return true
 		}
 		if !inAOCITable {
-			continue
+			return true
 		}
 		if codexTopLevelKey(line) != "command" {
-			continue
+			return true
 		}
 		idx := strings.IndexByte(line, '=')
 		if idx < 0 {
-			continue
+			return true
 		}
 		val := strings.TrimSpace(line[idx+1:])
-		if parsed, ok := parseTOMLStringScalar(val); ok {
-			return strings.TrimSpace(parsed), true
+		if parsed, parsedOK := parseTOMLStringScalar(val); parsedOK {
+			found = strings.TrimSpace(parsed)
+			ok = true
+			return false
 		}
-	}
-	return "", false
+		return true
+	})
+	return found, ok
 }
 
 func parseTOMLStringScalar(raw string) (string, bool) {
@@ -285,7 +294,7 @@ const (
 // InspectAgentsBlock reports the read-only state of the AOCI managed block in
 // root/AGENTS.md without modifying any file.
 func InspectAgentsBlock(root string) (AgentsBlockStatus, error) {
-	data, nonRegular, readErr := readRegularNoSymlink(filepath.Join(root, "AGENTS.md"))
+	data, nonRegular, readErr := readRegularUnderRoot(root, "AGENTS.md")
 	if readErr != nil {
 		if os.IsNotExist(readErr) {
 			return AgentsBlockAbsent, nil
@@ -297,14 +306,16 @@ func InspectAgentsBlock(root string) (AgentsBlockStatus, error) {
 	}
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 	bi := strings.Index(text, agentsBegin)
-	if bi < 0 {
+	ei := strings.Index(text, agentsEnd)
+	if bi < 0 && ei < 0 {
 		return AgentsBlockAbsent, nil
 	}
-	ei := strings.Index(text[bi:], agentsEnd)
-	if ei < 0 {
+	// Keep the pairing check aligned with EnsureAgentsBlock: both markers must
+	// be present with the end marker after the begin marker.
+	if bi < 0 || ei < 0 || ei < bi {
 		return AgentsBlockMissingEndMarker, nil
 	}
-	actualBlock := text[bi : bi+ei+len(agentsEnd)]
+	actualBlock := text[bi : ei+len(agentsEnd)]
 
 	tpl, loadErr := loadAgentsTemplate()
 	if loadErr != nil {

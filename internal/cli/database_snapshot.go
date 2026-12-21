@@ -112,7 +112,7 @@ func newDatabaseVerifyCmd() *cobra.Command {
 						return renderDatabaseSourceFailure(cmd, source, string(dbevidence.DriftEvidenceInvalid), "database_evidence_invalid", ExitInvalid)
 					}
 					if sourceErr.Code != "configuration_invalid" && sourceErr.Code != "credential_env_missing" && sourceErr.Code != "source_disabled" && sourceErr.Code != "engine_not_implemented" {
-						return renderDatabaseSourceFailure(cmd, source, string(dbevidence.DriftSourceUnavailable), "database_"+sourceErr.Code, ExitDrift)
+						return renderDatabaseVerifySourceUnavailable(cmd, source, sourceErr)
 					}
 				}
 				return databaseSourceExitError(err)
@@ -130,6 +130,15 @@ func newDatabaseVerifyCmd() *cobra.Command {
 	}
 	command.Flags().StringVar(&sourceID, "source", "", cliMessage("database.flag.source"))
 	return command
+}
+
+func renderDatabaseVerifySourceUnavailable(cmd *cobra.Command, source dbevidence.SourceConfig, sourceErr *dbevidence.SourceError) error {
+	failure := renderDatabaseSourceFailure(cmd, source, string(dbevidence.DriftSourceUnavailable), "database_"+sourceErr.Code, ExitDrift)
+	if !flagJSON && source.Engine == dbevidence.EnginePostgreSQL &&
+		sourceErr.Code == "unsupported_catalog_feature" && sourceErr.Op == "catalog_query_indexes_index_state" {
+		fmt.Fprintln(cmd.OutOrStdout(), cliMessage("database.verify.incomplete_index", sourceErr.DisplayObject()))
+	}
+	return failure
 }
 
 func renderDatabaseSourceFailure(cmd *cobra.Command, source dbevidence.SourceConfig, status, errorCode string, exitCode int) error {

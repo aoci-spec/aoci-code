@@ -207,6 +207,10 @@ const (
 const (
 	OverviewDeliveryModeCapacityStop            = "capacity_stop"
 	OverviewFallbackHostContextCapacityExceeded = "host_context_capacity_exceeded"
+	// OverviewFallbackCapacityTrackingSaturated distinguishes a conservative
+	// capacity_stop emitted because the MCP server's concurrent online Host
+	// tracking table is full from a Host-specific capacity verdict.
+	OverviewFallbackCapacityTrackingSaturated = "server_capacity_tracking_saturated"
 	// The compaction_reload fact check_only reports: what a fresh reload of the
 	// requested scope would get now.
 	OverviewCompactionReloadDeliver      = "deliver"
@@ -228,6 +232,14 @@ const (
 	OverviewFallbackDeltaProbeRequired        = "delta_probe_required"
 	OverviewFallbackDeltaExceedsShare         = "delta_exceeds_share"
 	OverviewFallbackDeltaRetentionUnavailable = "delta_retention_unavailable"
+)
+
+// Structural FRAS v2 field-length finding codes shared by write-candidate
+// validation and governance assessment on v1 repositories.
+const (
+	FindingCodeFRASFTooLong = "fras_f_too_long"
+	FindingCodeFRASRTooLong = "fras_r_too_long"
+	FindingCodeFRASSTooLong = "fras_s_too_long"
 )
 
 // AutoStatuses returns the canonical auto-finalization vocabulary in protocol

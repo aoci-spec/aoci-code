@@ -219,11 +219,11 @@ type autoResult struct {
 	Optimization            *cognitionOptimizationStatus `json:"optimization,omitempty"`
 }
 
-func applyAutoRefreshOutcome(result *autoResult, session *cognitionRefreshSession, hasPendingSemanticWork, hasDatabaseEvidence bool) {
+func applyAutoRefreshOutcome(result *autoResult, session *cognitionRefreshSession, owner volumeDeliveryOwner, hasPendingSemanticWork, hasDatabaseEvidence bool) {
 	if result == nil || session == nil {
 		return
 	}
-	receipt, status, reasons := session.autoRefreshOutcome(result.Receipt, result.Aligned, hasPendingSemanticWork)
+	receipt, status, reasons := session.autoRefreshOutcomeFor(owner, result.Receipt, result.Aligned, hasPendingSemanticWork)
 	result.Receipt = receipt
 	result.RefreshStatus = status
 	result.RefreshReasons = reasons

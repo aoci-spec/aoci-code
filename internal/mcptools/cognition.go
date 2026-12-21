@@ -205,6 +205,15 @@ func (session *cognitionRefreshSession) autoRefreshOutcome(
 	aligned bool,
 	hasPendingSemanticWork bool,
 ) (cognitionReceipt, string, []string) {
+	return session.autoRefreshOutcomeFor(volumeDeliveryOwner{}, receipt, aligned, hasPendingSemanticWork)
+}
+
+func (session *cognitionRefreshSession) autoRefreshOutcomeFor(
+	owner volumeDeliveryOwner,
+	receipt cognitionReceipt,
+	aligned bool,
+	hasPendingSemanticWork bool,
+) (cognitionReceipt, string, []string) {
 	if session == nil {
 		return receipt, "", nil
 	}
@@ -212,15 +221,16 @@ func (session *cognitionRefreshSession) autoRefreshOutcome(
 	defer session.mu.Unlock()
 	// The write/maintain path proved the alignment state of the new identity on the spot; cache it for the cheap read-tool line to reuse.
 	session.noteAlignedIdentity(receipt.ScopeIdentity, aligned && !hasPendingSemanticWork)
-	reasons := session.pendingReasonList()
+	reasons := session.pendingReasonListFor(owner)
 	if len(reasons) == 0 {
 		return receipt, "", nil
 	}
 	status := pendingRefreshStatus(aligned, hasPendingSemanticWork, false)
+	lastReceipt, _ := session.lastReceiptFor(owner)
 	receipt = receiptWithRefresh(
 		receipt,
 		session.generation,
-		session.lastReceipt.LastRefreshEventID,
+		lastReceipt.LastRefreshEventID,
 		reasons,
 	)
 	return receipt, status, reasons

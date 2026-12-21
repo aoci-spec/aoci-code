@@ -388,7 +388,7 @@ class MySQLBox:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
-        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+        subprocess.run(["docker", "rm", "-fv", self.name], capture_output=True)
         r = subprocess.run(["docker", "run", "-d", "--rm", "--name", self.name,
                             "-e", f"MYSQL_ROOT_PASSWORD={self.pw}", "-e", f"MYSQL_DATABASE={self.db}",
                             "-p", f"127.0.0.1:{self.port}:3306", self.image],
@@ -424,7 +424,7 @@ class MySQLBox:
         return r.stdout.strip()
 
     def stop(self):
-        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+        subprocess.run(["docker", "rm", "-fv", self.name], capture_output=True)
 
 
 # ---------------------------------------------------------------- ledger metrics
@@ -1663,6 +1663,7 @@ def suite_governance(rep, work):
     rep.rec(g, "budget-visible", "PASS" if rc == 0 else "FAIL")
     suite_governance_stale_source(rep, work)
     suite_governance_database_before_code(rep, work)
+    suite_governance_v1_database_structural_repair(rep, work)
 
 
 def suite_governance_database_before_code(rep, work):
@@ -1823,6 +1824,152 @@ def suite_governance_database_before_code(rep, work):
         early = early_accept.get("database_bootstrap_deferred") or {}
         assert early.get("safe_next_action") == "scan_to_establish_baseline", early_accept
         rep.rec("governance", name, "PASS", "Evidence and scan deferrals, Code → Bootstrap → table alignment, disabled sources")
+    except (AssertionError, KeyError) as error:
+        rep.rec("governance", name, "FAIL", str(error))
+    finally:
+        if session is not None:
+            session.close()
+
+
+def suite_governance_v1_database_structural_repair(rep, work):
+    """End-to-end v1 Database Volume structural FRAS repair via no-arg Maintain
+    and scope=database (SQLite, no Docker required)."""
+    name = "v1-database-structural-fras-repair"
+    fx = deploy("a", work, "gov-v1-db-structural-repair")
+    db_path = os.path.join(work, "v1-structural-repair.db")
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL)")
+    connection.close()
+    session = None
+    try:
+        def command(*args, expect_ok=True):
+            rc, value, out, errs = cli(fx, *args, expect_ok=expect_ok)
+            if expect_ok:
+                assert rc == 0, (args, out[:300], errs[:300])
+            return rc, value
+
+        # Establish a v1-policy repository before the initial scan so Baseline
+        # binds cognition-budget-policy/v1 directly without needing TTY approval.
+        command("init", "--locale", "en-US")
+        v1_policy_path = os.path.join(work, "v1-structural-policy.json")
+        with open(v1_policy_path, "w", encoding="utf-8") as fh:
+            json.dump({
+                "version": "cognition-budget-policy/v1",
+                "mode": "enforce",
+                "whole_index": {"target_tokens": 200000, "warning_tokens": 300000, "max_tokens": 400000},
+                "r": [
+                    {"min_c": 9, "max_c": 9, "target_tokens": 90, "max_tokens": 180},
+                    {"min_c": 8, "max_c": 8, "target_tokens": 70, "max_tokens": 140},
+                    {"min_c": 5, "max_c": 7, "target_tokens": 45, "max_tokens": 90},
+                    {"min_c": 1, "max_c": 4, "target_tokens": 25, "max_tokens": 50},
+                ],
+                "s": [
+                    {"min_c": 9, "max_c": 9, "target_tokens": 100, "max_tokens": 200},
+                    {"min_c": 8, "max_c": 8, "target_tokens": 70, "max_tokens": 140},
+                    {"min_c": 5, "max_c": 7, "target_tokens": 40, "max_tokens": 80},
+                    {"min_c": 1, "max_c": 4, "target_tokens": 20, "max_tokens": 40},
+                ],
+            }, fh)
+        command("scope", "budget", "set", "--policy-file", v1_policy_path)
+        command("scan")
+
+        assert author_all(fx)[0], "initial Code alignment failed"
+        command("database", "source", "add", "--source-id", "local", "--engine", "sqlite", "--path", db_path)
+        _, snap = command("database", "snapshot", "--source", "local")
+        command("database", "baseline", "accept", "--source", "local", "--snapshot-sha", snap["source_snapshot_sha256"])
+
+        session = Session(fx)
+        db_init, _, err = maintain(session)
+        assert not err and db_init.get("status") == "repair_required" and (db_init.get("database_plan") or {}).get("batch_id"), db_init
+        table_cand = (db_init.get("candidates") or [])[0]
+        table_ref = table_cand["object_ref"]
+        t_text, err = text_of(session.call("aoci_update_entry", {
+            "batch_id": db_init["database_plan"]["batch_id"],
+            "entries": [{"object_ref": table_ref, "candidate_id": table_cand["candidate_id"],
+                         "new_entry": table_entry("customers")}],
+        }))
+        assert not err and (jload(t_text).get("terminal_proof") or {}).get("aligned"), t_text[:350]
+        assert aligned(fx)[0], "initial SQLite alignment failed"
+
+        def inject_current_oversized_entry(bad_line):
+            db_vol = os.path.join(fx, "aoci.database.txt")
+            with open(db_vol, encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+            replaced = False
+            for idx, line in enumerate(lines):
+                if line.startswith("customers["):
+                    lines[idx] = bad_line
+                    replaced = True
+                    break
+            assert replaced, lines
+            raw = ("\n".join(lines) + "\n").encode("utf-8")
+            with open(db_vol, "wb") as fh:
+                fh.write(raw)
+            digest = hashlib.sha256(raw).hexdigest()
+            bl_path = os.path.join(fx, ".aoci", "baseline.json")
+            with open(bl_path, encoding="utf-8") as fh:
+                bl = json.load(fh)
+            rec = bl["files"]["aoci.database.txt"]
+            rec["sha256"] = digest
+            if "lf_sha256" in rec:
+                rec["lf_sha256"] = digest
+            rec["size"] = len(raw)
+            updated_binding = False
+            for binding in bl["database_cognition"]["entries"]:
+                if binding.get("object_ref") == table_ref:
+                    binding["entry_sha256"] = hashlib.sha256(bad_line.encode("utf-8")).hexdigest()
+                    updated_binding = True
+                    break
+            assert updated_binding, bl["database_cognition"]
+            with open(bl_path, "w", encoding="utf-8") as fh:
+                json.dump(bl, fh, indent=2)
+                fh.write("\n")
+
+        # Path A: C3 S=60 (> Meta 50) while cognition_current -> no-arg aoci_maintain -> repair -> aligned.
+        bad_s = "customers[EB3T]: F:Stores customers records for the shopfloor service | R:- | A:- | S:" + ("s" * 60)
+        inject_current_oversized_entry(bad_s)
+        ok_verify, verify_s = aligned(fx)
+        assert not ok_verify and any(
+            f.get("code") == "fras_s_too_long" and f.get("target") == table_ref
+            for f in (verify_s.get("governance") or {}).get("findings", [])), verify_s
+        m_noarg, _, err = maintain(session)
+        assert not err and m_noarg.get("status") == "repair_required" and not m_noarg.get("aligned"), m_noarg
+        assert (m_noarg.get("database_plan") or {}).get("batch_id") and len(m_noarg.get("candidates") or []) == 1, m_noarg
+        c_s = m_noarg["candidates"][0]
+        assert c_s.get("domain") == "database" and c_s.get("object_ref") == table_ref, c_s
+        apply_s_text, err = text_of(session.call("aoci_update_entry", {
+            "batch_id": m_noarg["database_plan"]["batch_id"],
+            "entries": [{"object_ref": table_ref, "candidate_id": c_s["candidate_id"],
+                         "new_entry": table_entry("customers")}],
+        }))
+        apply_s = jload(apply_s_text)
+        assert not err and apply_s.get("status") == "applied" and (apply_s.get("terminal_proof") or {}).get("aligned"), apply_s_text[:350]
+        assert aligned(fx)[0], "verify must be aligned after no-arg Database structural repair"
+
+        # Path B: F=200 (> 160) while cognition_current -> scope=database Maintain -> repair -> aligned.
+        bad_f = "customers[EB5T]: F:" + ("f" * 200) + " | R:- | A:- | S:-"
+        inject_current_oversized_entry(bad_f)
+        m_db_text, err = text_of(session.call("aoci_maintain", {"scope": "database"}))
+        m_db = jload(m_db_text)
+        assert not err and m_db.get("status") == "repair_required" and not m_db.get("aligned"), m_db_text[:350]
+        assert f"fras_f_too_long: {table_ref}" in (m_db.get("findings") or []), m_db.get("findings")
+        plan_db = m_db.get("candidate_plan") or {}
+        assert plan_db.get("batch_id") and len(plan_db.get("candidates") or []) == 1, m_db_text[:350]
+        c_f = plan_db["candidates"][0]
+        assert c_f.get("object_ref") == table_ref and c_f.get("cognition_state") == "cognition_stale", c_f
+        apply_f_text, err = text_of(session.call("aoci_update_entry", {
+            "batch_id": plan_db["batch_id"],
+            "entries": [{"object_ref": table_ref, "candidate_id": c_f["candidate_id"],
+                         "new_entry": table_entry("customers")}],
+        }))
+        apply_f = jload(apply_f_text)
+        assert not err and apply_f.get("status") == "applied" and (apply_f.get("terminal_proof") or {}).get("aligned"), apply_f_text[:350]
+        m_db_after_text, err = text_of(session.call("aoci_maintain", {"scope": "database"}))
+        m_db_after = jload(m_db_after_text)
+        assert not err and m_db_after.get("status") == "applied" and m_db_after.get("aligned"), m_db_after_text[:350]
+        assert aligned(fx)[0], "verify must be aligned after scope=database structural repair"
+
+        rep.rec("governance", name, "PASS", "v1 Database cognition_current fras_s_too_long (no-arg) and fras_f_too_long (scope=database) both repaired to aligned")
     except (AssertionError, KeyError) as error:
         rep.rec("governance", name, "FAIL", str(error))
     finally:

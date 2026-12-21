@@ -25,6 +25,18 @@ const (
 	ObjectFRASV2AMaxRunes = 400
 	ObjectFRASV2AMaxItems = 6
 
+	// ObjectFRASV2LoadMax* are the fixed, config-independent structural load
+	// ceilings for Volumes v1 object parsing (cognition.Load, BuildProjectedSet,
+	// ValidateProjectedObjectVolume). Loading never reads .aoci/config.json or
+	// desired cognition_budget settings. Custom v2 policy bands are also bounded
+	// by these constants so any legally written v2 Entry remains loadable after
+	// any later budget change, while S retains Meta #S quota (LimitForC) as a
+	// lower bound so any legally written v0.2.0 Entry with an arbitrary positive
+	// Meta #S quota always loads too.
+	ObjectFRASV2LoadMaxFRunes = 4096
+	ObjectFRASV2LoadMaxRRunes = 4096
+	ObjectFRASV2LoadMaxSRunes = 4096
+
 	HeaderRequestMaxBytes   = 4 << 20
 	HeaderTextMaxBytes      = 512 << 10
 	EntriesRequestMaxBytes  = 16 << 20
@@ -103,6 +115,12 @@ const (
 	// only when the fields are unset; a mixed-host team lowers them.
 	MaintainTransportBudgetBytesClaudeCode = 40 << 10
 	OverviewChunkTokensClaudeCode          = 12000
+
+	// Antigravity spills large MCP tool responses to a per-call file whose
+	// read_file tool reads up to 46,080 bytes per call. A 12,000-token chunk
+	// (~36,000 body bytes plus JSON receipt and section_ordinals) fits in one
+	// read_file call with margin while keeping Overview chains compact.
+	OverviewChunkTokensAntigravity = 12000
 
 	// MaintainTransportListLimit bounds Maintain's advisory enumerations
 	// and the alignment findings of an unaligned ordinary Volumes Apply.

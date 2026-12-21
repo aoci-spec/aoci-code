@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"database/sql/driver"
 	"encoding/binary"
 	"errors"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -497,5 +499,126 @@ func TestRecvMessageRejectsImpossibleLengths(t *testing.T) {
 		if _, err := cn.recvMessage(&r); err == nil || !strings.Contains(err.Error(), "invalid backend message length") {
 			t.Fatalf("frame %v: err=%v", frame, err)
 		}
+	}
+}
+
+func TestAOCIRedactPWCoversAllForms(t *testing.T) {
+	cases := []struct {
+		in     string
+		secret string
+	}{
+		{"postgres://u@127.0.0.1:5432/db?password=QuerySecret123&sslmode=disable", "QuerySecret123"},
+		{"opengauss://u:UrlSecret456@127.0.0.1:5432/db?sslmode=disable", "UrlSecret456"},
+		{"host=127.0.0.1 password = SpacedSecret789 user=u", "SpacedSecret789"},
+		{`host=127.0.0.1 password='esc\'QuoteSecret' user=u`, "QuoteSecret"},
+		{`host=127.0.0.1 sslpassword='SSLSecret001' user=u`, "SSLSecret001"},
+		{`host=127.0.0.1 password='UnterminatedSecret002`, "UnterminatedSecret002"},
+		{"opengauss://u@127.0.0.1:5432/db?sslpassword=QuerySSLSecret003", "QuerySSLSecret003"},
+		{"postgres://u:BrokenURLSecret004@127.0.0.1:badport/db", "BrokenURLSecret004"},
+	}
+	for _, tc := range cases {
+		got := redactPW(tc.in)
+		if strings.Contains(got, tc.secret) {
+			t.Fatalf("redactPW(%q) leaked secret %q: %q", tc.in, tc.secret, got)
+		}
+	}
+	urlErr := &url.Error{Op: "parse", URL: "postgres://u:NestedURLErrSecret005@127.0.0.1:badport/db", Err: errors.New("invalid port")}
+	cfgErr := &parseConfigError{connString: urlErr.URL, msg: "cannot parse URL", err: urlErr}
+	if strings.Contains(cfgErr.Error(), "NestedURLErrSecret005") {
+		t.Fatalf("parseConfigError leaked secret from *url.Error: %q", cfgErr.Error())
+	}
+}
+
+func TestAOCIErrRecoverConvertsRuntimeError(t *testing.T) {
+	cn := &conn{}
+	var err error
+	func() {
+		defer cn.errRecover(&err)
+		var b []byte
+		_ = b[1]
+	}()
+	if err == nil || !strings.Contains(err.Error(), "protocol runtime error") {
+		t.Fatalf("expected protocol runtime error, got %v", err)
+	}
+	if cn.err.get() != driver.ErrBadConn {
+		t.Fatalf("expected connection marked bad, got %v", cn.err.get())
+	}
+}
+
+func TestAOCIRecvMessageLargeTruncatedHeaderDoesNotOOM(t *testing.T) {
+	// 5-byte header claiming 512 MiB followed immediately by EOF must fail
+	// cleanly with io.ErrUnexpectedEOF without pre-allocating 512 MiB.
+	frame := []byte{'D', 0x20, 0x00, 0x00, 0x04}
+	cn := &conn{buf: bufio.NewReader(bytes.NewReader(frame)), scratch: make([]byte, 512)}
+	var r readBuf
+	_, err := cn.recvMessage(&r)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("expected ErrUnexpectedEOF, got %v", err)
+	}
+}
+
+type deadlineRecorderConn struct {
+	net.Conn
+	deadline time.Time
+}
+
+func (d *deadlineRecorderConn) SetDeadline(t time.Time) error {
+	d.deadline = t
+	return nil
+}
+
+func TestAOCIUnblockAfterCancelSetsGraceDeadlineOnNilError(t *testing.T) {
+	rec := &deadlineRecorderConn{}
+	cn := &conn{c: rec}
+	before := time.Now()
+	cn.unblockAfterFailedCancel(nil)
+	if rec.deadline.IsZero() || rec.deadline.Before(before) || rec.deadline.After(before.Add(watchCancelDialContextTimeout+time.Second)) {
+		t.Fatalf("expected bounded grace deadline, got %v (before=%v)", rec.deadline, before)
+	}
+}
+
+func TestAOCIErrRecoverConvertsNonErrorPanicAndRejectsInvalidColumnFormat(t *testing.T) {
+	cn := &conn{}
+	var err error
+	func() {
+		defer cn.errRecover(&err)
+		panic("not reached")
+	}()
+	if err == nil || !strings.Contains(err.Error(), "unexpected protocol error") {
+		t.Fatalf("expected non-error panic converted to driver error, got %v", err)
+	}
+	if cn.err.get() != driver.ErrBadConn {
+		t.Fatalf("expected connection marked bad, got %v", cn.err.get())
+	}
+
+	// Build a RowDescription frame with 1 column and an invalid format code (99).
+	var buf bytes.Buffer
+	buf.Write([]byte{0, 1})        // 1 column
+	buf.WriteString("col\x00")     // name
+	buf.Write(make([]byte, 6))     // tableOID + attrNum
+	buf.Write([]byte{0, 0, 0, 25}) // OID text
+	buf.Write([]byte{0xff, 0xff})  // len
+	buf.Write([]byte{0, 0, 0, 0})  // mod
+	buf.Write([]byte{0, 99})       // invalid format code 99
+	rb := readBuf(buf.Bytes())
+
+	cn2 := &conn{}
+	var parseErr error
+	func() {
+		defer cn2.errRecover(&parseErr)
+		_ = parsePortalRowDescribe(&rb)
+	}()
+	if parseErr == nil || !strings.Contains(parseErr.Error(), "unknown column format code 99") {
+		t.Fatalf("expected unknown column format code error, got %v", parseErr)
+	}
+}
+
+func TestAOCICloseTxnClearsTxnFinish(t *testing.T) {
+	calls := 0
+	cn := &conn{txnFinish: func() { calls++ }}
+	cn.closeTxn()
+	cn.closeTxn()
+	if calls != 1 || cn.txnFinish != nil {
+		t.Fatalf("closeTxn must invoke txnFinish once and clear it: calls=%d nil=%t", calls, cn.txnFinish == nil)
 	}
 }

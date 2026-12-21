@@ -6,7 +6,7 @@
 
 [🇺🇸 English](README.md) | 🇨🇳 简体中文
 
-![Status](https://img.shields.io/badge/status-v0.2.0-brightgreen)
+![Status](https://img.shields.io/badge/status-v0.2.3-brightgreen)
 ![Runtime](https://img.shields.io/badge/runtime-local--first-blue)
 ![MCP](https://img.shields.io/badge/MCP-9%20tools-6f42c1)
 ![License](https://img.shields.io/badge/license-FSL--1.1--MIT-blue)
@@ -114,9 +114,9 @@ AOCI-CODE 通过 `aoci` CLI 和 MCP Server 将这套方法落实到项目中。
 - 同一个仓库的所有机器一起升级。由 0.2.0 初始化的仓库，旧版本会按不同的规则读取。
 - 切换后，在仍运行旧二进制的宿主里重启或刷新 AOCI 的 MCP 服务，再运行 `verify` 和 `check`。
 
-如果你的 `aoci.txt` 自带索引头和条目、没有 `#AOCI-ROOT-MANIFEST` 这一行，它用的是旧的单文件布局。0.2.0 仍能读取，但要先用 `aoci cognition onboard start --json` 迁移到 Cognition Volumes 才能写入，步骤见 [Migrating a Legacy repository](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/upgrading.md#migrating-a-legacy-repository-step-by-step)。
+如果你的 `aoci.txt` 自带索引头和条目、没有 `#AOCI-ROOT-MANIFEST` 这一行，它用的是旧的单文件布局。0.2.0 仍能读取，但要先用 `aoci cognition onboard start --json` 迁移到 Cognition Volumes 才能写入，步骤见 [Migrating a Legacy repository](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/upgrading.md#migrating-a-legacy-repository-step-by-step)。
 
-如果升级后所有治理写入都停住，并且 `.aoci/transactions/` 下留着一个 `entries-*.json` 回执，请看 [Stale optimization receipt left after upgrading from 0.1.x](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/troubleshooting.md#stale-optimization-receipt-left-in-aocitransactions-after-upgrading-from-01x)。完整清单见 [Upgrading](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/upgrading.md)。
+如果升级后所有治理写入都停住，并且 `.aoci/transactions/` 下留着一个 `entries-*.json` 回执，请看 [Stale optimization receipt left after upgrading from 0.1.x](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/troubleshooting.md#stale-optimization-receipt-left-in-aocitransactions-after-upgrading-from-01x)。完整清单见 [Upgrading](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/upgrading.md)。
 
 ## ⚙️ AOCI 如何工作
 
@@ -137,7 +137,7 @@ Root、Meta 与参与其中的对象 Volume 共同组成当前 Whole-Index。在
 
 ## 🔌 手动接入
 
-请从 canonical source 获取 AOCI-CODE，或使用 GitHub Releases 提供的签名包。使用预构建二进制前，请按[安装指南](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/install.md#signed-github-release-packages)选择基础、推荐或完整校验层级，并准确说明已完成的层级。请把本 README 和已验证二进制的稳定绝对路径交给 Codex、Claude Code、Cursor、OpenCode 等受信任 AI Agent。AI Agent 可以按照项目内的说明运行初始化、完成 MCP 接入并建立第一份索引。
+请从 canonical source 获取 AOCI-CODE，或使用 GitHub Releases 提供的签名包。使用预构建二进制前，请按[安装指南](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/install.md#signed-github-release-packages)选择基础、推荐或完整校验层级，并准确说明已完成的层级。请把本 README 和已验证二进制的稳定绝对路径交给 Codex、Claude Code、Cursor、OpenCode 等受信任 AI Agent。AI Agent 可以按照项目内的说明运行初始化、完成 MCP 接入并建立第一份索引。
 
 首次生成完整认知所需时间取决于仓库规模。正常接入过程包括：准备二进制文件、让 AI Agent 或用户初始化目标仓库、在宿主中提出“建立索引”、验证对齐。后续开发不需要在每个需求末尾重复提醒“维护索引”；项目规则和 AOCI MCP 工作流会在受管对象变化后引导 AI Agent 完成增量认知维护。
 
@@ -152,27 +152,27 @@ AOCI-CODE 接入的是 MCP 宿主，不直接接入模型供应商 API。DeepSee
 AI Agent 或宿主支持标准 stdio MCP 并能遵循工具合同时才能使用 AOCI-CODE；仅凭模型名称
 无法判断兼容性。
 
-签名包路线和可执行验证命令见[安装指南](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/install.md#signed-github-release-packages)；下面仍保留从源码构建的路线。
+签名包路线和可执行验证命令见[安装指南](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/install.md#signed-github-release-packages)；下面仍保留从源码构建的路线。
 
 ### 1. 📦 当前版本：使用经验证的软件包或从源码构建
 
 > [!IMPORTANT]
-> AOCI-CODE v0.2.0 是当前发布版本。它是采用 FSL-1.1-MIT 的 Fair Source/source-available 软件；具体条款见 [LICENSE](LICENSE)。可以从 canonical source 构建，也可以使用 [v0.2.0 GitHub Release](https://github.com/aoci-spec/aoci-code/releases/tag/v0.2.0) 提供的签名包；使用前请遵循[发布验证流程](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/install.md#signed-github-release-packages)。
+> AOCI-CODE v0.2.3 是当前发布版本。它是采用 FSL-1.1-MIT 的 Fair Source/source-available 软件；具体条款见 [LICENSE](LICENSE)。可以从 canonical source 构建，也可以使用 [v0.2.3 GitHub Release](https://github.com/aoci-spec/aoci-code/releases/tag/v0.2.3) 提供的签名包；使用前请遵循[发布验证流程](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/install.md#signed-github-release-packages)。
 
-签名 Release 二进制报告 `aoci version 0.2.0`。源码构建则报告由精确
+签名 Release 二进制报告 `aoci version 0.2.3`。源码构建则报告由精确
 Git checkout 派生的版本，例如 Release tag 之后的
-`v0.2.0-1-g<short-commit>`；工作树不干净时还会带 `-dirty`，并单独报告
+`v0.2.3-1-g<short-commit>`；工作树不干净时还会带 `-dirty`，并单独报告
 Git commit。二者表示不同构建输入，不是版本冲突。
 
 使用 GitHub CLI 下载前先完成认证，再下载带 tag 的 Release 资产：
 
 ```bash
 gh auth login
-gh release download v0.2.0 --repo aoci-spec/aoci-code
+gh release download v0.2.3 --repo aoci-spec/aoci-code
 ```
 
 如需匿名下载，请在浏览器中打开
-[v0.2.0 Release 页面](https://github.com/aoci-spec/aoci-code/releases/tag/v0.2.0)，
+[v0.2.3 Release 页面](https://github.com/aoci-spec/aoci-code/releases/tag/v0.2.3)，
 并下载所需 archive 与验证资产。
 
 克隆 canonical 仓库、构建二进制，并保持构建结果的路径稳定：
@@ -443,15 +443,14 @@ Meta 随后以约束每一条 Entry 的规则开头：
 #FRAS-Discipline: 2
 #FRAS-v2-Limits-Authority: machine-contract
 #S-Admission: non-inferable-and-error-preventing
-#S配额: C9-8≤600 C7-4≤200 C3-1≤50
 #Object-Kinds: code=file database=table
 ```
 
-其中最吃劲的是 `#FRAS-v2-Limits-Authority: machine-contract`：字段上限归二进制所有，而不归这段文本，所以项目无法靠改自己的 Meta 把上限放宽。`#S-Admission` 与 `#S配额` 专门约束 S 字段 —— 什么才允许写进去，以及每个重要度档位能花多少字符。标签字典紧跟在这些行之后，完整内容在下文展示。
+其中最吃劲的是 `#FRAS-v2-Limits-Authority: machine-contract`：字段结构硬上限归二进制所有，按 C 分档的 F/R/S 字符数与 UTF-8 字节数上限归 `.aoci/config.json` 中的 `cognition_budget` 策略（新仓库为 `cognition-budget-policy/v2`），而不归这段文本，所以项目无法靠改自己的 Meta 把上限放宽。`#S-Admission` 约束 S 字段什么才允许写进去（老 v1 仓库仍保留既有 `#S配额:` 行与 v1 预算）。标签字典紧跟在这些行之后，完整内容在下文展示。
 
 Code Volume 只以一行 `#AOCI-CODE-VOLUME: 1` 开头，其后全是目录段与 Entry。
 
-这些是新项目的起始值，不是固定的协议常量。此后以每个仓库自己的 Root 和 Meta 为准：老项目可能带着自定义标签字典，而用 `--locale en-US` 初始化的项目会写 `#Locale: en-US`，配额那一行的键名也随之变成英文的 `#S quota:`。
+这些是新项目的起始值，不是固定的协议常量。此后以每个仓库自己的 Root 和 Meta 为准：老项目可能带着自定义标签字典（或 v1 `#S配额:` 行），而用 `--locale en-US` 初始化的项目会写 `#Locale: en-US` 并使用对应英文起始 Meta。
 
 ### 📐 索引规则定义什么？
 
@@ -570,6 +569,7 @@ Code Volume、Database Volume 和 Scope 可以共同演进，但它们共享同�
 | **Cursor** | 返回 MCP 参考配置片段 | 不写入项目配置，仍需按宿主手工完成接入 |
 | **Qoder** | `--agent qoder` 写入 Qoder CLI 读取的项目级 `.mcp.json`（已用 `qoder mcp list` 验证）；IDE 把同一段粘到 设置 > MCP | 没有 hook 接入面，`--hooks` 会提示被忽略 |
 | **Pi** | `--agent pi` 写入 Pi 在项目被信任后读取的项目级 `.pi/mcp.json`（已用 `pi mcp list` 验证） | 不安装扩展或钩子，`--hooks` 会提示被忽略 |
+| **Antigravity** | `--agent antigravity` 写入工作区插件 `.agents/plugins/aoci/{plugin.json,mcp_config.json}`，并将 `overview_delivery.chunk_tokens` 设为 `12000` | 若当前会话尚未加载新插件 MCP，在项目目录新开会话即可；`--hooks` 会提示被忽略 |
 | **其他 MCP Host** | 连接标准 stdio Server | 需要手工配置并完成宿主专项验证 |
 
 ```bash
@@ -578,6 +578,7 @@ aoci --repo /absolute/path/to/repository init --agent codex --hooks
 aoci --repo /absolute/path/to/repository init --agent claude
 aoci --repo /absolute/path/to/repository init --agent claude --hooks
 aoci --repo /absolute/path/to/repository init --agent opencode
+aoci --repo /absolute/path/to/repository init --agent antigravity
 aoci --repo /absolute/path/to/repository init --agent cursor
 ```
 
@@ -770,7 +771,7 @@ aoci --repo . database source add \
 aoci --repo . database source access --source primary --json
 ```
 
-该命令不连接数据库，不返回凭据值，也不会要求普通用户在对话中粘贴 DSN。它只在进程内检查该环境变量是否已设置且非空，不校验连接串格式，因此 `status=ready` 不代表格式正确（格式与连通性要到显式运行 `source inspect`、`snapshot` 或 `verify` 时由驱动验证）。数据库或基础设施管理员应在 AOCI 进程外部提供对应环境变量，并授予只读、最小权限的系统目录访问能力。Source 配置只保存凭据**引用名称**，不保存 Secret。请在启动编码助手之前就把该环境变量配进宿主环境（例如 shell 配置），不要把密码写进对话、命令参数或项目文件；助手拿不到时会停下来告诉你。各服务端引擎（PostgreSQL、MySQL、openGauss）实际接受的连接串格式见[连接串格式](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/database-evidence.md#connection-string-formats)；在尚未设置凭据环境变量时，`aoci database source access --source <id> --json` 回包中的 `connection_string_example` 也会直接给出当前引擎接受的格式（无需额外查阅仓库文档）。
+该命令不连接数据库，不返回凭据值，也不会要求普通用户在对话中粘贴 DSN。它只在进程内检查该环境变量是否已设置且非空，不校验连接串格式，因此 `status=ready` 不代表格式正确（格式与连通性要到显式运行 `source inspect`、`snapshot` 或 `verify` 时由驱动验证）。数据库或基础设施管理员应在 AOCI 进程外部提供对应环境变量，并授予只读、最小权限的系统目录访问能力。Source 配置只保存凭据**引用名称**，不保存 Secret。请在启动编码助手之前就把该环境变量配进宿主环境（例如 shell 配置），不要把密码写进对话、命令参数或项目文件；助手拿不到时会停下来告诉你。各服务端引擎（PostgreSQL、MySQL、openGauss）实际接受的连接串格式见[连接串格式](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/database-evidence.md#connection-string-formats)；在尚未设置凭据环境变量时，`aoci database source access --source <id> --json` 回包中的 `connection_string_example` 也会直接给出当前引擎接受的格式（无需额外查阅仓库文档）。
 
 当前版本只提供 Environment Credential Provider。Vault、Kubernetes Secret、AWS/GCP/Azure 等 Cloud Secret Manager 可以在后续版本通过同一 Provider 边界接入，但它们不是当前能力，也不应在 README 中暗示已经可用。
 
@@ -925,30 +926,30 @@ aoci --repo . index agent guide --agent codex --json
 
 | 主题 | 文档 |
 | --- | --- |
-| 第一次使用 | [Getting Started](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/getting-started.md) |
-| 安装、升级与回滚 | [Install](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/install.md) · [Upgrade](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/upgrading.md) · [Rollback](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/rollback.md) · [Uninstall](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/uninstall.md) |
-| 排错 | [Troubleshooting](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/troubleshooting.md) |
-| AI Agent 与宿主 | [Agent Integrations](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/agent-integrations.md) · [Windows Host Agent](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/windows-host-agent.md) |
-| Whole-Index 与刷新 | [Overview Delivery](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/overview-delivery.md) · [Cognition Refresh](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/cognition-refresh.md) |
-| Cognition Volumes | [Volumes](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/cognition-volumes.md) · [Volumes Contract](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/spec/public/aoci-cognition-volumes-v1.txt) |
-| System Cognition | [System Cognition Runtime Contract](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/spec/public/aoci-system-cognition-runtime-v1.txt) |
-| Managed Scope | [Managed Scope and Budget](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/managed-scope-and-budget.md) · [Safe Inventory](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/safe-inventory-and-scope-refresh.md) |
-| Database | [Database Evidence](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/database-evidence.md) · [Database Cognition Authoring](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/database-cognition-authoring.md) |
-| 生命周期 | [Getting Started](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/getting-started.md) · [Upgrade](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/upgrading.md) · [Cognition Refresh](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/cognition-refresh.md) |
-| 格式与协议 | [Index Format](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/spec/public/aoci-index-format-v1.txt) · [Cognition Volumes Spec](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/spec/public/aoci-cognition-volumes-v1.txt) · [Object FRAS v2](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/spec/public/aoci-object-fras-v2.txt) |
-| 研究与发布 | [Supply Chain](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/supply-chain.md) |
+| 第一次使用 | [Getting Started](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/getting-started.md) |
+| 安装、升级与回滚 | [Install](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/install.md) · [Upgrade](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/upgrading.md) · [Rollback](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/rollback.md) · [Uninstall](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/uninstall.md) |
+| 排错 | [Troubleshooting](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/troubleshooting.md) |
+| AI Agent 与宿主 | [Agent Integrations](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/agent-integrations.md) · [Windows Host Agent](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/windows-host-agent.md) |
+| Whole-Index 与刷新 | [Overview Delivery](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/overview-delivery.md) · [Cognition Refresh](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/cognition-refresh.md) |
+| Cognition Volumes | [Volumes](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/cognition-volumes.md) · [Volumes Contract](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/spec/public/aoci-cognition-volumes-v1.txt) |
+| System Cognition | [System Cognition Runtime Contract](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/spec/public/aoci-system-cognition-runtime-v1.txt) |
+| Managed Scope | [Managed Scope and Budget](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/managed-scope-and-budget.md) · [Safe Inventory](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/safe-inventory-and-scope-refresh.md) |
+| Database | [Database Evidence](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/database-evidence.md) · [Database Cognition Authoring](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/database-cognition-authoring.md) |
+| 生命周期 | [Getting Started](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/getting-started.md) · [Upgrade](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/upgrading.md) · [Cognition Refresh](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/cognition-refresh.md) |
+| 格式与协议 | [Index Format](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/spec/public/aoci-index-format-v1.txt) · [Cognition Volumes Spec](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/spec/public/aoci-cognition-volumes-v1.txt) · [Object FRAS v2](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/spec/public/aoci-object-fras-v2.txt) |
+| 研究与发布 | [Supply Chain](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/docs/supply-chain.md) |
 
-> 上述文档和公开合同链接固定到 `v0.2.0`，因此即使从不包含 `docs/` 和
+> 上述文档和公开合同链接固定到 `v0.2.3`，因此即使从不包含 `docs/` 和
 > `spec/public/` 的 Release archive 中阅读本 README，链接仍然有效。
 
 ## 🧪 黑盒验证套件
 
-仓库在 [`scripts/blackbox/`](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/scripts/blackbox/README.md) 内置四套独立黑盒套件，
+仓库在 [`scripts/blackbox/`](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/scripts/blackbox/README.md) 内置四套独立黑盒套件，
 全部站在进程外、只通过公开 stdio MCP 协议与 CLI 检验构建出的 `aoci` 二进制：
 
 - **协议一致性** —— 62 项只读检查，覆盖 MCP 线协议表面，locale 相关语句另在
   `zh-CN` 下复核一遍；
-- **故障注入场景** —— 118 个场景，在一次性夹具仓库上检验游标篡改、崩溃恢复、
+- **故障注入场景** —— 124 个场景，在一次性夹具仓库上检验游标篡改、崩溃恢复、
   并发写入者与写前 hook 的安全性；
 - **冻结真实项目生命周期** —— 三个随仓库冻结的夹具项目：`repo-a`（TypeScript）
   与 `repo-b`（Python + MySQL）走完从 `init` 到漂移重对齐的完整生命周期，
@@ -967,7 +968,7 @@ OpenCode 与你自己的模型订阅），因此克隆仓库即可验证自己�
 fork；`AOCI_BIN` 也可以把一致性与场景套件指向任何声称实现了 `spec/public/`
 公开合同的其他二进制。这些套件随仓库克隆分发，二进制 Release archive 不包含
 它们。命令与结果解读见
-[`scripts/blackbox/README.md`](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/scripts/blackbox/README.md)。
+[`scripts/blackbox/README.md`](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/scripts/blackbox/README.md)。
 
 ## ⚖️ 研究、知识产权与许可证
 
@@ -978,17 +979,17 @@ AOCI-CODE 的研究论文和 Artifact 可以公开描述已发布的方法、实
 <details>
 <summary>贡献、安全与许可证</summary>
 
-外部贡献者可以按照 [CONTRIBUTING.md](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/CONTRIBUTING.md) 提交聚焦的改进。贡献者必须有权提交相关工作；被接受的贡献受仓库许可证和已发布的 inbound terms 约束，维护者也可能在合并前要求补充贡献者文件。
+外部贡献者可以按照 [CONTRIBUTING.md](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/CONTRIBUTING.md) 提交聚焦的改进。贡献者必须有权提交相关工作；被接受的贡献受仓库许可证和已发布的 inbound terms 约束，维护者也可能在合并前要求补充贡献者文件。
 
-请勿在公开 Issue 中披露疑似漏洞。请遵循 [SECURITY.md](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/SECURITY.md)；受监控的私密报告渠道和明确响应责任仍是公开 Release 的必要条件。
+请勿在公开 Issue 中披露疑似漏洞。请遵循 [SECURITY.md](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/SECURITY.md)；受监控的私密报告渠道和明确响应责任仍是公开 Release 的必要条件。
 
-AOCI-CODE v0.2.0 是采用 FSL-1.1-MIT 的 Fair Source/source-available 软件。适用条款见 [LICENSE](LICENSE)。
+AOCI-CODE v0.2.3 是采用 FSL-1.1-MIT 的 Fair Source/source-available 软件。适用条款见 [LICENSE](LICENSE)。
 
 </details>
 
 ## 💬 交流群
 
-用微信或企业微信扫码，先添加 AOCI 小助手（企业微信），小助手会拉您进讨论群，和维护者及其他用户直接交流。问题反馈和功能建议请尽量提 [GitHub Issue](https://github.com/aoci-spec/aoci-code/issues)，方便大家检索；疑似安全漏洞请按 [SECURITY.md](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/SECURITY.md) 私下报告，不要发在群里。
+用微信或企业微信扫码，先添加 AOCI 小助手（企业微信），小助手会拉您进讨论群，和维护者及其他用户直接交流。问题反馈和功能建议请尽量提 [GitHub Issue](https://github.com/aoci-spec/aoci-code/issues)，方便大家检索；疑似安全漏洞请按 [SECURITY.md](https://github.com/aoci-spec/aoci-code/blob/v0.2.3/SECURITY.md) 私下报告，不要发在群里。
 
 <img src="https://raw.githubusercontent.com/aoci-spec/aoci-code/main/assets/wecom-group-qr.png" alt="AOCI 小助手企业微信二维码" width="240">
 

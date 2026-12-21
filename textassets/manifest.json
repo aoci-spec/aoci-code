@@ -60,7 +60,8 @@
         "aoci.txt",
         ".aoci",
         "capacity_stop",
-        "host_context_capacity_exceeded"
+        "host_context_capacity_exceeded",
+        "server_capacity_tracking_saturated"
       ],
       "locale_anchors": {
         "zh-CN": [

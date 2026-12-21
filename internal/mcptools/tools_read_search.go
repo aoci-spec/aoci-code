@@ -13,6 +13,10 @@ import (
 )
 
 func handleSearch(root, mcpServiceVersion string, input searchIn, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
+	return handleSearchFor(root, mcpServiceVersion, input, refreshSession, volumeDeliveryOwner{})
+}
+
+func handleSearchFor(root, mcpServiceVersion string, input searchIn, refreshSession *cognitionRefreshSession, owner volumeDeliveryOwner) *mcp.CallToolResult {
 	start := time.Now()
 	loaded, fail := loadCognitionCtx(root)
 	if fail != nil {
@@ -22,7 +26,7 @@ func handleSearch(root, mcpServiceVersion string, input searchIn, refreshSession
 		return failResult(deliveryFail)
 	}
 	if loaded.set.LayoutMode == cognition.LayoutVolumesV1 {
-		return handleVolumeSearch(root, mcpServiceVersion, input, loaded, refreshSession, start)
+		return handleVolumeSearch(root, mcpServiceVersion, input, loaded, refreshSession, owner, start)
 	}
 	repository := loaded.legacyRepo()
 	matched, skipped, err := index.Search(repository.doc, input.Keyword, input.TagFilter)
@@ -62,7 +66,7 @@ func handleSearch(root, mcpServiceVersion string, input searchIn, refreshSession
 	return textResult(mcpMessage("mcp.search.summary", len(matched)) + builder.String())
 }
 
-func handleVolumeSearch(root, mcpServiceVersion string, input searchIn, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, start time.Time) *mcp.CallToolResult {
+func handleVolumeSearch(root, mcpServiceVersion string, input searchIn, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, owner volumeDeliveryOwner, start time.Time) *mcp.CallToolResult {
 	if _, _, err := index.Search(&index.Document{}, input.Keyword, input.TagFilter); err != nil {
 		return errResult(errBadArgs, localeSafeMCPDetail(err.Error()), mcpMessage("mcp.search.bad_query_hint"))
 	}
@@ -106,7 +110,7 @@ func handleVolumeSearch(root, mcpServiceVersion string, input searchIn, loaded *
 	}
 	ledger.Append(root, loaded.cfg.LedgerEnabled, ledger.Event{Op: "search", PathsCount: len(matched), TagFilter: input.TagFilter, DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceAgent, AOCIToolCalls: 1, LocalRecalls: 1})
 	return textResult(mcpMessage("mcp.search.summary", len(matched)) + builder.String() +
-		sessionCognitionSuffix(root, mcpServiceVersion, loaded.set, refreshSession))
+		sessionCognitionSuffixFor(root, mcpServiceVersion, loaded.set, refreshSession, owner))
 }
 
 func relBase(relativePath string) string {

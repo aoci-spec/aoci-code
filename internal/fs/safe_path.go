@@ -104,15 +104,14 @@ func NormalizeRelPath(raw string) (string, error) {
 	return clean, nil
 }
 
-// HashRegularFileInRoot streams the SHA-256 of root/rel only when every
-// component of rel is a real directory or, last, a regular file inside root:
-// a symbolic link, a FIFO, or a device anywhere on the way is refused before
-// anything is opened, the opened file must be the one inspected, and the
-// bytes are hashed as they are read, never held whole (rv34, rv35).
-func HashRegularFileInRoot(root, rel string) (string, error) {
+// OpenRegularFileInRoot opens root/rel only when rel normalizes strictly inside
+// root and every path segment is a real directory or, last, a regular file:
+// symlinks, FIFOs, devices, and traversal attempts are refused before opening,
+// and fstat must match the lstat identity.
+func OpenRegularFileInRoot(root, rel string) (*os.File, os.FileInfo, error) {
 	clean, err := NormalizeRelPath(rel)
 	if err != nil {
-		return "", err
+		return nil, nil, err
 	}
 	parts := strings.Split(clean, "/")
 	current := root
@@ -121,23 +120,53 @@ func HashRegularFileInRoot(root, rel string) (string, error) {
 		current = filepath.Join(current, part)
 		info, err := os.Lstat(current)
 		if err != nil {
-			return "", err
+			return nil, nil, err
 		}
 		last := index == len(parts)-1
-		if info.Mode()&os.ModeSymlink != 0 || (last && !info.Mode().IsRegular()) || (!last && !info.IsDir()) {
-			return "", fmt.Errorf("not a regular file inside the repository: %s", clean)
+		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || (last && !info.Mode().IsRegular()) || (!last && !info.IsDir()) {
+			return nil, nil, fmt.Errorf("not a regular file inside the repository: %s", clean)
 		}
 		inspected = info
 	}
 	file, err := os.Open(current)
 	if err != nil {
+		return nil, nil, err
+	}
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(inspected, opened) || !opened.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, nil, fmt.Errorf("file changed while it was opened: %s", clean)
+	}
+	return file, opened, nil
+}
+
+// CountFileLinesInRoot counts lines and returns the regular file size of
+// root/rel without following symlinks, escaping root, or opening non-regular
+// files such as FIFOs or devices.
+func CountFileLinesInRoot(root, rel string) (int, int64, error) {
+	file, info, err := OpenRegularFileInRoot(root, rel)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer file.Close()
+	lines, err := CountLines(file)
+	if err != nil {
+		return 0, 0, err
+	}
+	return lines, info.Size(), nil
+}
+
+// HashRegularFileInRoot streams the SHA-256 of root/rel only when every
+// component of rel is a real directory or, last, a regular file inside root:
+// a symbolic link, a FIFO, or a device anywhere on the way is refused before
+// anything is opened, the opened file must be the one inspected, and the
+// bytes are hashed as they are read, never held whole (rv34, rv35).
+func HashRegularFileInRoot(root, rel string) (string, error) {
+	file, _, err := OpenRegularFileInRoot(root, rel)
+	if err != nil {
 		return "", err
 	}
 	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil || !os.SameFile(inspected, opened) {
-		return "", fmt.Errorf("file changed while it was opened: %s", clean)
-	}
 	digest := sha256.New()
 	if _, err := io.Copy(digest, file); err != nil {
 		return "", err
@@ -207,7 +236,7 @@ func walkDirInRoot(root, rel string, create bool, perm os.FileMode) (string, err
 			if !create {
 				break
 			}
-			if mkErr := os.Mkdir(current, perm); mkErr != nil {
+			if mkErr := os.Mkdir(current, perm); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
 				return "", mkErr
 			}
 			info, statErr = os.Lstat(current)

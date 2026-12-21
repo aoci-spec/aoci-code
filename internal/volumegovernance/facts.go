@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/businesssource"
@@ -105,6 +106,111 @@ func Informational(code string) bool {
 // remaining never reached zero.
 type CodeAuthoringWork struct {
 	Targets []string
+}
+
+// IsStructuralFRASFinding reports whether code is one of the v1 structural
+// FRAS field-length governance findings (F/R/S rune limits).
+func IsStructuralFRASFinding(code string) bool {
+	switch code {
+	case machinecontract.FindingCodeFRASFTooLong,
+		machinecontract.FindingCodeFRASRTooLong,
+		machinecontract.FindingCodeFRASSTooLong:
+		return true
+	}
+	return false
+}
+
+// CodeAuthoringWorkForFacts derives the Code authoring work from drift plus
+// any existing non-orphan Code Entry flagged with a structural FRAS length
+// violation so Maintain and Guide plan its repair in the same batch flow.
+func CodeAuthoringWorkForFacts(set *cognition.Set, facts *Facts) CodeAuthoringWork {
+	if facts == nil {
+		return CodeAuthoringWork{}
+	}
+	work := CodeAuthoringWorkFor(set, facts.CodeDrift)
+	if set == nil {
+		return work
+	}
+	codeAsset := set.Volumes[cognition.ScopeCode]
+	if codeAsset == nil {
+		return work
+	}
+	entries := map[string]bool{}
+	for _, object := range codeAsset.Objects {
+		entries[object.CanonicalRef] = true
+	}
+	orphans := map[string]bool{}
+	for _, rel := range facts.CodeDrift.Orphan {
+		orphans[rel] = true
+	}
+	seen := map[string]bool{}
+	for _, path := range work.Targets {
+		seen[path] = true
+	}
+	extra := []string{}
+	for _, finding := range facts.Findings {
+		if finding.Domain != cognition.ScopeCode || !IsStructuralFRASFinding(finding.Code) {
+			continue
+		}
+		if !entries[finding.Target] {
+			continue
+		}
+		rel := strings.TrimPrefix(finding.Target, "code:")
+		if rel == "" || orphans[rel] || seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		extra = append(extra, rel)
+	}
+	sort.Strings(extra)
+	work.Targets = append(work.Targets, extra...)
+	return work
+}
+
+// DatabaseStructuralFRASRefs returns the sorted canonical object references of
+// current-evidence Database Entries that carry a structural FRAS length finding
+// and are not already in missing/stale/unbaselined drift, so Maintain and Guide
+// can include them for repair.
+func DatabaseStructuralFRASRefs(facts *Facts) []string {
+	if facts == nil {
+		return nil
+	}
+	currentItems := map[string]bool{}
+	for _, item := range facts.DatabaseCognition.Items {
+		if item.State == machinecontract.DatabaseCognitionCurrent {
+			currentItems[item.ObjectRef] = true
+		}
+	}
+	seen := map[string]bool{}
+	refs := []string{}
+	for _, finding := range facts.Findings {
+		if finding.Domain != cognition.ScopeDatabase || !IsStructuralFRASFinding(finding.Code) {
+			continue
+		}
+		if !currentItems[finding.Target] || seen[finding.Target] {
+			continue
+		}
+		seen[finding.Target] = true
+		refs = append(refs, finding.Target)
+	}
+	// Under cognition-budget-policy/v2 enforce, per-field limits are reported
+	// through Budget.Violations rather than AssessStructuralFRASFindings.
+	// Surface over-limit Database Entries here only under enforce mode so
+	// observe mode stays aligned with Verify/Check (T1-02).
+	if facts.Budget.Mode == machinecontract.BudgetModeEnforce {
+		for _, violation := range facts.Budget.Violations {
+			if !cognition.IsCanonicalDatabaseRef(violation.Path) {
+				continue
+			}
+			if !currentItems[violation.Path] || seen[violation.Path] {
+				continue
+			}
+			seen[violation.Path] = true
+			refs = append(refs, violation.Path)
+		}
+	}
+	sort.Strings(refs)
+	return refs
 }
 
 // CodeAuthoringWorkFor derives the work from the drift lists in Maintain's
@@ -283,15 +389,17 @@ type ManagedScopeFacts struct {
 }
 
 type BudgetFacts struct {
-	Mode             string                      `json:"mode"`
-	Status           string                      `json:"status"`
-	WholeIndexTokens int                         `json:"whole_index_tokens"`
-	TargetTokens     int                         `json:"target_tokens"`
-	WarningTokens    int                         `json:"warning_tokens"`
-	MaxTokens        int                         `json:"max_tokens"`
-	R                []cognitionbudget.FieldBand `json:"r"`
-	S                []cognitionbudget.FieldBand `json:"s"`
-	Violations       []cognitionbudget.Violation `json:"violations"`
+	Version          string                             `json:"version,omitempty"`
+	Mode             string                             `json:"mode"`
+	Status           string                             `json:"status"`
+	WholeIndexTokens int                                `json:"whole_index_tokens"`
+	TargetTokens     int                                `json:"target_tokens"`
+	WarningTokens    int                                `json:"warning_tokens"`
+	MaxTokens        int                                `json:"max_tokens"`
+	R                []cognitionbudget.FieldBand        `json:"r,omitempty"`
+	S                []cognitionbudget.FieldBand        `json:"s,omitempty"`
+	Fields           *cognitionbudget.FieldLimitsPolicy `json:"fields,omitempty"`
+	Violations       []cognitionbudget.Violation        `json:"violations"`
 	// SCoverage and the three high-importance figures are the same S-presence
 	// facts cognitionbudget.Report carries for a Legacy index, measured here
 	// over the Code Volume: the population a cognition_optimization pass
@@ -381,11 +489,18 @@ type Facts struct {
 // Bootstrap preflight. Database Evidence does not establish Code readiness.
 func (facts *Facts) CodeReadyForDatabaseBootstrap() bool {
 	drift := facts.CodeDrift
-	return facts.StructureValid && facts.Code.AssetState == cognition.AssetPresent &&
+	return facts.StructureValid && !facts.RecoveryPending &&
+		facts.Code.AssetState == cognition.AssetPresent &&
+		facts.CodeDriftStatus != machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker &&
+		facts.CodeDriftStatus != machinecontract.CodeDriftStatusNotApplicable &&
 		facts.ManagedScope.Aligned && facts.ManagedScope.ObservedPendingReview == 0 &&
 		len(drift.Missing)+len(drift.Orphan)+len(drift.Stale)+len(drift.Unbaselined) == 0 &&
 		!slices.ContainsFunc(facts.Findings, func(finding Finding) bool {
-			return finding.Code == "code_volume_unbaselined"
+			return finding.Code == "code_volume_unbaselined" ||
+				finding.Code == "root_locale_mismatch" ||
+				finding.Code == "cognition_budget_exceeded" ||
+				finding.Code == "cognition_budget_policy_invalid" ||
+				(finding.Domain == cognition.ScopeCode && IsStructuralFRASFinding(finding.Code))
 		})
 }
 
@@ -578,7 +693,7 @@ func BoundListsForTransport(facts *Facts, limit int) *Facts {
 // governance authorities. The result is deterministic for the same formal
 // bytes, Baseline, configuration, Curation, and saved Database Evidence.
 func Assess(root string, cfg *config.Config, set *cognition.Set) (*Facts, error) {
-	return assess(root, cfg, set, nil)
+	return assess(root, cfg, set, nil, "", nil)
 }
 
 // AssessWithSnapshot returns the same governance verdict and the Code source
@@ -586,8 +701,27 @@ func Assess(root string, cfg *config.Config, set *cognition.Set) (*Facts, error)
 // The caller may reuse the verdict only while all of its inputs remain equal.
 func AssessWithSnapshot(root string, cfg *config.Config, set *cognition.Set) (*Facts, *managedstate.State, error) {
 	var snapshot *managedstate.State
-	facts, err := assess(root, cfg, set, &snapshot)
+	facts, err := assess(root, cfg, set, nil, "", &snapshot)
 	return facts, snapshot, err
+}
+
+// AssessWithManagedState evaluates the same governance verdict while reusing a
+// caller-validated Code managed state from the same locked commit/alignment
+// sequence. When the preloaded state does not match the live Baseline's policy
+// or budget bindings, it falls back transparently to managedstate.LoadFromBaseline.
+func AssessWithManagedState(root string, cfg *config.Config, set *cognition.Set, preloaded *managedstate.State, precomputedBusinessSourceSHA string) (*Facts, error) {
+	return assess(root, cfg, set, preloaded, precomputedBusinessSourceSHA, nil)
+}
+
+func canRebindPreloadedManagedState(preloaded *managedstate.State, loadedBaseline *baseline.Baseline) bool {
+	if preloaded == nil || loadedBaseline == nil || preloaded.Legacy || preloaded.ScopeChangeRequired ||
+		preloaded.Evaluation == nil || preloaded.Baseline == nil ||
+		preloaded.Baseline.ManagedScope == nil || loadedBaseline.ManagedScope == nil {
+		return false
+	}
+	return preloaded.Baseline.ManagedScope.PolicyIdentity == loadedBaseline.ManagedScope.PolicyIdentity &&
+		preloaded.Baseline.ManagedScope.BudgetPolicyIdentity == loadedBaseline.ManagedScope.BudgetPolicyIdentity &&
+		preloaded.Baseline.ManagedScope.HighRiskApprovalDigest == loadedBaseline.ManagedScope.HighRiskApprovalDigest
 }
 
 // BaselineRestoreError binds the restore command to the malformed Baseline
@@ -604,7 +738,7 @@ func (err *BaselineRestoreError) Error() string {
 
 func (err *BaselineRestoreError) Unwrap() error { return err.cause }
 
-func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **managedstate.State) (*Facts, error) {
+func assess(root string, cfg *config.Config, set *cognition.Set, preloaded *managedstate.State, precomputedBusinessSourceSHA string, snapshot **managedstate.State) (*Facts, error) {
 	if cfg == nil || set == nil || set.LayoutMode != cognition.LayoutVolumesV1 {
 		return nil, fmt.Errorf("volumes_governance_input_invalid")
 	}
@@ -656,13 +790,21 @@ func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **mana
 	// The Code drift and the formal asset checks share one Baseline read.
 	// The business-source manifest below reuses the resulting managed state.
 	var managed *managedstate.State
+	reusedPreloaded := false
 	if asset := enabledAsset(set, cognition.ScopeCode); asset != nil {
 		facts.EnabledDomains = append(facts.EnabledDomains, cognition.ScopeCode)
 		facts.Code = assetFacts(asset, true)
 		facts.CodeEntryCount = asset.ObjectCount
-		managed, err = managedstate.LoadFromBaseline(root, cfg, loadedBaseline)
-		if err != nil {
-			managed = nil
+		if canRebindPreloadedManagedState(preloaded, loadedBaseline) {
+			rebound := *preloaded
+			rebound.Baseline = loadedBaseline
+			managed = &rebound
+			reusedPreloaded = true
+		} else {
+			managed, err = managedstate.LoadFromBaseline(root, cfg, loadedBaseline)
+			if err != nil {
+				managed = nil
+			}
 		}
 		assessCode(root, cfg, set, state, facts, managed)
 		if snapshot != nil {
@@ -704,26 +846,35 @@ func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **mana
 	// naming it a second time as a business-source failure sent operators to look
 	// in a subsystem that was working. The derived report is dropped, and every
 	// other cause now carries the exact machine token instead of being erased.
-	var manifest *businesssource.Manifest
-	var manifestErr error
-	if managed != nil {
-		manifest, manifestErr = businesssource.BuildFromState(root, cfg, managed, "")
+	if reusedPreloaded && precomputedBusinessSourceSHA != "" {
+		facts.BusinessSourceSHA256 = precomputedBusinessSourceSHA
 	} else {
-		manifest, manifestErr = businesssource.Build(root, "")
-	}
-	switch {
-	case manifestErr == nil:
-		facts.BusinessSourceSHA256 = manifest.AggregateSHA256
-	case errors.Is(manifestErr, businesssource.ErrScopeChangeRequired):
-	default:
-		facts.Findings = append(facts.Findings, Finding{
-			Code:  "business_source_manifest_invalid",
-			Cause: businessSourceCause(manifestErr),
-		})
+		var manifest *businesssource.Manifest
+		var manifestErr error
+		if managed != nil {
+			manifest, manifestErr = businesssource.BuildFromState(root, cfg, managed, "")
+		} else {
+			manifest, manifestErr = businesssource.Build(root, "")
+		}
+		switch {
+		case manifestErr == nil:
+			facts.BusinessSourceSHA256 = manifest.AggregateSHA256
+		case errors.Is(manifestErr, businesssource.ErrScopeChangeRequired):
+		default:
+			facts.Findings = append(facts.Findings, Finding{
+				Code:  "business_source_manifest_invalid",
+				Cause: businessSourceCause(manifestErr),
+			})
+		}
 	}
 
 	facts.Budget = AssessProjectedBudget(cfg, set)
-	if facts.Budget.Mode == machinecontract.BudgetModeEnforce && len(facts.Budget.Violations) > 0 {
+	if len(facts.Budget.Violations) > 0 && facts.Budget.Violations[0].Code == "cognition_budget_policy_invalid" {
+		// An invalid budget policy fails closed regardless of Mode (T1-08).
+		facts.Findings = append(facts.Findings, Finding{
+			Code: "cognition_budget_policy_invalid",
+		})
+	} else if facts.Budget.Mode == machinecontract.BudgetModeEnforce && len(facts.Budget.Violations) > 0 {
 		// The code alone left the operator to guess. Only Entry fields over their
 		// C band reach here, and the bands are a project-owned policy, so both
 		// levers are named: re-author the named Entries, or raise the band
@@ -734,6 +885,7 @@ func assess(root string, cfg *config.Config, set *cognition.Set, snapshot **mana
 			SafeRepairAction: budgetExceededRepairAction(facts.Budget),
 		})
 	}
+	facts.Findings = append(facts.Findings, AssessStructuralFRASFindings(cfg, set)...)
 
 	// The one pending-receipt detection every consumer shares; see
 	// cognitiontxn.Pending. Each receipt is its own finding so the Guide can
@@ -987,6 +1139,7 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 	ownershipOrphans = sortedUnique(ownershipOrphans)
 	facts.CodeDrift.Orphan = ownershipOrphans
 	if managed == nil {
+		facts.ManagedScope.Aligned = false
 		facts.CodeDriftStatus = machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker
 		facts.CodeDriftStatusReason = machinecontract.CodeDriftReasonManagedScopeInvalid
 		facts.Findings = append(facts.Findings, Finding{Code: "managed_scope_invalid", Domain: cognition.ScopeCode})
@@ -1278,13 +1431,15 @@ func restoreCommand(root string, paths []string) string {
 }
 
 // quoteShellArgument quotes one argument for the Host's shell: double quotes
-// on Windows, where a path cannot hold one, single quotes elsewhere.
+// on Windows (compatible with both cmd.exe and PowerShell while rejecting any
+// metacharacter that either shell interprets inside double quotes), POSIX
+// single quotes elsewhere.
 func quoteShellArgument(argument string) (string, bool) {
 	if strings.ContainsAny(argument, "\x00\r\n") {
 		return "", false
 	}
 	if runtime.GOOS == "windows" {
-		if strings.Contains(argument, `"`) {
+		if strings.ContainsAny(argument, "\"`$%!") {
 			return "", false
 		}
 		return `"` + argument + `"`, true
@@ -1436,10 +1591,96 @@ func budgetExceededCause(budget BudgetFacts) string {
 // should consider them. Raising a band is a governed change, so the sequence
 // names the Scope Change it actually requires rather than only the edit command.
 func budgetExceededRepairAction(budget BudgetFacts) string {
-	return "re-author the named Entries within their C band, " +
-		"or raise the band: save what aoci scope budget show prints, with that band's max_tokens raised, as .aoci/budget-policy.json, " +
+	return "re-author the named Entries within their C band (or switch to observe, compress oversized Entries with cognition_optimization, and re-enable enforce), " +
+		"or raise the band: save what aoci scope budget show prints, with that band's limit raised, as .aoci/budget-policy.json, " +
 		"run aoci scope budget set --policy-file .aoci/budget-policy.json, " +
 		"then activate it through the same governed Scope Change sequence"
+}
+
+// AssessStructuralFRASFindings reports structural FRAS v2 field-length
+// violations against the repository's current effective policy.
+//
+// Loading (cognition.Load) guards only fixed readability ceilings so existing
+// indices remain loadable across policy transitions. Governance enforces the
+// active policy's structural limits here:
+//   - Under cognition-budget-policy/v1 (both enforce and observe, preserving
+//     v0.2.0 semantics): F <= 160 runes, R <= 360 runes, and S <= LimitForC(Meta).
+//   - Under cognition-budget-policy/v2: F/R/S rune and UTF-8 byte limits are
+//     already evaluated by AssessProjectedBudget, so this check emits nothing
+//     and never double-counts.
+func AssessStructuralFRASFindings(cfg *config.Config, set *cognition.Set) []Finding {
+	if cfg == nil || set == nil {
+		return nil
+	}
+	policy, err := cognitionbudget.Normalize(cfg.EffectiveCognitionBudget())
+	if err != nil || policy.IsV2() {
+		return nil
+	}
+	limits := machinecontract.ObjectFRASV2Limits()
+	quota := index.ExtractSQuotaThresholds(string(set.Meta.Raw))
+	findings := []Finding{}
+	for _, id := range []string{cognition.ScopeCode, cognition.ScopeDatabase} {
+		asset := enabledAsset(set, id)
+		if asset == nil {
+			continue
+		}
+		for _, object := range asset.Objects {
+			entry := object.Entry
+			if entry == nil {
+				continue
+			}
+			if actual := utf8.RuneCountInString(entry.F); actual > limits.FMaxRunes {
+				findings = append(findings, Finding{
+					Code:             machinecontract.FindingCodeFRASFTooLong,
+					Domain:           id,
+					Target:           object.CanonicalRef,
+					Cause:            fmt.Sprintf("rune_count=%d;max_runes=%d", actual, limits.FMaxRunes),
+					SafeRepairAction: "re-author the Entry within the Volumes v1 F limit via aoci_maintain and aoci_update_entry",
+				})
+			}
+			if actual := utf8.RuneCountInString(entry.R); actual > limits.RMaxRunes {
+				findings = append(findings, Finding{
+					Code:             machinecontract.FindingCodeFRASRTooLong,
+					Domain:           id,
+					Target:           object.CanonicalRef,
+					Cause:            fmt.Sprintf("rune_count=%d;max_runes=%d", actual, limits.RMaxRunes),
+					SafeRepairAction: "re-author the Entry within the Volumes v1 R limit via aoci_maintain and aoci_update_entry",
+				})
+			}
+			if importance := structuralEntryImportance(entry); importance > 0 {
+				maxS, _ := quota.LimitForC(importance)
+				if actual := utf8.RuneCountInString(entry.S); actual > maxS {
+					findings = append(findings, Finding{
+						Code:             machinecontract.FindingCodeFRASSTooLong,
+						Domain:           id,
+						Target:           object.CanonicalRef,
+						Cause:            fmt.Sprintf("c=%d;rune_count=%d;max_runes=%d", importance, actual, maxS),
+						SafeRepairAction: "re-author the Entry within the Volumes v1 S quota via aoci_maintain and aoci_update_entry",
+					})
+				}
+			}
+		}
+	}
+	sort.Slice(findings, func(i, j int) bool {
+		if findings[i].Domain != findings[j].Domain {
+			return findings[i].Domain < findings[j].Domain
+		}
+		if findings[i].Target != findings[j].Target {
+			return findings[i].Target < findings[j].Target
+		}
+		return findings[i].Code < findings[j].Code
+	})
+	return findings
+}
+
+func structuralEntryImportance(entry *index.Entry) int {
+	if entry == nil {
+		return 0
+	}
+	if value := entry.TagsParsed["C"]; len(value) == 1 && value[0] >= '1' && value[0] <= '9' {
+		return int(value[0] - '0')
+	}
+	return 0
 }
 
 // AssessProjectedBudget applies the same deterministic Volume budget facts to
@@ -1453,7 +1694,7 @@ func AssessProjectedBudget(cfg *config.Config, set *cognition.Set) BudgetFacts {
 	}
 	bytes := len(set.Root.Raw) + len(set.Meta.Raw)
 	violations := []cognitionbudget.Violation{}
-	coverage := cognitionbudget.NewSCoverageTally(policy.S)
+	coverage := cognitionbudget.NewSCoverageTallyForPolicy(policy)
 	// The Meta rune quota floors the S token limit for the projected set.
 	quota := index.ExtractSQuotaThresholds(string(set.Meta.Raw))
 	for _, id := range []string{cognition.ScopeCode, cognition.ScopeDatabase} {
@@ -1489,13 +1730,19 @@ func AssessProjectedBudget(cfg *config.Config, set *cognition.Set) BudgetFacts {
 		}
 		return violations[i].Field < violations[j].Field
 	})
-	return BudgetFacts{Mode: policy.Mode, Status: status, WholeIndexTokens: tokens,
+	facts := BudgetFacts{Version: policy.Version, Mode: policy.Mode, Status: status, WholeIndexTokens: tokens,
 		TargetTokens: policy.WholeIndex.TargetTokens, WarningTokens: policy.WholeIndex.WarningTokens,
-		MaxTokens: policy.WholeIndex.MaxTokens, R: append([]cognitionbudget.FieldBand{}, policy.R...),
-		S: cognitionbudget.EffectiveSFieldBands(policy.S, quota), Violations: violations,
+		MaxTokens: policy.WholeIndex.MaxTokens, Violations: violations,
 		SCoverage: coverage.Bands, HighImportanceEntries: coverage.HighImportanceEntries,
 		HighImportanceSAbsent:        coverage.HighImportanceSAbsent,
 		HighImportanceSAbsentPercent: coverage.HighImportanceSAbsentPercent()}
+	if policy.IsV2() {
+		facts.Fields = cognitionbudget.Clone(policy).Fields
+	} else {
+		facts.R = append([]cognitionbudget.FieldBand{}, policy.R...)
+		facts.S = cognitionbudget.EffectiveSFieldBands(policy.S, quota)
+	}
+	return facts
 }
 
 // baselineMatches judges a formal Volume against its Baseline record through
@@ -1586,17 +1833,61 @@ func (facts *Facts) BlockingRemediation() (string, string) {
 		}
 	}
 	if facts != nil && len(facts.Findings) > 0 {
+		dbAuthorable := databaseAuthorableSet(facts)
+		for _, finding := range facts.Findings {
+			if isBlockingFinding(finding, dbAuthorable) {
+				return finding.Code, machinecontract.MaintainActionResolveBlocker
+			}
+		}
 		return facts.Findings[0].Code, machinecontract.MaintainActionResolveBlocker
 	}
 	return "", machinecontract.MaintainActionResolveBlocker
+}
+
+func databaseAuthorableSet(facts *Facts) map[string]bool {
+	dbAuthorable := map[string]bool{}
+	if facts == nil {
+		return dbAuthorable
+	}
+	for _, item := range facts.DatabaseCognition.Items {
+		switch item.State {
+		case machinecontract.DatabaseCognitionCurrent,
+			machinecontract.DatabaseCognitionMissing,
+			machinecontract.DatabaseCognitionStale,
+			machinecontract.DatabaseCognitionUnbaselined:
+			dbAuthorable[item.ObjectRef] = true
+		}
+	}
+	return dbAuthorable
+}
+
+func isEvidenceFinding(code string) bool {
+	return strings.HasPrefix(code, "database_evidence") ||
+		strings.Contains(code, "evidence_unavailable") ||
+		strings.Contains(code, "evidence_invalid")
+}
+
+func isAuthoringFinding(finding Finding, dbAuthorable map[string]bool) bool {
+	return finding.Code == "code_missing" || finding.Code == "code_stale" || finding.Code == "code_unbaselined" || finding.Code == "code_orphan" ||
+		strings.HasPrefix(finding.Code, "database_missing") || strings.HasPrefix(finding.Code, "database_stale") || strings.HasPrefix(finding.Code, "database_unbaselined") ||
+		strings.HasPrefix(finding.Code, "database_cognition_missing") || strings.HasPrefix(finding.Code, "database_cognition_stale") || strings.HasPrefix(finding.Code, "database_cognition_unbaselined") ||
+		(IsStructuralFRASFinding(finding.Code) && (finding.Domain == cognition.ScopeCode || dbAuthorable[finding.Target]))
+}
+
+func isBlockingFinding(finding Finding, dbAuthorable map[string]bool) bool {
+	if Informational(finding.Code) || finding.Code == "observed_pending" || isEvidenceFinding(finding.Code) || isAuthoringFinding(finding, dbAuthorable) {
+		return false
+	}
+	return true
 }
 
 func finalize(facts *Facts) {
 	blocked, otherBlocked, evidence, authoring := false, false, false, false
 	observedPending := false
 	domains := map[string]bool{}
+	dbAuthorable := databaseAuthorableSet(facts)
 	for _, finding := range facts.Findings {
-		if finding.Domain != "" {
+		if finding.Domain != "" && !Informational(finding.Code) {
 			domains[finding.Domain] = true
 		}
 		switch {
@@ -1607,14 +1898,12 @@ func finalize(facts *Facts) {
 		case Informational(finding.Code):
 		case finding.Code == "observed_pending":
 			observedPending = true
-		case strings.HasPrefix(finding.Code, "database_evidence") || strings.Contains(finding.Code, "evidence_unavailable") || strings.Contains(finding.Code, "evidence_invalid"):
+		case isEvidenceFinding(finding.Code):
 			evidence = true
 		// A Code orphan is cleared in the same aoci_update_entry batch as the
 		// authoring work (removals), so it is authoring, not a stop; a Database
 		// orphan still goes through aoci_remove_entry and stays blocked below.
-		case finding.Code == "code_missing" || finding.Code == "code_stale" || finding.Code == "code_unbaselined" || finding.Code == "code_orphan" ||
-			strings.HasPrefix(finding.Code, "database_missing") || strings.HasPrefix(finding.Code, "database_stale") || strings.HasPrefix(finding.Code, "database_unbaselined") ||
-			strings.HasPrefix(finding.Code, "database_cognition_missing") || strings.HasPrefix(finding.Code, "database_cognition_stale") || strings.HasPrefix(finding.Code, "database_cognition_unbaselined"):
+		case isAuthoringFinding(finding, dbAuthorable):
 			authoring = true
 		default:
 			blocked = true

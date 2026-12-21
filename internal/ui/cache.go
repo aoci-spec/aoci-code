@@ -52,9 +52,18 @@ type cacheEntry struct {
 	entries     []EntryView
 }
 
+type sourceStatEntry struct {
+	size      int64
+	mtimeNS   int64
+	lines     int
+	bpeTokens int
+	checkedAt time.Time
+}
+
 type repoSlot struct {
-	mu    sync.Mutex
-	entry *cacheEntry
+	mu          sync.Mutex
+	entry       *cacheEntry
+	sourceStats map[string]sourceStatEntry
 }
 
 type repoCache struct {
@@ -68,9 +77,32 @@ func (c *repoCache) slot(root string) *repoSlot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries[root] == nil {
-		c.entries[root] = &repoSlot{}
+		c.entries[root] = &repoSlot{sourceStats: map[string]sourceStatEntry{}}
 	}
 	return c.entries[root]
+}
+
+const repoCacheIdleEvictTTL = 5 * time.Minute
+
+// prune drops cached slots for roots that are no longer active (configured or
+// currently running an aoci mcp server) once idle past repoCacheIdleEvictTTL,
+// preventing unbounded memory growth on long-running panels (T4-15).
+func (c *repoCache) prune(activeRoots map[string]bool) {
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for root, slot := range c.entries {
+		if activeRoots[root] {
+			continue
+		}
+		if slot.mu.TryLock() {
+			idle := slot.entry == nil || now.Sub(slot.entry.checkedAt) >= repoCacheIdleEvictTTL
+			slot.mu.Unlock()
+			if idle {
+				delete(c.entries, root)
+			}
+		}
+	}
 }
 
 func fingerprint(root string, running []Instance) string {
@@ -104,7 +136,10 @@ func (c *repoCache) get(root string, options Options, running []Instance, force 
 	if !force && previous != nil && previous.fingerprint == current && now.Sub(previous.checkedAt) < cacheRecheckInterval {
 		return previous, nil
 	}
-	snapshot, entries := buildSnapshot(root, options, running)
+	if slot.sourceStats == nil {
+		slot.sourceStats = map[string]sourceStatEntry{}
+	}
+	snapshot, entries := buildSnapshotWithStats(root, options, running, slot.sourceStats)
 	generatedAt := snapshot.GeneratedAt
 	if previous != nil {
 		snapshot.GeneratedAt = previous.snapshot.GeneratedAt

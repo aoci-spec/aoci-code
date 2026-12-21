@@ -178,7 +178,10 @@ Dotted Tags remain a Legacy read-compatibility form. Exact object and FRAS
 rules are defined by `aoci-object-fras-v2.txt` and
 `s-field-discipline.txt`.
 
-The default S quota declaration used by the public starter contract is:
+New Volumes repositories govern per-C F/R/S rune and UTF-8 byte ceilings through
+`cognition-budget-policy/v2` in `.aoci/config.json` and omit `#S quota:` from
+starter Meta. For existing v1 repositories and Legacy headers, the default S
+quota declaration remains:
 
 #S配额: C9-8≤600 C7-4≤200 C3-1≤50
 

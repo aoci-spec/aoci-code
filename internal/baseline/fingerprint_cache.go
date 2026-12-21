@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
@@ -28,17 +30,38 @@ const (
 )
 
 // fingerprintCacheWrites is cleared by the commands documented to change no
-// byte of the repository (the status page, scan --dry-run): they still take
-// hits, they never save.
-var fingerprintCacheWrites = true
+// byte of the repository (the status page, scan --dry-run, engine.Governance):
+// they still take hits, they never save.
+var (
+	fingerprintCacheWrites       atomic.Bool
+	fingerprintCacheDisableDepth atomic.Int32
+)
+
+func init() {
+	fingerprintCacheWrites.Store(true)
+}
 
 // SetFingerprintCacheWrites decides for this process whether a cache may be
 // saved; reads are unaffected either way.
-func SetFingerprintCacheWrites(enabled bool) { fingerprintCacheWrites = enabled }
+func SetFingerprintCacheWrites(enabled bool) { fingerprintCacheWrites.Store(enabled) }
 
-// FingerprintCacheWritesEnabled reports the current switch, so a command that
-// turns saves off for its own read can restore what it found.
-func FingerprintCacheWritesEnabled() bool { return fingerprintCacheWrites }
+// FingerprintCacheWritesEnabled reports whether cache saves are currently
+// permitted for this process.
+func FingerprintCacheWritesEnabled() bool {
+	return fingerprintCacheWrites.Load() && fingerprintCacheDisableDepth.Load() == 0
+}
+
+// DisableFingerprintCacheWrites temporarily disables cache saves in a
+// race-free, panic-safe, re-entrant scope and returns an idempotent restore callback (T3-12).
+func DisableFingerprintCacheWrites() func() {
+	fingerprintCacheDisableDepth.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			fingerprintCacheDisableDepth.Add(-1)
+		})
+	}
+}
 
 type fingerprintCacheEntry struct {
 	Size        int64       `json:"size"`
@@ -215,7 +238,7 @@ func (c *FingerprintCache) KnownLines(path, rel string) (int, bool) {
 // passes so the file tracks the tree. The .aoci directory is never created
 // here, so a read on a repository without AOCI assets leaves no trace.
 func (c *FingerprintCache) Save(pruneUnseen bool) {
-	if c == nil || c.disabled || !fingerprintCacheWrites {
+	if c == nil || c.disabled || !FingerprintCacheWritesEnabled() {
 		return
 	}
 	if pruneUnseen {
@@ -229,7 +252,11 @@ func (c *FingerprintCache) Save(pruneUnseen bool) {
 	if !c.dirty {
 		return
 	}
-	if info, err := os.Stat(filepath.Dir(c.path)); err != nil || !info.IsDir() {
+	dir := filepath.Dir(c.path)
+	if info, err := os.Lstat(dir); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return
+	}
+	if info, err := os.Lstat(c.path); err == nil && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular()) {
 		return
 	}
 	data, err := json.Marshal(fingerprintCacheDocument{Version: fingerprintCacheVersion, Entries: c.entries})

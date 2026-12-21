@@ -460,7 +460,19 @@ func Build(repositoryRoot, preparedAt string, candidates CandidateSet) (*Preview
 		projection.ProjectedWholeIndexTokens = cognitionbudget.EstimateTokensOfSize(wholeBytes - len(indexBytes) + len(projectedBytes))
 		projection.BatchDeltaTokens = projection.ProjectedWholeIndexTokens - projection.CurrentTokens
 	}
-	if len(projection.Violations) > 0 {
+	budgetBlocked := len(projection.Violations) > 0
+	if budgetPolicy.IsV2() {
+		// Under v2, observe mode allows activating a policy over existing
+		// violations so the operator can compress them via cognition_optimization
+		// before switching to enforce. v1 preserves its exact v0.2.0 refusal.
+		budgetBlocked = !projection.Allowed
+	}
+	if budgetBlocked {
+		if budgetPolicy.IsV2() {
+			return nil, fmt.Errorf("cognition_budget_exceeded: current=%d projected=%d target=%d warning=%d max=%d delta=%d violations=%d suggested=%v; switch budget mode to observe (aoci scope budget set --mode observe && aoci scope activate), compress oversized entries via cognition_optimization, then re-enable enforce",
+				projection.CurrentTokens, projection.ProjectedWholeIndexTokens, projection.TargetTokens,
+				projection.WarningTokens, projection.MaxTokens, projection.BatchDeltaTokens, len(projection.Violations), projection.SuggestedCompression)
+		}
 		return nil, fmt.Errorf("cognition_budget_exceeded: current=%d projected=%d target=%d warning=%d max=%d delta=%d violations=%d suggested=%v",
 			projection.CurrentTokens, projection.ProjectedWholeIndexTokens, projection.TargetTokens,
 			projection.WarningTokens, projection.MaxTokens, projection.BatchDeltaTokens, len(projection.Violations), projection.SuggestedCompression)
@@ -511,7 +523,8 @@ func Build(repositoryRoot, preparedAt string, candidates CandidateSet) (*Preview
 		return nil, fmt.Errorf("managed_scope_baseline_postimage_invalid: %w", err)
 	}
 	plan.BaselineAdded, plan.BaselineRemoved, plan.ObserveFingerprintAdded, plan.ObserveFingerprintRemoved = baselineDeltas(oldBaseline.Files, postBaseline.Files)
-	plan.Risk = buildRisk(plan, cfg, oldBaseline)
+	oldQuota, newQuota := effectiveScopeSQuotas(root, cfg, indexBytes, projectedBytes)
+	plan.Risk = buildRisk(plan, cfg, oldBaseline, oldQuota, newQuota)
 	// The auto branch answers from the same blocker set Apply and authorize
 	// consult, so the Preview those blockers read is assembled here; its Plan
 	// copy is refreshed below once InteractionRequired and the identities exist.
@@ -657,13 +670,13 @@ func transactionRelevantEvaluation(value *managedscope.Evaluation, active *basel
 		if active != nil {
 			_, previouslyGoverned = active.Files[item.Path]
 		}
-		// A path that was never governed and that no rule could ever read is
-		// not part of the change: a built-in safety exclusion of an untracked
-		// file, or any Git-ignored file (#101). Git-ignored files are policy
-		// candidates only so that a rule may pull one in; left in the envelope,
-		// a lock or cache file that another tool writes between preview and
-		// Apply made the replay fail with managed_scope_replay_mismatch.
-		if !previouslyGoverned && ((item.RuleSource == machinecontract.ScopeRuleSafety && item.GitStatus != "tracked") || item.GitStatus == "ignored") {
+		// A path that was never governed and is not Git-tracked is not part of
+		// the formal Scope Change when the desired policy already excludes it
+		// (#101 / P0-4): built-in safety exclusions, Git-ignored files, and
+		// untracked files inside policy-excluded trees (locks, caches, local
+		// exports) appearing between preview and Apply must not invalidate the
+		// approved replay envelope with managed_scope_replay_mismatch.
+		if !previouslyGoverned && item.GitStatus != "tracked" {
 			continue
 		}
 		result.Exclude = append(result.Exclude, item)
@@ -1321,7 +1334,17 @@ func coverageAuthoringState(path string, entries map[string]*index.Entry, old *b
 	return "current"
 }
 
-func buildRisk(plan Plan, cfg *config.Config, old *baseline.Baseline) Risk {
+func effectiveScopeSQuotas(root string, cfg *config.Config, beforeIndex, afterIndex []byte) (*index.SQuotaThresholds, *index.SQuotaThresholds) {
+	if _, _, volumes := BudgetMeasure(root, cfg, beforeIndex); volumes {
+		if set, err := cognition.Load(root, cfg.IndexPath); err == nil && set != nil {
+			quota := index.ExtractSQuotaThresholds(string(set.Meta.Raw))
+			return quota, quota
+		}
+	}
+	return index.ExtractSQuotaThresholds(string(beforeIndex)), index.ExtractSQuotaThresholds(string(afterIndex))
+}
+
+func buildRisk(plan Plan, cfg *config.Config, old *baseline.Baseline, oldQuota, newQuota *index.SQuotaThresholds) Risk {
 	thresholds := cfg.EffectiveManagedScope().ApprovalThresholds
 	largeByPercent := plan.WholeIndexBefore.EntryCount > 0 &&
 		len(plan.EntryRemoves)*100 >= plan.WholeIndexBefore.EntryCount*thresholds.EntryRemovalPercent
@@ -1350,7 +1373,7 @@ func buildRisk(plan Plan, cfg *config.Config, old *baseline.Baseline) Risk {
 		legacy := cognitionbudget.LegacyPolicy()
 		legacyIdentity, _ := cognitionbudget.Identity(legacy)
 		risk.BudgetPolicyChange = legacyIdentity != plan.NewBudgetPolicyIdentity
-		risk.BudgetRelaxation = budgetRelaxed(legacy, cfg.EffectiveCognitionBudget())
+		risk.BudgetRelaxation = budgetRelaxedWithQuotas(legacy, cfg.EffectiveCognitionBudget(), oldQuota, newQuota)
 	} else if old != nil && old.ManagedScope != nil && old.ManagedScope.BudgetPolicyIdentity != plan.NewBudgetPolicyIdentity {
 		risk.BudgetPolicyChange = true
 		if old.ManagedScope.BudgetPolicy == nil {
@@ -1359,7 +1382,7 @@ func buildRisk(plan Plan, cfg *config.Config, old *baseline.Baseline) Risk {
 			// full applied policy.
 			risk.BudgetRelaxation = true
 		} else {
-			risk.BudgetRelaxation = budgetRelaxed(*old.ManagedScope.BudgetPolicy, cfg.EffectiveCognitionBudget())
+			risk.BudgetRelaxation = budgetRelaxedWithQuotas(*old.ManagedScope.BudgetPolicy, cfg.EffectiveCognitionBudget(), oldQuota, newQuota)
 		}
 	}
 	risk.ApprovalPolicyRelaxation = approvalRelaxed(old, plan.AuthorizationPolicy.EffectiveMode)
@@ -1416,6 +1439,10 @@ func approvalRelaxed(old *baseline.Baseline, effectiveMode string) bool {
 }
 
 func budgetRelaxed(oldPolicy, newPolicy cognitionbudget.Policy) bool {
+	return budgetRelaxedWithQuotas(oldPolicy, newPolicy, nil, nil)
+}
+
+func budgetRelaxedWithQuotas(oldPolicy, newPolicy cognitionbudget.Policy, oldQuota, newQuota *index.SQuotaThresholds) bool {
 	if oldPolicy.Mode == machinecontract.BudgetModeEnforce && newPolicy.Mode == machinecontract.BudgetModeObserve {
 		return true
 	}
@@ -1424,13 +1451,39 @@ func budgetRelaxed(oldPolicy, newPolicy cognitionbudget.Policy) bool {
 		newPolicy.WholeIndex.MaxTokens > oldPolicy.WholeIndex.MaxTokens {
 		return true
 	}
+	if !oldPolicy.IsV2() && !newPolicy.IsV2() {
+		for importance := 1; importance <= 9; importance++ {
+			oldR, oldROK := cognitionbudget.LimitFor(oldPolicy.R, importance)
+			newR, newROK := cognitionbudget.LimitFor(newPolicy.R, importance)
+			oldS, oldSOK := cognitionbudget.LimitFor(oldPolicy.S, importance)
+			newS, newSOK := cognitionbudget.LimitFor(newPolicy.S, importance)
+			if !oldROK || !newROK || !oldSOK || !newSOK || newR.MaxTokens > oldR.MaxTokens || newS.MaxTokens > oldS.MaxTokens {
+				return true
+			}
+		}
+		return false
+	}
+	// Cross-version comparisons (v1 <-> v2) must compare each version's actual
+	// effective limits: v1 honors the repository's Meta #S quota while v2
+	// ignores it (handled inside EffectiveFieldLimits).
+	oldEff, oldErr := cognitionbudget.EffectiveFieldLimits(oldPolicy, oldQuota)
+	newEff, newErr := cognitionbudget.EffectiveFieldLimits(newPolicy, newQuota)
+	if oldErr != nil || newErr != nil {
+		return true
+	}
 	for importance := 1; importance <= 9; importance++ {
-		oldR, oldROK := cognitionbudget.LimitFor(oldPolicy.R, importance)
-		newR, newROK := cognitionbudget.LimitFor(newPolicy.R, importance)
-		oldS, oldSOK := cognitionbudget.LimitFor(oldPolicy.S, importance)
-		newS, newSOK := cognitionbudget.LimitFor(newPolicy.S, importance)
-		if !oldROK || !newROK || !oldSOK || !newSOK || newR.MaxTokens > oldR.MaxTokens || newS.MaxTokens > oldS.MaxTokens {
-			return true
+		for _, pair := range []struct {
+			oldBands, newBands []cognitionbudget.FieldLimitBand
+		}{
+			{oldEff.F, newEff.F},
+			{oldEff.R, newEff.R},
+			{oldEff.S, newEff.S},
+		} {
+			oldB, oldOK := cognitionbudget.LimitForFieldBand(pair.oldBands, importance)
+			newB, newOK := cognitionbudget.LimitForFieldBand(pair.newBands, importance)
+			if !oldOK || !newOK || newB.MaxRunes > oldB.MaxRunes || newB.MaxBytes > oldB.MaxBytes {
+				return true
+			}
 		}
 	}
 	return false
@@ -1450,9 +1503,7 @@ func cloneFingerprints(source map[string]baseline.Fingerprint) map[string]baseli
 }
 
 func cloneBudgetPolicy(source cognitionbudget.Policy) *cognitionbudget.Policy {
-	result := source
-	result.R = append([]cognitionbudget.FieldBand{}, source.R...)
-	result.S = append([]cognitionbudget.FieldBand{}, source.S...)
+	result := cognitionbudget.Clone(source)
 	return &result
 }
 

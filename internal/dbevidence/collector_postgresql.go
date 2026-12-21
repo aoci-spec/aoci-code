@@ -234,23 +234,33 @@ func postgresqlIndexes(ctx context.Context, tx *sql.Tx, _ SourceConfig, tables m
 	for rows.Next() {
 		var namespace, tableName, name, method, predicate string
 		var column, expression sql.NullString
-		var unique, primary, included, descending bool
+		var unique, primary, included, descending, nullsNotDistinct, valid, ready, live bool
+		var nullsFirst sql.NullBool
 		var position int
-		if err := rows.Scan(&namespace, &tableName, &name, &unique, &primary, &method, &position, &column, &expression, &included, &predicate, &descending); err != nil {
+		if err := rows.Scan(&namespace, &tableName, &name, &unique, &primary, &method, &position, &column, &expression, &included, &predicate, &descending, &nullsNotDistinct, &nullsFirst, &valid, &ready, &live); err != nil {
 			return err
 		}
 		table := tables[tableKey(namespace, tableName)]
 		if table == nil {
 			continue
 		}
+		if !valid || !ready || !live {
+			return &unsupportedCatalogFeature{feature: "index_state", objectName: catalogObjectName{namespace: namespace, table: tableName, member: name}}
+		}
 		stateKey := tableKey(namespace, tableName) + "\x00" + name
 		state := states[stateKey]
 		if state == nil {
-			state = &indexState{table: table, index: Index{Name: name, Unique: unique, Primary: primary, Method: method, Predicate: predicate, Elements: []IndexElement{}}}
+			// PostgreSQL also sets indnullsnotdistinct on a non-unique index
+			// created with NULLS NOT DISTINCT, where the mode has no effect.
+			state = &indexState{table: table, index: Index{Name: name, Unique: unique, NullsNotDistinct: unique && nullsNotDistinct, Primary: primary, Method: method, Predicate: predicate, Elements: []IndexElement{}}}
 			states[stateKey] = state
 			order = append(order, stateKey)
 		}
 		element := IndexElement{Position: position, Included: included, Descending: descending}
+		// The default is NULLS LAST for ASC and NULLS FIRST for DESC.
+		if !included && nullsFirst.Valid && nullsFirst.Bool != descending {
+			element.NullsFirst = &nullsFirst.Bool
+		}
 		if column.Valid {
 			columnCopy := column.String
 			element.Column = &columnCopy

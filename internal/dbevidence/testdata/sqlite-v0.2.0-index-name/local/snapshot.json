@@ -1,0 +1,36 @@
+{
+  "version": "database-snapshot/v1",
+  "evidence_version": "database-evidence/v1",
+  "source_id": "local",
+  "engine": "sqlite",
+  "database": "legacy.db",
+  "namespaces": [
+    "main"
+  ],
+  "include_namespaces": [],
+  "exclude_namespaces": [],
+  "include_tables": [],
+  "exclude_tables": [],
+  "case_semantics": {
+    "identifier_case": "preserve_ascii_case_insensitive"
+  },
+  "state": "present",
+  "tables": [
+    {
+      "object_ref": "database://local/main/t",
+      "table_evidence_sha256": "8fd8bbbb2753e98a105dcfc6a2f066835598ce9f85f7e684c1f1d9252f0f193c",
+      "component_hashes": {
+        "columns": "1924c06174363bc1c14637b7dbfd28c492f772de8f05801149cb6437bc88750d",
+        "primary_key": "38e0b9de817f645c4bec37c0d4a3e58baecccb040f5718dc069a72c7385a0bed",
+        "unique_constraints": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "foreign_keys": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "checks": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "indexes": "2f267db5ddf952d4bd91f50434eee96f4df090894e7e6a03ff6ea9c7d6ca811e",
+        "partition": "38e0b9de817f645c4bec37c0d4a3e58baecccb040f5718dc069a72c7385a0bed"
+      },
+      "evidence_ref": "local/tables/8fd8bbbb2753e98a105dcfc6a2f066835598ce9f85f7e684c1f1d9252f0f193c.json"
+    }
+  ],
+  "source_snapshot_sha256": "208a5ffbeb94aabcc691d94576fa54e527a20e0b971b1747c88cfc917b65d305",
+  "business_data_read": false
+}

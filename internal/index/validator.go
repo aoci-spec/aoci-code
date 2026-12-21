@@ -104,7 +104,7 @@ func ValidateEntryLineWith(relPath, line string, th *SQuotaThresholds) []Violati
 	var vs []Violation
 
 	// 1. Single-line constraint (the cornerstone of the index protocol: one entry per line, the diff is the change record)
-	if strings.Contains(line, "\n") {
+	if strings.ContainsAny(line, "\r\n") {
 		vs = append(vs, Violation{LevelError,
 			"条目必须为单行: 检测到换行符。请将全部内容压入一行,长内容用分号衔接"})
 		return vs // with several lines the later line-level checks are meaningless; return at once

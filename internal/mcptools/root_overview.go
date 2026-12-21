@@ -275,6 +275,9 @@ func applyRootOverview(root, source string, in rootOverviewIn) (written *rootOve
 	// is decoded from the very bytes whose digest the CAS will demand, so a
 	// version another writer put there in between is refused, never overwritten.
 	baselinePath := filepath.Join(root, ".aoci", "baseline.json")
+	if info, statErr := os.Lstat(baselinePath); statErr == nil && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular()) {
+		return nil, recovered, &Fail{Code: errWriteConflict, Msg: "root_overview_baseline_read_failed"}
+	}
 	baselineRaw, readErr := os.ReadFile(baselinePath)
 	if readErr == nil {
 		state, decodeErr := baseline.Decode(baselineRaw)
@@ -484,7 +487,11 @@ func completeRootOverviewLocked(root, source string, resuming bool) (progress ro
 		RecoveryTransactionID: receipt.LedgerTransactionID, PreIndexSHA256: receipt.PreRootSHA256,
 		PostIndexSHA256: receipt.PostRootSHA256, IndexSHA256: receipt.PostRootSHA256, BaselineSHA256: receipt.BaselinePostSHA256}
 	if loaded.cfg.LedgerEnabled {
-		if err := cognitiontxn.EnsureLedger(root, true, event); err != nil {
+		ledgerErr := cognitiontxn.EnsureLedger(root, true, event)
+		if ledgerErr != nil {
+			ledgerErr = cognitiontxn.EnsureLedgerForRecovery(root, true, event)
+		}
+		if ledgerErr != nil {
 			return progress, &Fail{Code: errInternal, Msg: "root_overview_ledger_completion_failed"}
 		}
 	}
@@ -498,7 +505,7 @@ func completeRootOverviewLocked(root, source string, resuming bool) (progress ro
 // handleRootOverviewUpdate answers aoci_update_entry root_overview: the write,
 // then the same terminal_proof a final Apply carries, since the Root's bytes
 // moved and the Baseline record with them.
-func handleRootOverviewUpdate(root, mcpServiceVersion string, in rootOverviewIn, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
+func handleRootOverviewUpdate(root, mcpServiceVersion string, in rootOverviewIn, refreshSession *cognitionRefreshSession, owner volumeDeliveryOwner) *mcp.CallToolResult {
 	start := time.Now()
 	written, recovered, fail := applyRootOverview(root, ledger.SourceAgent, in)
 	metrics := autoMetrics{DeterministicMs: elapsedMilliseconds(start), AOCIToolCalls: 1}
@@ -539,7 +546,7 @@ func handleRootOverviewUpdate(root, mcpServiceVersion string, in rootOverviewIn,
 		Metrics: metrics, Findings: machineFindings{}, RetryScope: []string{}, NextAction: "none",
 		TerminalProof: proof, RootOverviewResult: written,
 	}
-	applyAutoRefreshOutcome(&result, refreshSession, hasPendingSemantic, hasCollectableDatabaseEvidence(facts))
+	applyAutoRefreshOutcome(&result, refreshSession, owner, hasPendingSemantic, hasCollectableDatabaseEvidence(facts))
 	return rootOverviewProgressFields(textResult(renderAutoResult(result)), recovered)
 }
 

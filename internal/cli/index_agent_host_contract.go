@@ -25,22 +25,24 @@ func quoteAgentPowerShellPath(path string) string {
 	return `"` + strings.ReplaceAll(path, "$", "`$") + `"`
 }
 
-// normalizeAgentExecutablePath normalizes separators across host platforms.
+// normalizeAgentExecutablePath normalizes separators for the target OS.
 //
-// filepath.ToSlash only recognizes the current OS separator, so simulated
-// Windows paths need an explicit backslash conversion in Linux tests.
+// Backslashes are converted only on Windows (where they are path separators),
+// preserving literal backslashes in valid POSIX paths.
+func normalizeAgentExecutablePathFor(
+	goos,
+	executable string,
+) string {
+	if goos == "windows" {
+		return strings.ReplaceAll(executable, `\`, "/")
+	}
+	return executable
+}
+
 func normalizeAgentExecutablePath(
 	executable string,
 ) string {
-	executable = strings.ReplaceAll(
-		executable,
-		`\`,
-		"/",
-	)
-
-	return filepath.ToSlash(
-		executable,
-	)
+	return normalizeAgentExecutablePathFor(runtime.GOOS, executable)
 }
 
 // isAbsoluteAgentExecutablePath validates absolute paths for the target OS.
@@ -161,7 +163,7 @@ func agentRepositoryRootArgument(
 	goos,
 	root string,
 ) (string, error) {
-	root = normalizeAgentExecutablePath(root)
+	root = normalizeAgentExecutablePathFor(goos, root)
 	if strings.TrimSpace(root) == "" {
 		return "", fmt.Errorf("%s", cliMessage("host.repository_root.empty"))
 	}
@@ -195,7 +197,8 @@ func agentCommandPrefixFor(
 	if err != nil {
 		return "", err
 	}
-	executable = normalizeAgentExecutablePath(
+	executable = normalizeAgentExecutablePathFor(
+		goos,
 		executable,
 	)
 

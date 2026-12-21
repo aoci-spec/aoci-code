@@ -6,13 +6,24 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aoci-spec/aoci-code/internal/cognitionbudget"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/index"
 )
 
 // ResolveImpact computes Review, Write, and Guard sets without filesystem,
-// network, database, model, governance, or write side effects.
+// network, database, model, governance, or write side effects, using the
+// repository's Meta #S quota and default FRAS v2 write limits (v1 semantics).
 func ResolveImpact(set *Set, candidates []ImpactCandidate) (AffectedCognitionSet, error) {
+	return ResolveImpactWithBudget(set, candidates, nil)
+}
+
+// ResolveImpactWithBudget computes Review, Write, and Guard sets using the
+// caller's already-loaded effective cognitionbudget.Policy. When budget is nil
+// or v1, write candidate validation preserves v0.2.0 Meta #S quota semantics;
+// when budget is v2, Meta #S quota is ignored and v2 C-band limits govern
+// enforce-mode candidate validation.
+func ResolveImpactWithBudget(set *Set, candidates []ImpactCandidate, budget *cognitionbudget.Policy) (AffectedCognitionSet, error) {
 	result := AffectedCognitionSet{
 		ReviewSet: []ImpactReviewObject{}, WriteSet: []string{}, GuardSet: []string{}, Reasons: []ImpactReason{},
 	}
@@ -78,7 +89,7 @@ func ResolveImpact(set *Set, candidates []ImpactCandidate) (AffectedCognitionSet
 		if candidateConflict {
 			continue
 		}
-		candidateFindings := applyImpactCandidate(set, current, projected, candidate, direct, writeVolumes, upgradeReasons, reasons)
+		candidateFindings := applyImpactCandidate(set, budget, current, projected, candidate, direct, writeVolumes, upgradeReasons, reasons)
 		for index := range candidateFindings {
 			candidateFindings[index].CandidateIndex = indexedCandidate.index
 			bindImpactCandidateFinding(&candidateFindings[index], candidate)
@@ -165,6 +176,7 @@ func ResolveImpact(set *Set, candidates []ImpactCandidate) (AffectedCognitionSet
 
 func applyImpactCandidate(
 	set *Set,
+	budget *cognitionbudget.Policy,
 	current, projected impactRegistry,
 	candidate ImpactCandidate,
 	direct map[string]map[string]bool,
@@ -174,7 +186,7 @@ func applyImpactCandidate(
 	change := candidate.Change
 	switch change {
 	case ImpactChangeUpdate, ImpactChangeCreate, ImpactChangeDelete, ImpactChangeRename:
-		return applyObjectImpactCandidate(set, current, projected, candidate, direct, writeVolumes, upgradeReasons, reasons)
+		return applyObjectImpactCandidate(set, budget, current, projected, candidate, direct, writeVolumes, upgradeReasons, reasons)
 	case ImpactChangeAsset:
 		if set.LayoutMode != LayoutVolumesV1 || (candidate.VolumeID != "root" && candidate.VolumeID != "meta") {
 			return []ImpactFinding{{Code: "impact_asset_change_invalid", Message: "asset_change is limited to the Volumes Root or Meta asset"}}
@@ -214,6 +226,7 @@ func applyImpactCandidate(
 
 func applyObjectImpactCandidate(
 	set *Set,
+	budget *cognitionbudget.Policy,
 	current, projected impactRegistry,
 	candidate ImpactCandidate,
 	direct map[string]map[string]bool,
@@ -255,7 +268,7 @@ func applyObjectImpactCandidate(
 		if _, exists := current[ref]; exists {
 			return []ImpactFinding{{Code: "impact_object_already_present", ObjectRef: ref, Message: "rename target already exists"}}
 		}
-		newObject, candidateFindings := parseImpactCandidateObject(set, candidate)
+		newObject, candidateFindings := parseImpactCandidateObject(set, budget, candidate)
 		if len(candidateFindings) > 0 {
 			return candidateFindings
 		}
@@ -282,7 +295,7 @@ func applyObjectImpactCandidate(
 	if change == ImpactChangeCreate && exists {
 		return []ImpactFinding{{Code: "impact_object_already_present", ObjectRef: ref, Message: "create target already exists in the current CognitionSet"}}
 	}
-	object, candidateFindings := parseImpactCandidateObject(set, candidate)
+	object, candidateFindings := parseImpactCandidateObject(set, budget, candidate)
 	if len(candidateFindings) > 0 {
 		return candidateFindings
 	}
@@ -300,7 +313,7 @@ func applyObjectImpactCandidate(
 	return nil
 }
 
-func parseImpactCandidateObject(set *Set, candidate ImpactCandidate) (Object, []ImpactFinding) {
+func parseImpactCandidateObject(set *Set, budget *cognitionbudget.Policy, candidate ImpactCandidate) (Object, []ImpactFinding) {
 	entry, ok := index.ParseEntryLine(candidate.CanonicalLine, 0)
 	if !ok {
 		return Object{}, []ImpactFinding{{
@@ -311,7 +324,7 @@ func parseImpactCandidateObject(set *Set, candidate ImpactCandidate) (Object, []
 			Message: "candidate must contain one complete canonical FRAS object line",
 		}}
 	}
-	frasFindings := validateFRASV2(entry, index.ExtractSQuotaThresholds(string(set.Meta.Raw)))
+	frasFindings := validateFRASV2(entry, writeFRASLimits(set.Meta.Raw, budget))
 	if len(frasFindings) > 0 {
 		result := make([]ImpactFinding, 0, len(frasFindings))
 		for _, finding := range frasFindings {

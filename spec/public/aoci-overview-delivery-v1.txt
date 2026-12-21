@@ -44,8 +44,14 @@ the requested scope would transport (estimated tokens, framed-body bytes,
 request while a declared `context_compaction` refresh is pending and this
 server session has watched a compaction reload of a scope at least as large be
 interrupted by another compaction (aoci-cognition-refresh-v1.txt section 12).
-It carries no body, `completed=false`, `continuation_required=false`, the plan,
-the verdict, and the consumed uncertain receipt.
+When the server's concurrent online Host capacity-tracking table is saturated,
+an overflow Host declaring `context_compaction` receives
+`delivery_mode=capacity_stop` with
+`fallback_reason=server_capacity_tracking_saturated` (and `verdict=false`,
+`compaction_reload_reason=server_capacity_tracking_saturated`) instead of
+evicting tracked online hosts. In both cases the stop carries no body,
+`completed=false`, `continuation_required=false`, the plan, the capacity facts,
+and the consumed uncertain receipt.
 
 Chunk configuration
 -------------------
@@ -83,8 +89,16 @@ Every Chunk uses the existing `overview-chunk-receipt/v1`. Its proof includes
 the Index SHA-256, Chunk index and count, first and last Entry ordinals, Chunk
 body byte and estimated-token counts, Chunk SHA-256, `next_cursor`, and
 completion state. The first Chunk also carries the full-body receipt; middle
-Chunks carry only the minimal Receipt and body. v1 is sufficient and no v2 is
-introduced.
+Chunks carry only the minimal Receipt and body; the final Chunk repeats
+`body_sha256`, `body_utf8_bytes`, `entry_count`, and `estimated_tokens`
+alongside the Challenge so the Host has every confirmation and attestation
+input in the final response without scrolling back to Chunk 1. On full
+deliveries (not deltas), each Chunk may also include optional additive
+`section_ordinals` (`[{"section","first_ordinal","last_ordinal"}]`, omitted
+when a Chunk spans more than 64 sections) listing the contiguous formal-ordinal
+ranges of each directory or database namespace inside that Chunk; it carries
+section names only (never object identities, Tags, or F) and never alters
+formal body bytes or `body_sha256`. v1 is sufficient and no v2 is introduced.
 
 Legacy Whole-Index uses one `formal_entry_ordinal`: the 1-based position in the
 formal Entry sequence, with valid range `1..entry_count`. Header content,
@@ -207,7 +221,11 @@ answer to it:
 * an Attestation report for a delivery marked as predating this Host's context
   compaction is rejected before scoring, including after `capacity_stop`, with
   `model_attestation=fail` and
-  `model_attestation_failure_reason=stale_pre_compaction_delivery`.
+  `model_attestation_failure_reason=stale_pre_compaction_delivery`. Continuing
+  a pre-compaction chain by its held cursor lets an active conversation finish
+  reading it, but never clears the pre-compaction mark: establishing current
+  confirmation or reliability requires a complete in-order delivery started in
+  the current post-compaction generation.
 
 On a Legacy layout the same rules hold.
 
@@ -613,7 +631,8 @@ and `overview_attestation_scored` (result pass, partial, or fail), plus
 `overview_capacity_stop` for continuation diagnostics and the Host capacity
 stop. Overview events carry `delivery_chain_id`, which a fresh complete
 delivery mints and its continuations and proof calls inherit, and delivered
-responses carry `chunk_index`, `chunk_count`, and `delivery_completed`. On
+responses carry `chunk_index`, `chunk_count`, `delivery_completed`, and any
+`refresh_event_id` declared on that request. On
 `overview_continuation_rejected`, when the server identifies the delivery,
 `delivery_chain_id`, `chunk_index` (the number of chunks already served for
 that delivery), and `chunk_count` are included alongside `fail_code`,

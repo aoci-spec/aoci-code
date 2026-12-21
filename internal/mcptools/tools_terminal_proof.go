@@ -4,6 +4,7 @@ package mcptools
 
 import (
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/internal/managedstate"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 )
 
@@ -52,7 +53,11 @@ func unavailableTerminalProof(code string) *TerminalProof {
 }
 
 func terminalProofFromLoaded(root string, loaded *cognitionRepoCtx) (*TerminalProof, *volumegovernance.Facts) {
-	facts, err := volumegovernance.Assess(root, loaded.cfg, loaded.set)
+	return terminalProofFromLoadedWithState(root, loaded, nil, "")
+}
+
+func terminalProofFromLoadedWithState(root string, loaded *cognitionRepoCtx, managed *managedstate.State, businessSourceSHA256 string) (*TerminalProof, *volumegovernance.Facts) {
+	facts, err := volumegovernance.AssessWithManagedState(root, loaded.cfg, loaded.set, managed, businessSourceSHA256)
 	if err != nil {
 		return unavailableTerminalProof("governance_assess_failed"), nil
 	}

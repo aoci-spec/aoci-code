@@ -35,6 +35,7 @@ import (
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/index"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/aoci-spec/aoci-code/textassets"
 )
 
@@ -113,10 +114,11 @@ func registerReadTools(
 						return failResult(fail)
 					}
 
-					output, resourceErr := index.BuildRuntimeRules(
+					output, resourceErr := index.BuildRuntimeRulesForLocale(
 						loaded.set.Root.Document,
 						loaded.cfg.CognitionRefreshThreshold,
 						loaded.cfg.OverviewDelivery.ChunkTokens,
+						loaded.cfg.Locale,
 					)
 					if resourceErr != nil {
 						return errResult(
@@ -289,8 +291,8 @@ func registerReadTools(
 					if deliveryFail := pendingCognitionDeliveryFail(root, loaded.set); deliveryFail != nil {
 						return textResult(renderOverviewBlocked(root, "recovery_pending", cognitionStateV2Requested(input)))
 					}
-					deliveredReceipt, markDelivered := refreshSession.explicitDeliveryReceipt(
-						currentReceipt, assessment, eventID, true,
+					deliveredReceipt, markDelivered := refreshSession.explicitDeliveryReceiptFor(
+						owner, currentReceipt, assessment, eventID, true,
 					)
 					sectionCount, entryCount := countOverviewDimensions(repository.doc)
 					sequence, sequenceErr := legacyOverviewSequence(repository.doc, repository.text)
@@ -300,12 +302,16 @@ func registerReadTools(
 					legacyFramed := frameOverviewBody(root, cognitionScopeRepositoryFull, currentReceipt.IndexSHA256, entryCount, repository.text)
 					fresh := input.Cursor == "" && input.HostConfirmation == nil && input.ModelAttestation == nil
 					estimatedTokens := len(repository.text) / 3
-					if fresh && refreshSession.capacityStopApplies(owner, estimatedTokens) {
+					if fresh && (refreshSession.capacityStopApplies(owner, estimatedTokens) || assessment.CapacityTrackingLimit) {
 						plan, planErr := planOverviewDelivery(legacyFramed, sequence, cognitionScopeRepositoryFull, currentReceipt.IndexSHA256, entryCount, estimatedTokens, loaded.cfg.OverviewDelivery.ChunkTokens)
 						if planErr != nil {
 							return errResult(errBadArgs, planErr.Error(), "")
 						}
 						capacity := refreshSession.capacityFacts(owner, estimatedTokens)
+						if assessment.CapacityTrackingLimit && !capacity.Verdict {
+							capacity.CompactionReload = machinecontract.OverviewCompactionReloadCapacityStop
+							capacity.CompactionReloadReason = machinecontract.OverviewFallbackCapacityTrackingSaturated
+						}
 						receipt := refreshSession.consumeCapacityStop(owner, currentReceipt, eventID)
 						output := renderOverviewCapacityStop(capacityStopView{
 							Root: root, MCPServiceVersion: mcpServiceVersion, LayoutMode: string(loaded.set.LayoutMode),
@@ -344,9 +350,9 @@ func registerReadTools(
 						return failResult(snapshotFail)
 					}
 					delivery.evidence.commit()
-					refreshSession.commitTransport(owner, cognitionScopeRepositoryFull, "", input, delivery.Facts)
+					transportAdvanced := refreshSession.commitTransport(owner, cognitionScopeRepositoryFull, "", input, delivery.Facts)
 					refreshSession.recordCheckpointProof(owner, deliveredReceipt, semantic.baselineSHA256, input, delivery.Facts)
-					refreshSession.noteDeliveryChain(owner, &delivery, legacyFramed.Receipt.BodySHA256, fresh, true, assessment.RefreshReasons, estimatedTokens)
+					refreshSession.noteDeliveryChain(owner, &delivery, legacyFramed.Receipt.BodySHA256, fresh, true, transportAdvanced, assessment.RefreshReasons, estimatedTokens)
 					refreshSession.recordAttestedDelivery(
 						owner, true, deliveredReceipt, delivery.Attestation, markDelivered,
 					)
@@ -386,11 +392,12 @@ func registerReadTools(
 		) {
 			return guard(
 				func() *mcp.CallToolResult {
-					return handleGetEntries(
+					return handleGetEntriesFor(
 						root,
 						mcpServiceVersion,
 						input,
 						refreshSession,
+						volumeOwner(request),
 					)
 				},
 			), nil, nil
@@ -415,11 +422,12 @@ func registerReadTools(
 		) {
 			return guard(
 				func() *mcp.CallToolResult {
-					return handleSearch(
+					return handleSearchFor(
 						root,
 						mcpServiceVersion,
 						input,
 						refreshSession,
+						volumeOwner(request),
 					)
 				},
 			), nil, nil
@@ -431,6 +439,15 @@ func handleGetEntries(
 	root, mcpServiceVersion string,
 	input getEntriesIn,
 	refreshSession *cognitionRefreshSession,
+) *mcp.CallToolResult {
+	return handleGetEntriesFor(root, mcpServiceVersion, input, refreshSession, volumeDeliveryOwner{})
+}
+
+func handleGetEntriesFor(
+	root, mcpServiceVersion string,
+	input getEntriesIn,
+	refreshSession *cognitionRefreshSession,
+	owner volumeDeliveryOwner,
 ) *mcp.CallToolResult {
 	start := time.Now()
 
@@ -452,7 +469,7 @@ func handleGetEntries(
 		return failResult(deliveryFail)
 	}
 	if loaded.set.LayoutMode == cognition.LayoutVolumesV1 {
-		return handleVolumeGetEntries(root, mcpServiceVersion, input, loaded, refreshSession, start)
+		return handleVolumeGetEntries(root, mcpServiceVersion, input, loaded, refreshSession, owner, start)
 	}
 	repository := loaded.legacyRepo()
 
@@ -616,7 +633,7 @@ func handleGetEntries(
 	return textResult(mcpMessage("mcp.entries.summary", count) + builder.String())
 }
 
-func handleVolumeGetEntries(root, mcpServiceVersion string, input getEntriesIn, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, start time.Time) *mcp.CallToolResult {
+func handleVolumeGetEntries(root, mcpServiceVersion string, input getEntriesIn, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, owner volumeDeliveryOwner, start time.Time) *mcp.CallToolResult {
 	volumeID := strings.ToLower(strings.TrimSpace(input.VolumeID))
 	if volumeID == "" && (len(input.Paths) > 0 || input.Dir != "") {
 		volumeID = "code"
@@ -694,7 +711,7 @@ func handleVolumeGetEntries(root, mcpServiceVersion string, input getEntriesIn, 
 	}
 	ledger.Append(root, loaded.cfg.LedgerEnabled, ledger.Event{Op: "get_entries", PathsCount: count, DurationMs: time.Since(start).Milliseconds(), Source: ledger.SourceAgent, AOCIToolCalls: 1, LocalRecalls: count})
 	return textResult(mcpMessage("mcp.entries.summary", count) + builder.String() +
-		sessionCognitionSuffix(root, mcpServiceVersion, loaded.set, refreshSession))
+		sessionCognitionSuffixFor(root, mcpServiceVersion, loaded.set, refreshSession, owner))
 }
 
 // codeEntryRef resolves a requested Code path to the identity it names. The

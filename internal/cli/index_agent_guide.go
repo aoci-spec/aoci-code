@@ -251,15 +251,15 @@ func buildVolumeAgentGuide(root string, cfg *config.Config, set *cognition.Set, 
 	}
 	if facts.Result == volumegovernance.ResultAuthoringRequired && len(facts.AffectedDomains) > 0 {
 		guide.Commands.Check = "aoci check --json"
-		work := volumegovernance.CodeAuthoringWorkFor(set, facts.CodeDrift)
-		total := len(work.Targets) +
-			facts.DatabaseCognition.Summary.Missing + facts.DatabaseCognition.Summary.Stale + facts.DatabaseCognition.Summary.Unbaselined
+		work := volumegovernance.CodeAuthoringWorkForFacts(set, facts)
+		databaseTotal := facts.DatabaseCognition.Summary.Missing + facts.DatabaseCognition.Summary.Stale + facts.DatabaseCognition.Summary.Unbaselined +
+			len(volumegovernance.DatabaseStructuralFRASRefs(facts))
+		total := len(work.Targets) + databaseTotal
 		// Guide projects the batch Maintain will actually issue, cut by the
 		// transport budget under the team cap through the same selection, so
 		// the model sees one number for how much a round asks of it.
 		batchLimit := cfg.CodeCognitionBatchLimit()
 		included := mcptools.PlanCodeBatchIncluded(root, cfg, set, work, mcptools.SnapshotOfState(state))
-		databaseTotal := facts.DatabaseCognition.Summary.Missing + facts.DatabaseCognition.Summary.Stale + facts.DatabaseCognition.Summary.Unbaselined
 		if capacity := batchLimit - included; databaseTotal > 0 && capacity > 0 {
 			objectLimit, _ := cfg.DatabaseCognitionBatchLimits()
 			if objectLimit > capacity {

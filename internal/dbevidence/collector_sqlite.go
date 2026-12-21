@@ -16,16 +16,38 @@ import (
 )
 
 func sqliteDataSource(root string, source SourceConfig) (string, error) {
-	path := source.Path
+	rawPath := source.Path
+	if strings.HasPrefix(rawPath, "\\\\") || strings.HasPrefix(rawPath, "//") {
+		return "", &SourceError{Code: "configuration_invalid", SourceID: source.SourceID, Op: "file_path"}
+	}
+	path := rawPath
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(root, path)
+		slashed := strings.ReplaceAll(path, "\\", "/")
+		cleaned := filepath.ToSlash(filepath.Clean(slashed))
+		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+			return "", &SourceError{Code: "configuration_invalid", SourceID: source.SourceID, Op: "file_path"}
+		}
+		// Reject symlinks on any component of a repository-relative SQLite path.
+		current := root
+		parts := strings.Split(cleaned, "/")
+		for i, part := range parts {
+			current = filepath.Join(current, part)
+			segInfo, segErr := os.Lstat(current)
+			if segErr != nil {
+				return "", &SourceError{Code: "connection_failed", SourceID: source.SourceID, Op: "file_stat"}
+			}
+			if segInfo.Mode()&os.ModeSymlink != 0 || (i < len(parts)-1 && !segInfo.IsDir()) || (i == len(parts)-1 && !segInfo.Mode().IsRegular()) {
+				return "", &SourceError{Code: "configuration_invalid", SourceID: source.SourceID, Op: "file_path"}
+			}
+		}
+		path = filepath.Join(root, filepath.FromSlash(cleaned))
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", &SourceError{Code: "configuration_invalid", SourceID: source.SourceID, Op: "file_path"}
 	}
-	info, err := os.Stat(abs)
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+	info, err := os.Lstat(abs)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() == 0 {
 		return "", &SourceError{Code: "connection_failed", SourceID: source.SourceID, Op: "file_stat"}
 	}
 	path = filepath.ToSlash(abs)
@@ -92,7 +114,7 @@ func collectSQLite(ctx context.Context, tx *sql.Tx, source SourceConfig) (string
 			rows.Close()
 			return "", nil, err
 		}
-		if schema != "main" || strings.HasPrefix(strings.ToLower(item.name), "sqlite_") || !Included(source, "main", item.name) || kind == "view" {
+		if schema != "main" || strings.HasPrefix(sqliteFold(item.name), "sqlite_") || !Included(source, "main", item.name) || kind == "view" {
 			continue
 		}
 		if kind != "table" {
@@ -141,7 +163,7 @@ func collectSQLite(ctx context.Context, tx *sql.Tx, source SourceConfig) (string
 			}
 			for i := range table.Columns {
 				column := &table.Columns[i]
-				if !indexed && column.Name == table.PrimaryKey.Columns[0] && strings.EqualFold(column.NativeType, "INTEGER") {
+				if !indexed && column.Name == table.PrimaryKey.Columns[0] && sqliteFold(column.NativeType) == "integer" {
 					column.Nullable = false
 					column.AutoIncrement = tokens["autoincrement"]
 				}
@@ -246,7 +268,7 @@ func sqliteIndexes(ctx context.Context, tx *sql.Tx, table *TableEvidence) error 
 			if !key {
 				continue
 			}
-			if cid < 0 || !name.Valid || !strings.EqualFold(coll, "BINARY") {
+			if cid < 0 || !name.Valid || sqliteFold(coll) != "binary" {
 				rows.Close()
 				return &unsupportedCatalogFeature{feature: "sqlite_index_expression_or_collation", object: table.Name, objectKnown: true}
 			}

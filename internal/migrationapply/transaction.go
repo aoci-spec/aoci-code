@@ -157,6 +157,9 @@ func Resume(root, transactionID string) (*ApplyResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, statErr := os.Lstat(rollbackPath(absRoot, transactionID)); statErr == nil {
+		return nil, fmt.Errorf("migration_rolled_back_cannot_resume")
+	}
 	if err := cognitiontxn.RejectOtherPending(absRoot, "migration-"+transactionID+".json"); err != nil {
 		return nil, err
 	}
@@ -436,6 +439,15 @@ func archiveRecovery(root string, intent *RecoveryIntent) error {
 	}
 	intentBytes, _ := prettyJSON(intent)
 	return cognitiontxn.ArchiveImmutable(intentPath(root, intent.TransactionID), archivePath(root, intent.TransactionID), intentBytes)
+}
+
+// TransactionID returns the deterministic transaction identifier bound to an
+// envelope and its approval.
+func TransactionID(envelope *ApplyEnvelope, approval *Approval) string {
+	if envelope == nil || approval == nil {
+		return ""
+	}
+	return transactionIdentity(envelope, approval)
 }
 
 func transactionIdentity(envelope *ApplyEnvelope, approval *Approval) string {

@@ -98,13 +98,21 @@ func recordCapacityEvents(root string, enabled bool, indexSHA256 string, interru
 		})
 	}
 	if stop != nil {
+		fallbackReason := stop.CompactionReloadReason
+		if fallbackReason == "" {
+			fallbackReason = machinecontract.OverviewFallbackHostContextCapacityExceeded
+		}
+		result := fmt.Sprintf("capacity_stop failed_estimated_tokens=%d interrupted_chunks=%d/%d interruptions=%d",
+			stop.FailedEstimatedTokens, stop.InterruptedChunksServed, stop.InterruptedChunkCount, stop.Interruptions)
+		if fallbackReason == machinecontract.OverviewFallbackCapacityTrackingSaturated {
+			result = fmt.Sprintf("capacity_stop reason=%s tracked_hosts=%d", fallbackReason, capacityOwnerMax)
+		}
 		ledger.Append(root, enabled, ledger.Event{
 			Op: "overview_capacity_stop", Source: ledger.SourceAgent, IndexSHA256: indexSHA256,
-			DeliveryMode: machinecontract.OverviewDeliveryModeCapacityStop, FallbackReason: machinecontract.OverviewFallbackHostContextCapacityExceeded,
+			DeliveryMode: machinecontract.OverviewDeliveryModeCapacityStop, FallbackReason: fallbackReason,
 			EstimatedTokens: plan.EstimatedTokens, ChunkCount: plan.ChunkCount, EntryCount: plan.EntryCount,
 			DeliveryChainID: stop.InterruptedDeliveryChainID, RefreshReasons: reasons, AOCIToolCalls: 1,
-			Result: fmt.Sprintf("capacity_stop failed_estimated_tokens=%d interrupted_chunks=%d/%d interruptions=%d",
-				stop.FailedEstimatedTokens, stop.InterruptedChunksServed, stop.InterruptedChunkCount, stop.Interruptions),
+			Result: result,
 		})
 	}
 }

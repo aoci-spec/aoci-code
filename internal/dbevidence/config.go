@@ -82,8 +82,16 @@ func NormalizeSource(source *SourceConfig) error {
 		}
 		if looksCredentialLike(source.Path) || strings.HasPrefix(strings.ToLower(source.Path), "file:") ||
 			strings.EqualFold(source.Path, ":memory:") ||
+			strings.HasPrefix(source.Path, "\\\\") || strings.HasPrefix(source.Path, "//") ||
 			filepath.Clean(source.Path) == "." {
-			return fmt.Errorf("sqlite path must name one database file, not a URI or credential")
+			return fmt.Errorf("sqlite path must name one database file, not a URI, UNC path, or credential")
+		}
+		if !filepath.IsAbs(source.Path) {
+			slashed := strings.ReplaceAll(source.Path, "\\", "/")
+			cleaned := filepath.ToSlash(filepath.Clean(slashed))
+			if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+				return fmt.Errorf("relative sqlite path must stay inside the repository root")
+			}
 		}
 	} else {
 		if source.Path != "" {

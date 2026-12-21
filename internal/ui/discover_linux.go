@@ -49,7 +49,15 @@ func discoverRunningServersFrom(procRoot string, effectiveUID uint32) []Instance
 		if err != nil || len(raw) == 0 {
 			continue
 		}
-		args := strings.Split(strings.TrimRight(string(bytes.ReplaceAll(raw, []byte{0}, []byte{'\n'})), "\n"), "\n")
+		raw = bytes.TrimRight(raw, "\x00")
+		if len(raw) == 0 {
+			continue
+		}
+		parts := bytes.Split(raw, []byte{0})
+		args := make([]string, len(parts))
+		for i, p := range parts {
+			args[i] = string(p)
+		}
 		instance, ok := parseServerCommandLine(pid, args)
 		if !ok {
 			continue
@@ -70,7 +78,7 @@ func discoverRunningServersFrom(procRoot string, effectiveUID uint32) []Instance
 			// Relative --repo paths belong to the server, not this status page.
 			instance.Root = filepath.Join(cwd, instance.Root)
 		}
-		instance.Root = filepath.Clean(instance.Root)
+		instance.Root = canonicalRootPath(instance.Root)
 		instance.StartedAt = info.ModTime().UTC().Format(time.RFC3339)
 		instances = append(instances, instance)
 	}

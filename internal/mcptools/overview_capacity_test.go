@@ -2,6 +2,7 @@ package mcptools
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,9 +12,12 @@ import (
 	"time"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
+	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
+	"github.com/aoci-spec/aoci-code/textassets"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func compactionReload(scope, event string) overviewIn {
@@ -121,8 +125,8 @@ func TestCompactionReloadInterruptedByCompactionAnswersTheCapacityStop(t *testin
 	if strings.Contains(meta, "delivery_mode: "+machinecontract.OverviewDeliveryModeCapacityStop) || !strings.Contains(meta, "<<<AOCI_OVERVIEW_BODY_BEGIN/v1 scope=meta>>>") {
 		t.Fatalf("a scope below the verdict must deliver:\n%s", meta)
 	}
-	if session.compactionAttempt != nil {
-		t.Fatalf("a scoped delivery opened a reload attempt: %+v", session.compactionAttempt)
+	if session.anyCompactionAttempt() != nil {
+		t.Fatalf("a scoped delivery opened a reload attempt: %+v", session.anyCompactionAttempt())
 	}
 	// compact-4 is still pending, so the complete scope stops again, and the
 	// interruption count has not moved.
@@ -182,8 +186,8 @@ func TestOnlyAnInterruptedCompactionReloadIsAVerdict(t *testing.T) {
 
 	// The same event declared again is not a new compaction.
 	repeat, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "compact-2")))
-	if int(repeat["chunk_index"].(float64)) != 1 || session.capacity != nil {
-		t.Fatalf("a repeated event id must not count: %+v capacity=%+v", repeat, session.capacity)
+	if int(repeat["chunk_index"].(float64)) != 1 || session.anyCapacityVerdict() != nil {
+		t.Fatalf("a repeated event id must not count: %+v capacity=%+v", repeat, session.anyCapacityVerdict())
 	}
 }
 
@@ -206,12 +210,12 @@ func TestProofForTheReloadBodyClosesTheAttempt(t *testing.T) {
 	if !strings.Contains(proof, "host_delivery_status: host_delivery_confirmed") {
 		t.Fatalf("confirmation not accepted:\n%.600s", proof)
 	}
-	if session.compactionAttempt != nil {
-		t.Fatalf("a proof half left the attempt open: %+v", session.compactionAttempt)
+	if session.anyCompactionAttempt() != nil {
+		t.Fatalf("a proof half left the attempt open: %+v", session.anyCompactionAttempt())
 	}
 	reload, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "compact-2")))
-	if int(reload["chunk_index"].(float64)) != 1 || session.capacity != nil {
-		t.Fatalf("a proven transport is not an interruption: %+v capacity=%+v", reload, session.capacity)
+	if int(reload["chunk_index"].(float64)) != 1 || session.anyCapacityVerdict() != nil {
+		t.Fatalf("a proven transport is not an interruption: %+v capacity=%+v", reload, session.anyCapacityVerdict())
 	}
 }
 
@@ -398,7 +402,7 @@ func TestConfirmedCompleteDeliveryClearsTheVerdict(t *testing.T) {
 	session := newCognitionRefreshSession()
 	sessionOverview(t, root, session, "host", compactionReload("all", "compact-1"))
 	capacityStopFacts(t, resText(t, sessionOverview(t, root, session, "host", compactionReload("all", "compact-2"))))
-	if session.capacity == nil {
+	if session.anyCapacityVerdict() == nil {
 		t.Fatal("the interrupted reload must have left a verdict")
 	}
 	first, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", overviewIn{Scope: "all"}))
@@ -407,7 +411,7 @@ func TestConfirmedCompleteDeliveryClearsTheVerdict(t *testing.T) {
 		next, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: cursor}))
 		cursor, _ = next["next_cursor"].(string)
 	}
-	if session.capacity == nil {
+	if session.anyCapacityVerdict() == nil {
 		t.Fatal("an unconfirmed delivery must not clear the verdict")
 	}
 	confirmation := &overviewHostConfirmation{
@@ -418,8 +422,8 @@ func TestConfirmedCompleteDeliveryClearsTheVerdict(t *testing.T) {
 	if !strings.Contains(proof, "host_delivery_status: host_delivery_confirmed") {
 		t.Fatalf("confirmation not accepted:\n%.600s", proof)
 	}
-	if session.capacity != nil {
-		t.Fatalf("a confirmed complete delivery must clear the verdict: %+v", session.capacity)
+	if session.anyCapacityVerdict() != nil {
+		t.Fatalf("a confirmed complete delivery must clear the verdict: %+v", session.anyCapacityVerdict())
 	}
 	reload, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "compact-3")))
 	if int(reload["chunk_index"].(float64)) != 1 {
@@ -538,8 +542,8 @@ func TestContinuationRejectionExemptsDamagedCompactionAttemptOnly(t *testing.T) 
 			if int(ev2Meta["chunk_index"].(float64)) != 1 || ev2Meta["delivery_mode"] != overviewDeliveryChunked {
 				t.Fatalf("ev2 after %s must deliver normally, got %+v", tc.name, ev2Meta)
 			}
-			if session.capacity != nil {
-				t.Fatalf("damaged attempt must not create capacity verdict: %+v", session.capacity)
+			if session.anyCapacityVerdict() != nil {
+				t.Fatalf("damaged attempt must not create capacity verdict: %+v", session.anyCapacityVerdict())
 			}
 
 			// Verify overview_delivery_interrupted recorded the non-capacity fault result.
@@ -658,8 +662,8 @@ func TestFaultExemptionBoundedSecondDamagedReloadStops(t *testing.T) {
 	if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked || cur2 == "" {
 		t.Fatalf("ev2 after first damaged attempt must deliver normally: %+v", ev2)
 	}
-	if session.capacity != nil {
-		t.Fatalf("first exempt damaged attempt must not create capacity verdict: %+v", session.capacity)
+	if session.anyCapacityVerdict() != nil {
+		t.Fatalf("first exempt damaged attempt must not create capacity verdict: %+v", session.anyCapacityVerdict())
 	}
 
 	// Second damaged attempt (same owner, before any proven completion):
@@ -730,8 +734,8 @@ func TestFaultExemptionResetsWhenCompactionReloadIsProvenClosed(t *testing.T) {
 			} else {
 				fx.prove("host", fx.both)
 			}
-			if session.compactionAttempt != nil {
-				t.Fatalf("proof must close compactionAttempt: %+v", session.compactionAttempt)
+			if session.anyCompactionAttempt() != nil {
+				t.Fatalf("proof must close compactionAttempt: %+v", session.anyCompactionAttempt())
 			}
 
 			// New compaction round ev3 suffers a continuation fault: exemption
@@ -747,8 +751,8 @@ func TestFaultExemptionResetsWhenCompactionReloadIsProvenClosed(t *testing.T) {
 			if int(ev4["chunk_index"].(float64)) != 1 || ev4["delivery_mode"] != overviewDeliveryChunked {
 				t.Fatalf("after proven close, ev4 must be exempted again: %+v", ev4)
 			}
-			if session.capacity != nil {
-				t.Fatalf("re-exempted ev3 must not create capacity verdict: %+v", session.capacity)
+			if session.anyCapacityVerdict() != nil {
+				t.Fatalf("re-exempted ev3 must not create capacity verdict: %+v", session.anyCapacityVerdict())
 			}
 		})
 	}
@@ -812,13 +816,28 @@ func TestFaultExemptionIsPerOwner(t *testing.T) {
 		t.Fatalf("owner-b must keep its own exemption unaffected by owner-a: %+v", ev2B)
 	}
 
-	// Owner A's exemption is still spent: a new damaged reload on owner-a stops.
-	ev3A, _ := chunkMetadata(t, sessionOverview(t, root, session, "owner-a", compactionReload("all", "ev3-a")))
-	cur3A, _ := ev3A["next_cursor"].(string)
-	sessionOverview(t, root, session, "owner-a", overviewIn{Scope: "all", Cursor: flipCursorHex(cur3A)})
-	stopA := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, "owner-a", compactionReload("all", "ev4-a"))))
+	// Owner A's ev2-a is still open (Owner B did not overwrite it), and Owner A's
+	// exemption is still spent: damaging ev2-a and sending ev3-a MUST trip
+	// capacity_stop with fallback_reason=overview_cursor_chain_mismatch rather
+	// than granting a second exemption.
+	cur2A, _ := ev2A["next_cursor"].(string)
+	sessionOverview(t, root, session, "owner-a", overviewIn{Scope: "all", Cursor: flipCursorHex(cur2A)})
+	stopA := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, "owner-a", compactionReload("all", "ev3-a"))))
 	if stopA["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
 		t.Fatalf("owner-a spent exemption must still trip capacity_stop: %v", stopA)
+	}
+	foundEv3 := false
+	for _, ev := range readLedgerOps(t, root) {
+		if ev["op"] == "overview_delivery_interrupted" && ev["refresh_event_id"] == "ev3-a" {
+			foundEv3 = true
+			if ev["result"] != machinecontract.OverviewFallbackHostContextCapacityExceeded ||
+				ev["fallback_reason"] != "overview_cursor_chain_mismatch" {
+				t.Fatalf("expected damaged ev2-a interrupted by ev3-a to record capacity_exceeded + overview_cursor_chain_mismatch, got %+v", ev)
+			}
+		}
+	}
+	if !foundEv3 {
+		t.Fatalf("missing overview_delivery_interrupted ledger event for ev3-a")
 	}
 }
 
@@ -838,20 +857,20 @@ func TestFaultExemptionResetsAfterClearCapacityVerdict(t *testing.T) {
 	if stop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
 		t.Fatalf("expected capacity_stop on ev3: %v", stop)
 	}
-	if session.capacity == nil || session.compactionAttempt != nil {
-		t.Fatalf("expected active capacity verdict and nil compactionAttempt: cap=%+v attempt=%+v", session.capacity, session.compactionAttempt)
+	if session.anyCapacityVerdict() == nil || session.anyCompactionAttempt() != nil {
+		t.Fatalf("expected active capacity verdict and nil compactionAttempt: cap=%+v attempt=%+v", session.anyCapacityVerdict(), session.anyCompactionAttempt())
 	}
 
 	// Explicit complete delivery (no pending compaction -> compactionAttempt stays nil)
 	// confirmed by the Host invokes clearCapacityVerdict, resetting both verdict and exemption.
 	explicit, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", overviewIn{Scope: "all"}))
 	drainChunkedOverview(t, root, session, "host", explicit)
-	if session.compactionAttempt != nil {
-		t.Fatalf("explicit delivery must not open compactionAttempt: %+v", session.compactionAttempt)
+	if session.anyCompactionAttempt() != nil {
+		t.Fatalf("explicit delivery must not open compactionAttempt: %+v", session.anyCompactionAttempt())
 	}
 	fx.prove("host", fx.host)
-	if session.capacity != nil {
-		t.Fatalf("confirmed explicit delivery must clear capacity verdict: %+v", session.capacity)
+	if session.anyCapacityVerdict() != nil {
+		t.Fatalf("confirmed explicit delivery must clear capacity verdict: %+v", session.anyCapacityVerdict())
 	}
 
 	// New compaction round ev4 damaged -> ev5 MUST be exempted again.
@@ -861,8 +880,8 @@ func TestFaultExemptionResetsAfterClearCapacityVerdict(t *testing.T) {
 	if int(ev5["chunk_index"].(float64)) != 1 || ev5["delivery_mode"] != overviewDeliveryChunked {
 		t.Fatalf("after clearCapacityVerdict, ev5 must be exempted again: %+v", ev5)
 	}
-	if session.capacity != nil {
-		t.Fatalf("post-reset exempt ev4 must not recreate capacity verdict: %+v", session.capacity)
+	if session.anyCapacityVerdict() != nil {
+		t.Fatalf("post-reset exempt ev4 must not recreate capacity verdict: %+v", session.anyCapacityVerdict())
 	}
 }
 
@@ -902,8 +921,8 @@ func TestFailedProofDoesNotResetFaultExemption(t *testing.T) {
 	if !strings.Contains(proofRes, "model_attestation: fail") {
 		t.Fatalf("expected failed model attestation: %.400s", proofRes)
 	}
-	if session.compactionAttempt != nil {
-		t.Fatalf("failed proof on fully served reload must still close attempt: %+v", session.compactionAttempt)
+	if session.anyCompactionAttempt() != nil {
+		t.Fatalf("failed proof on fully served reload must still close attempt: %+v", session.anyCompactionAttempt())
 	}
 
 	// Round 2: ev3 damaged -> exemption was NOT reset -> ev4 MUST capacity_stop!
@@ -1031,8 +1050,8 @@ func TestRelaxedContinuationFaultMarkingCoversUnidentifiedAndV1Rejections(t *tes
 			if int(ev2["chunk_index"].(float64)) != 1 || ev2["delivery_mode"] != overviewDeliveryChunked {
 				t.Fatalf("%s: ev2 must deliver normally after fault, got %+v", tc.name, ev2)
 			}
-			if session.capacity != nil {
-				t.Fatalf("%s: exempted ev1 must not create capacity verdict: %+v", tc.name, session.capacity)
+			if session.anyCapacityVerdict() != nil {
+				t.Fatalf("%s: exempted ev1 must not create capacity verdict: %+v", tc.name, session.anyCapacityVerdict())
 			}
 		})
 	}
@@ -1143,7 +1162,7 @@ func TestExemptionResetBoundsX06X10AndC02AttemptClose(t *testing.T) {
 		sessionOverview(t, root, session, "host", overviewIn{Scope: "all", Cursor: flipCursorHex(ev2["next_cursor"].(string))})
 		capacityStopFacts(t, resText(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev3"))))
 		session.mu.Lock()
-		session.capacity.FailedEstimatedTokens += 50000
+		session.capacityFor(owner).FailedEstimatedTokens += 50000
 		session.mu.Unlock()
 
 		// Confirm a complete delivery smaller than FailedEstimatedTokens (compactionAttempt == nil).
@@ -1152,8 +1171,9 @@ func TestExemptionResetBoundsX06X10AndC02AttemptClose(t *testing.T) {
 		fx.prove("host", fx.host)
 
 		session.mu.Lock()
-		capRemains := session.capacity != nil
-		stillSpent := session.faultExemptionsUsed[owner]
+		capRemains := session.capacityFor(owner) != nil
+		st := session.ownerCapacityState(owner, false)
+		stillSpent := st != nil && st.faultExemptionUsed
 		session.mu.Unlock()
 		if !capRemains || !stillSpent {
 			t.Fatalf("X06: smaller confirmed delivery must keep both verdict (%v) and spent exemption (%v)", capRemains, stillSpent)
@@ -1167,8 +1187,9 @@ func TestExemptionResetBoundsX06X10AndC02AttemptClose(t *testing.T) {
 
 		// Open a compaction reload while a larger capacity verdict is already recorded and exemption is spent.
 		session.mu.Lock()
-		session.faultExemptionsUsed = map[volumeDeliveryOwner]bool{owner: true}
-		session.capacity = &hostCapacityVerdict{Owner: owner, FailedEstimatedTokens: 999999, Interruptions: 1}
+		st := session.ownerCapacityState(owner, true)
+		st.faultExemptionUsed = true
+		st.verdict = &hostCapacityVerdict{Owner: owner, FailedEstimatedTokens: 999999, Interruptions: 1}
 		session.mu.Unlock()
 
 		ev1, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev1")))
@@ -1179,9 +1200,10 @@ func TestExemptionResetBoundsX06X10AndC02AttemptClose(t *testing.T) {
 		fx.prove("host", fx.host)
 
 		session.mu.Lock()
-		attemptClosed := session.compactionAttempt == nil
-		capRemains := session.capacity != nil
-		stillSpent := session.faultExemptionsUsed[owner]
+		attemptClosed := session.compactionAttemptFor(owner) == nil
+		capRemains := session.capacityFor(owner) != nil
+		stAfter := session.ownerCapacityState(owner, false)
+		stillSpent := stAfter != nil && stAfter.faultExemptionUsed
 		session.mu.Unlock()
 		if !attemptClosed || !capRemains || !stillSpent {
 			t.Fatalf("Fix 5: smaller confirmed open attempt must close attempt (%v) while keeping verdict (%v) and spent exemption (%v)",
@@ -1197,18 +1219,19 @@ func TestExemptionResetBoundsX06X10AndC02AttemptClose(t *testing.T) {
 		// Exemption is spent, no capacity verdict exists, and no compaction is
 		// pending (so the explicit complete delivery below opens no attempt).
 		session.mu.Lock()
-		session.faultExemptionsUsed = map[volumeDeliveryOwner]bool{owner: true}
-		session.capacity = nil
-		session.compactionAttempt = nil
+		st := session.ownerCapacityState(owner, true)
+		st.faultExemptionUsed = true
+		st.verdict = nil
+		st.attempt = nil
 		session.mu.Unlock()
 
 		// Confirm an explicit complete full-scope delivery (no verdict, no open attempt):
-		// clearCapacityVerdict MUST reset the spent exemption even when session.capacity == nil!
+		// clearCapacityVerdict MUST reset the spent exemption even when verdict == nil!
 		explicit, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", overviewIn{Scope: "all"}))
 		drainChunkedOverview(t, root, session, "host", explicit)
 		session.mu.Lock()
-		attemptNil := session.compactionAttempt == nil
-		capNil := session.capacity == nil
+		attemptNil := session.compactionAttemptFor(owner) == nil
+		capNil := session.capacityFor(owner) == nil
 		session.mu.Unlock()
 		if !attemptNil || !capNil {
 			t.Fatalf("precondition failed before proof: attemptNil=%v capNil=%v", attemptNil, capNil)
@@ -1216,7 +1239,8 @@ func TestExemptionResetBoundsX06X10AndC02AttemptClose(t *testing.T) {
 		fx.prove("host", fx.host)
 
 		session.mu.Lock()
-		stillSpent := session.faultExemptionsUsed[owner]
+		stAfter := session.ownerCapacityState(owner, false)
+		stillSpent := stAfter != nil && stAfter.faultExemptionUsed
 		session.mu.Unlock()
 		if stillSpent {
 			t.Fatalf("X10: confirmed complete delivery with no verdict must reset faultExemptionsUsed")
@@ -1242,7 +1266,7 @@ func TestExemptionResetBoundsX06X10AndC02AttemptClose(t *testing.T) {
 		chkArgs.CheckOnly = true
 		sessionOverview(t, root, session, "host", chkArgs)
 		session.mu.Lock()
-		openAfterExempt := session.compactionAttempt != nil
+		openAfterExempt := session.anyCompactionAttempt() != nil
 		session.mu.Unlock()
 		if openAfterExempt {
 			t.Fatalf("C02: exempting damaged attempt via check_only must close compactionAttempt")
@@ -1251,6 +1275,2130 @@ func TestExemptionResetBoundsX06X10AndC02AttemptClose(t *testing.T) {
 		ev3, _ := chunkMetadata(t, sessionOverview(t, root, session, "host", compactionReload("all", "ev3")))
 		if int(ev3["chunk_index"].(float64)) != 1 || ev3["delivery_mode"] != overviewDeliveryChunked {
 			t.Fatalf("C02: ev3 after check_only exemption must deliver normally: %+v", ev3)
+		}
+	})
+}
+
+func alignedChunkSessionRepo(t *testing.T) string {
+	t.Helper()
+	root := chunkSessionRepo(t)
+	if err := os.Remove(filepath.Join(root, "main.go")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadBase(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, _, err := baseline.Snapshot(root, cfg.WalkOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := baseline.Save(root, baseline.NewBaseline(snapshot)); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// Multi-conversation shared stdio MCP session (#126 / #129): when conversation
+// B declares context_compaction while conversation A is mid-chain on the same
+// MCP session, B triggers capacity_stop (without superseding A's delivery),
+// and A subsequently fetches the remaining chunks of that same chain in order.
+// Transport-accepted in-order continuation of the blamed chain retracts the
+// false capacity verdict back to any prior verdict, while keeping the
+// compaction attempt armed until an accepted post-compaction proof closes it
+// and keeping beforeCompaction set on the pre-compaction chain so cached or
+// pre-compaction proofs can never claim post-compaction reliability. After
+// finishing or abandoning the old chain, a living conversation can start a
+// fresh ordinary full Overview, prove it in the current generation, close the
+// armed attempt, and unblock subsequent compaction reloads.
+func TestInterleavedMultiConversationCompactionRevokesFalseVerdictAndAcceptsProof(t *testing.T) {
+	for _, splitProof := range []bool{false, true} {
+		name := "combined_proof"
+		if splitProof {
+			name = "split_proof"
+		}
+		t.Run("A_continues_revokes_verdict_old_proof_rejected_fresh_delivery_restores_"+name, func(t *testing.T) {
+			fx := transportProofFixtureForRoot(t, alignedChunkSessionRepo(t))
+			root, session := fx.root, fx.session
+			const sharedOwner = "shared-stdio-host"
+
+			// Conversation A starts a compaction reload.
+			ch1 := fx.chunk(sharedOwner, compactionReload("all", "conv-a-compact-1"))
+			chunkCount := int(ch1["chunk_count"].(float64))
+			if chunkCount < 3 {
+				t.Fatalf("fixture must produce at least 3 chunks for mid-chain interleaving, got %d", chunkCount)
+			}
+			// Verify ordinary overview Ledger row records refresh_event_id.
+			sawOverviewEventID := false
+			for _, ev := range readLedgerOps(t, root) {
+				if ev["op"] == "overview" && ev["refresh_event_id"] == "conv-a-compact-1" {
+					sawOverviewEventID = true
+					break
+				}
+			}
+			if !sawOverviewEventID {
+				t.Fatal("expected ordinary overview ledger event to record refresh_event_id=conv-a-compact-1")
+			}
+
+			// A reads chunk 2 before B interrupts.
+			ch2 := fx.chunk(sharedOwner, overviewIn{Scope: "all", Cursor: ch1["next_cursor"].(string)})
+			if int(ch2["chunk_index"].(float64)) != 2 {
+				t.Fatalf("expected chunk 2, got %+v", ch2)
+			}
+
+			// Conversation B compacts on the same shared MCP session -> capacity_stop.
+			stopB := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, sharedOwner, compactionReload("all", "conv-b-compact-1"))))
+			if stopB["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+				stopB["interrupted_chunks_served"] != "2" {
+				t.Fatalf("expected B to hit capacity_stop at interrupted_chunks_served=2: %v", stopB)
+			}
+			if session.anyCapacityVerdict() == nil {
+				t.Fatal("expected capacity verdict immediately after B's interruption")
+			}
+
+			// A continues fetching chunk 3 -> proves A's holder is still alive; verdict is retracted
+			// BEFORE any proof is submitted, while compactionAttempt stays armed.
+			cur := ch2["next_cursor"].(string)
+			last := fx.chunk(sharedOwner, overviewIn{Scope: "all", Cursor: cur})
+			if int(last["chunk_index"].(float64)) != 3 {
+				t.Fatalf("expected A to continue at chunk 3, got %+v", last)
+			}
+			if session.anyCapacityVerdict() != nil {
+				t.Fatalf("continuing the blamed chain past interrupted_chunks must retract the verdict: %+v", session.anyCapacityVerdict())
+			}
+			var chk overviewCheckpointEnvelope
+			if err := json.Unmarshal([]byte(resText(t, sessionOverview(t, root, session, sharedOwner, overviewIn{Scope: "all", CheckOnly: true}))), &chk); err != nil {
+				t.Fatal(err)
+			}
+			if chk.HostCapacity == nil || chk.HostCapacity.Verdict || chk.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadDeliver {
+				t.Fatalf("check_only after A resumed must report no verdict and deliver: %+v", chk.HostCapacity)
+			}
+
+			// If A still has chunks left, another mid-chain compaction from C gets
+			// capacity_stop without superseding A's delivery, and A's next chunk
+			// retracts the verdict again.
+			if nextCur, _ := last["next_cursor"].(string); nextCur != "" {
+				stopC := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, sharedOwner, compactionReload("all", "conv-c-compact-1"))))
+				if stopC["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop || stopC["interrupted_chunks_served"] != "3" {
+					t.Fatalf("expected mid-chain C to stop without clobbering A: %v", stopC)
+				}
+				last = fx.chunk(sharedOwner, overviewIn{Scope: "all", Cursor: nextCur})
+				if int(last["chunk_index"].(float64)) != 4 || session.anyCapacityVerdict() != nil {
+					t.Fatalf("A chunk 4 must succeed and retract C's verdict: chunk=%+v cap=%+v", last, session.anyCapacityVerdict())
+				}
+			}
+
+			// A drains any remaining chunks to completion. The verdict stays retracted
+			// and the armed attempt stays open until a post-compaction proof is accepted.
+			for cur, _ = last["next_cursor"].(string); cur != ""; cur, _ = last["next_cursor"].(string) {
+				last = fx.chunk(sharedOwner, overviewIn{Scope: "all", Cursor: cur})
+			}
+			if last["completed"] != true {
+				t.Fatalf("expected A chain to complete: %+v", last)
+			}
+			if session.anyCapacityVerdict() != nil || session.anyCompactionAttempt() == nil {
+				t.Fatalf("after draining pre-compaction chain, verdict must stay retracted and attempt armed: cap=%+v attempt=%+v", session.anyCapacityVerdict(), session.anyCompactionAttempt())
+			}
+
+			// Finding 2: a proof submitted for the pre-compaction chain must STILL be
+			// rejected as stale_pre_compaction_delivery and must not close the attempt.
+			staleProof := fx.both
+			staleProof.CognitionStateVersion = machinecontract.CognitionStateV2
+			staleText := fx.prove(sharedOwner, staleProof)
+			if overviewMetadataValue(t, staleText, "host_delivery_status") != hostDeliveryIncomplete ||
+				overviewMetadataValue(t, staleText, "server_delivery_complete") != "false" ||
+				overviewMetadataValue(t, staleText, "model_attestation") != modelAttestationFail ||
+				!strings.Contains(staleText, machinecontract.StrictAttestationReasonStalePreCompaction) {
+				t.Fatalf("pre-compaction chain proof must be rejected as stale:\n%.800s", staleText)
+			}
+			if session.anyCompactionAttempt() == nil {
+				t.Fatal("rejected stale proof must not close the armed compaction attempt")
+			}
+
+			// Recovery: because the verdict is retracted, a fresh ordinary full Overview
+			// delivers in the current generation, accepts confirmation+attestation,
+			// closes the armed attempt, and restores reliable cognition.
+			freshFirst := fx.chunk(sharedOwner, overviewIn{Scope: "all"})
+			drainChunkedOverview(t, root, session, sharedOwner, freshFirst)
+			var proofText string
+			if splitProof {
+				hostOnly := fx.host
+				hostOnly.CognitionStateVersion = machinecontract.CognitionStateV2
+				firstHalf := fx.prove(sharedOwner, hostOnly)
+				if overviewMetadataValue(t, firstHalf, "host_delivery_status") != hostDeliveryConfirmed ||
+					overviewMetadataValue(t, firstHalf, "server_delivery_complete") != "true" {
+					t.Fatalf("split host confirmation on fresh post-compaction delivery must succeed:\n%.600s", firstHalf)
+				}
+				modelOnly := fx.model
+				modelOnly.CognitionStateVersion = machinecontract.CognitionStateV2
+				proofText = fx.prove(sharedOwner, modelOnly)
+			} else {
+				both := fx.both
+				both.CognitionStateVersion = machinecontract.CognitionStateV2
+				proofText = fx.prove(sharedOwner, both)
+			}
+			if overviewMetadataValue(t, proofText, "host_delivery_status") != hostDeliveryConfirmed ||
+				overviewMetadataValue(t, proofText, "server_delivery_complete") != "true" ||
+				overviewMetadataValue(t, proofText, "model_attestation") != modelAttestationPass {
+				t.Fatalf("proof on fresh post-compaction delivery must pass:\n%.800s", proofText)
+			}
+			state := cognitionStateV2MetadataForTest(t, proofText)
+			if !state.CurrentSystemCognitionReliable || !state.StrictAttestationVerified {
+				t.Fatalf("expected reliable v2 state after fresh post-compaction proof: %+v", state)
+			}
+			chkV2 := checkpointV2ForTest(t, root, session, sharedOwner, overviewIn{})
+			if !chkV2.CognitionStateV2.CurrentSystemCognitionReliable {
+				t.Fatalf("check_only v2 must reflect reliable post-compaction proof: %+v", chkV2.CognitionStateV2)
+			}
+			if session.anyCompactionAttempt() != nil {
+				t.Fatalf("accepted post-compaction proof must close armed attempt: %+v", session.anyCompactionAttempt())
+			}
+
+			// Subsequent compaction reload from B (or A) must deliver normally.
+			nextReload, _ := chunkMetadata(t, sessionOverview(t, root, session, sharedOwner, compactionReload("all", "conv-b-compact-2")))
+			if int(nextReload["chunk_index"].(float64)) != 1 || nextReload["delivery_mode"] != overviewDeliveryChunked {
+				t.Fatalf("subsequent compaction reload after accepted proof must deliver normally: %+v", nextReload)
+			}
+		})
+	}
+
+	// Finding 1 regression: continuing to the final chunk WITHOUT submitting an
+	// accepted proof keeps the compaction attempt armed, so the next compaction
+	// declaration immediately returns capacity_stop instead of restarting a loop.
+	t.Run("finding1_continuing_to_final_chunk_without_proof_still_stops_next_compaction", func(t *testing.T) {
+		root := chunkSessionRepo(t)
+		session := newCognitionRefreshSession()
+		const owner = "looping-single-host"
+
+		ch1, _ := chunkMetadata(t, sessionOverview(t, root, session, owner, compactionReload("all", "f1-ev1")))
+		chunkCount := int(ch1["chunk_count"].(float64))
+		if chunkCount < 3 {
+			t.Fatalf("expected at least 3 chunks, got %d", chunkCount)
+		}
+		// Read up to chunkCount-1 before compaction.
+		cur := ch1["next_cursor"].(string)
+		var penultimate map[string]any
+		for idx := 2; idx < chunkCount; idx++ {
+			penultimate, _ = chunkMetadata(t, sessionOverview(t, root, session, owner, overviewIn{Scope: "all", Cursor: cur}))
+			cur, _ = penultimate["next_cursor"].(string)
+		}
+		stop1 := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, owner, compactionReload("all", "f1-ev2"))))
+		if stop1["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("expected capacity_stop on ev2: %v", stop1)
+		}
+
+		// Fetch only the final chunk and submit NO proof.
+		finalChunk, _ := chunkMetadata(t, sessionOverview(t, root, session, owner, overviewIn{Scope: "all", Cursor: cur}))
+		if finalChunk["completed"] != true {
+			t.Fatalf("expected final chunk completion: %+v", finalChunk)
+		}
+		if session.anyCapacityVerdict() != nil {
+			t.Fatalf("final in-order chunk should retract the verdict: %+v", session.anyCapacityVerdict())
+		}
+		if session.anyCompactionAttempt() == nil {
+			t.Fatal("final chunk without proof must keep compactionAttempt armed")
+		}
+
+		// Next compaction declaration with no accepted proof MUST capacity_stop (at chunkCount/chunkCount),
+		// and any subsequent compaction declaration MUST stay capacity_stop.
+		stop2 := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, owner, compactionReload("all", "f1-ev3"))))
+		if stop2["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			stop2["interrupted_chunks_served"] != fmt.Sprint(chunkCount) {
+			t.Fatalf("unproved final chunk followed by compaction must capacity_stop at %d/%d: %v", chunkCount, chunkCount, stop2)
+		}
+		stop3 := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, owner, compactionReload("all", "f1-ev4"))))
+		if stop3["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("subsequent compaction must remain capacity_stop: %v", stop3)
+		}
+	})
+
+	// Finding 2 regression: a cached confirmation+attestation from an earlier
+	// full read MUST NOT be accepted after fetching only the final chunk of a
+	// pre-compaction reload after capacity_stop.
+	t.Run("finding2_saved_proof_replay_after_post_compaction_final_chunk_rejected", func(t *testing.T) {
+		fx := transportProofFixtureForRoot(t, alignedChunkSessionRepo(t))
+		root, session := fx.root, fx.session
+		const owner = "cached-proof-host"
+
+		// Establish reliable cognition first and retain fx.both as the saved proof.
+		initFirst := fx.chunk(owner, overviewIn{Scope: "all"})
+		drainChunkedOverview(t, root, session, owner, initFirst)
+		initProof := fx.prove(owner, fx.both)
+		if overviewMetadataValue(t, initProof, "model_full_cognition_reliable") != "true" {
+			t.Fatalf("initial proof must establish reliable cognition:\n%.600s", initProof)
+		}
+
+		// Start compaction reload, read up to penultimate chunk, then declare compaction.
+		ch1 := fx.chunk(owner, compactionReload("all", "f2-ev1"))
+		chunkCount := int(ch1["chunk_count"].(float64))
+		cur := ch1["next_cursor"].(string)
+		for idx := 2; idx < chunkCount; idx++ {
+			next := fx.chunk(owner, overviewIn{Scope: "all", Cursor: cur})
+			cur, _ = next["next_cursor"].(string)
+		}
+		stop := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, owner, compactionReload("all", "f2-ev2"))))
+		if stop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("expected capacity_stop on f2-ev2: %v", stop)
+		}
+
+		// Fetch only the final chunk after capacity_stop, then replay the saved proof.
+		finalChunk := fx.chunk(owner, overviewIn{Scope: "all", Cursor: cur})
+		if finalChunk["completed"] != true {
+			t.Fatalf("expected final chunk: %+v", finalChunk)
+		}
+		replayed := fx.both
+		replayed.CognitionStateVersion = machinecontract.CognitionStateV2
+		replayedText := fx.prove(owner, replayed)
+		state := cognitionStateV2MetadataForTest(t, replayedText)
+		if overviewMetadataValue(t, replayedText, "host_delivery_status") != hostDeliveryIncomplete ||
+			overviewMetadataValue(t, replayedText, "model_attestation") != modelAttestationFail ||
+			!strings.Contains(replayedText, machinecontract.StrictAttestationReasonStalePreCompaction) ||
+			state.CurrentSystemCognitionReliable || state.StrictAttestationVerified {
+			t.Fatalf("replayed proof after only final chunk post-compaction must be rejected:\n%.800s", replayedText)
+		}
+		chkV2 := checkpointV2ForTest(t, root, session, owner, overviewIn{})
+		if chkV2.CognitionStateV2.CurrentSystemCognitionReliable {
+			t.Fatalf("check_only v2 must remain unreliable after rejected replay: %+v", chkV2.CognitionStateV2)
+		}
+	})
+
+	// Finding 3 regression: on a Legacy layout, submitting a real v1 cursor from
+	// an earlier chain that jumps directly to the final chunk (skipping
+	// intermediate chunks) is not accepted as in-order progress by transport and
+	// MUST NOT retract the capacity verdict.
+	t.Run("finding3_legacy_v1_cursor_jump_to_final_chunk_does_not_revoke_verdict", func(t *testing.T) {
+		root := t.TempDir()
+		cfg := legacyTestConfig()
+		cfg.IndexPath = "aoci.txt"
+		cfg.OverviewDelivery.ChunkTokens = machinecontract.OverviewChunkTokensMin
+		if err := config.Save(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		var index strings.Builder
+		index.WriteString("#====Legacy jump fixture====\n#Locale: zh-CN\n===" + filepath.ToSlash(root) + "/===\n")
+		padding := strings.Repeat("x", 180)
+		for ordinal := 1; ordinal <= 240; ordinal++ {
+			name := fmt.Sprintf("file-%04d.go", ordinal)
+			if err := os.WriteFile(filepath.Join(root, name), []byte("package demo\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&index, "%s[XUT5T]: F:preserve legacy object %04d across jump | R:- | A:- | S:%s\n", name, ordinal, padding)
+		}
+		if err := os.WriteFile(filepath.Join(root, "aoci.txt"), []byte(index.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		snapshot, _, err := baseline.Snapshot(root, cfg.WalkOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := baseline.Save(root, baseline.NewBaseline(snapshot)); err != nil {
+			t.Fatal(err)
+		}
+
+		client := connectMCPClient(t, root)
+		// Walk a full Legacy chain once and record the real v1 cursor pointing to the final chunk.
+		firstText := callVolumeTool(t, client, "aoci_overview", map[string]any{})
+		firstPrefix, _, ok := strings.Cut(firstText, "\n"+overviewChunkBodyMarker+"\n")
+		if !ok {
+			t.Fatalf("expected chunked legacy delivery: %.300s", firstText)
+		}
+		var meta map[string]any
+		if err := json.Unmarshal([]byte(firstPrefix), &meta); err != nil {
+			t.Fatal(err)
+		}
+		chunkCount := int(meta["chunk_count"].(float64))
+		if chunkCount < 4 {
+			t.Fatalf("expected >= 4 legacy chunks so jumping from 1 to %d skips >= 2 chunks, got %d", chunkCount, chunkCount)
+		}
+		var finalCursor string
+		cur, _ := meta["next_cursor"].(string)
+		for cur != "" {
+			finalCursor = cur
+			nextText := callVolumeTool(t, client, "aoci_overview", map[string]any{"cursor": cur})
+			p, _, ok := strings.Cut(nextText, "\n"+overviewChunkBodyMarker+"\n")
+			if !ok {
+				t.Fatalf("expected chunk: %.200s", nextText)
+			}
+			var m map[string]any
+			if err := json.Unmarshal([]byte(p), &m); err != nil {
+				t.Fatal(err)
+			}
+			cur, _ = m["next_cursor"].(string)
+		}
+
+		// Start a new Legacy compaction reload (chunk 1 only), interrupt it -> capacity_stop.
+		callVolumeTool(t, client, "aoci_overview", map[string]any{"refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "leg-ev1"})
+		stop1 := capacityStopFacts(t, callVolumeTool(t, client, "aoci_overview", map[string]any{"refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "leg-ev2"}))
+		if stop1["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("expected legacy capacity_stop on leg-ev2: %v", stop1)
+		}
+
+		// Jump straight to the final chunk using the saved v1 cursor (skipping chunks 2..N-1).
+		jumpText := callVolumeTool(t, client, "aoci_overview", map[string]any{"cursor": finalCursor})
+		if !strings.Contains(jumpText, fmt.Sprintf(`"chunk_index":%d`, chunkCount)) {
+			t.Fatalf("expected legacy jump to return chunk %d: %.300s", chunkCount, jumpText)
+		}
+
+		// Verdict MUST remain active and the next compaction reload MUST still capacity_stop.
+		var chk overviewCheckpointEnvelope
+		if err := json.Unmarshal([]byte(callVolumeTool(t, client, "aoci_overview", map[string]any{"check_only": true})), &chk); err != nil {
+			t.Fatal(err)
+		}
+		if chk.HostCapacity == nil || !chk.HostCapacity.Verdict || chk.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadCapacityStop {
+			t.Fatalf("skipped-chunk legacy jump must not retract capacity verdict: %+v", chk.HostCapacity)
+		}
+		stop2 := capacityStopFacts(t, callVolumeTool(t, client, "aoci_overview", map[string]any{"refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "leg-ev3"}))
+		if stop2["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("after skipped-chunk legacy jump, next compaction must still capacity_stop: %v", stop2)
+		}
+	})
+
+	t.Run("genuine_too_small_host_and_partial_resume_still_stop", func(t *testing.T) {
+		root := chunkSessionRepo(t)
+		session := newCognitionRefreshSession()
+		const owner = "small-host"
+
+		// Genuine single-conversation overflow: ev1 starts, ev2 interrupts, ev1 never continues -> ev3 still stops.
+		ch1, _ := chunkMetadata(t, sessionOverview(t, root, session, owner, compactionReload("all", "small-1")))
+		stop2 := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, owner, compactionReload("all", "small-2"))))
+		if stop2["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("ev2 must capacity_stop: %v", stop2)
+		}
+		stop3 := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, owner, compactionReload("all", "small-3"))))
+		if stop3["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("ev3 must remain capacity_stop when chain never resumed: %v", stop3)
+		}
+
+		// Even if a buggy Host leaks chunk 1's cursor after stop and fetches chunk 2
+		// (still short of completion) before compacting again, ev4 MUST still stop.
+		ch2, _ := chunkMetadata(t, sessionOverview(t, root, session, owner, overviewIn{Scope: "all", Cursor: ch1["next_cursor"].(string)}))
+		if int(ch2["chunk_index"].(float64)) != 2 || ch2["completed"] == true {
+			t.Fatalf("expected non-final chunk 2, got %+v", ch2)
+		}
+		stop4 := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, owner, compactionReload("all", "small-4"))))
+		if stop4["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop || stop4["interrupted_chunks_served"] != "2" {
+			t.Fatalf("abandoned partial resume must still capacity_stop on next compaction: %v", stop4)
+		}
+	})
+
+	t.Run("prior_genuine_verdict_preserved_when_later_false_interruption_revoked", func(t *testing.T) {
+		root := chunkSessionRepo(t)
+		session := newCognitionRefreshSession()
+		const sharedOwner = "shared-with-prior"
+		ownerKey := volumeDeliveryOwner{direct: sharedOwner}
+
+		// Seed a genuine prior verdict at a larger token bound.
+		session.mu.Lock()
+		session.ownerCapacityState(ownerKey, true).verdict = &hostCapacityVerdict{
+			Owner:                 ownerKey,
+			FailedEstimatedTokens: 999999,
+			Interruptions:         1,
+			InterruptedChainID:    "chain-genuine-prior",
+			InterruptedChunks:     4,
+			InterruptedChunkCount: 20,
+		}
+		session.mu.Unlock()
+
+		// A smaller-than-prior compaction reload starts and is falsely interrupted by B.
+		ch1, _ := chunkMetadata(t, sessionOverview(t, root, session, sharedOwner, compactionReload("all", "sub-a-1")))
+		stopB := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, sharedOwner, compactionReload("all", "sub-b-1"))))
+		if stopB["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop || stopB["capacity_interruptions"] != "2" {
+			t.Fatalf("expected stacked verdict with 2 interruptions: %v", stopB)
+		}
+
+		// A continues chunk 2 -> retracts ONLY the false interruption, restoring the genuine prior verdict.
+		ch2, _ := chunkMetadata(t, sessionOverview(t, root, session, sharedOwner, overviewIn{Scope: "all", Cursor: ch1["next_cursor"].(string)}))
+		if int(ch2["chunk_index"].(float64)) != 2 {
+			t.Fatalf("expected chunk 2, got %+v", ch2)
+		}
+		session.mu.Lock()
+		got := session.anyCapacityVerdict()
+		session.mu.Unlock()
+		if got == nil || got.InterruptedChainID != "chain-genuine-prior" || got.FailedEstimatedTokens != 999999 || got.Interruptions != 1 {
+			t.Fatalf("expected prior genuine verdict to be restored intact, got %+v", got)
+		}
+	})
+
+	// Round-3 Path A regression: after A finishes the pre-compaction chain
+	// (retracting B's false verdict while compactionAttempt stays armed on the
+	// old chain) and starts a fresh ordinary full Overview (chain2), chain2
+	// MUST take over the armed compactionAttempt (whereas scoped reads and
+	// foreign owners must NOT). If a third conversation C declares compaction
+	// after chain2 chunk 1, capacity_stop must blame chain2 at chunk 1 (not
+	// the superseded old chain); when A fetches chain2 chunk 2..N, check_only
+	// must report verdict=false / deliver; and if A leaves chain2 unproved,
+	// the next compaction still stops at chain2's final chunk N/N.
+	t.Run("pathA_ordinary_reread_takes_over_armed_attempt_for_third_conversation_interruption", func(t *testing.T) {
+		fx := transportProofFixtureForRoot(t, alignedChunkSessionRepo(t))
+		root, session := fx.root, fx.session
+		const sharedOwner = "shared-stdio-path-a"
+
+		// 1. Conversation A starts chain1 and reads up to the penultimate chunk.
+		ch1 := fx.chunk(sharedOwner, compactionReload("all", "pa-a-1"))
+		chunkCount := int(ch1["chunk_count"].(float64))
+		if chunkCount < 3 {
+			t.Fatalf("expected >= 3 chunks for Path A, got %d", chunkCount)
+		}
+		cur := ch1["next_cursor"].(string)
+		for idx := 2; idx < chunkCount; idx++ {
+			next := fx.chunk(sharedOwner, overviewIn{Scope: "all", Cursor: cur})
+			cur, _ = next["next_cursor"].(string)
+		}
+
+		// 2. Conversation B compacts -> capacity_stop blaming chain1 at (N-1)/N.
+		stopB := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, sharedOwner, compactionReload("all", "pa-b-1"))))
+		if stopB["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			stopB["interrupted_chunks_served"] != fmt.Sprint(chunkCount-1) {
+			t.Fatalf("expected B to stop at %d/%d: %v", chunkCount-1, chunkCount, stopB)
+		}
+		oldChainID := stopB["interrupted_delivery_chain_id"]
+		if oldChainID == "" {
+			t.Fatalf("expected interrupted_delivery_chain_id on B's stop: %v", stopB)
+		}
+
+		// 3. Conversation A fetches the final chunk N/N -> retracts verdict, keeps attempt armed on chain1.
+		finalOld := fx.chunk(sharedOwner, overviewIn{Scope: "all", Cursor: cur})
+		if finalOld["completed"] != true {
+			t.Fatalf("expected chain1 final chunk: %+v", finalOld)
+		}
+		if session.anyCapacityVerdict() != nil || session.anyCompactionAttempt() == nil || session.anyCompactionAttempt().ChainID != oldChainID {
+			t.Fatalf("expected retracted verdict and armed old attempt %q: cap=%+v attempt=%+v", oldChainID, session.anyCapacityVerdict(), session.anyCompactionAttempt())
+		}
+
+		// Guard checks: scoped read and foreign owner's full read must NOT take over sharedOwner's armed attempt.
+		scopedRes := sessionOverview(t, root, session, sharedOwner, overviewIn{Scope: "code"})
+		if scopedRes.IsError {
+			t.Fatalf("scoped read failed: %s", resText(t, scopedRes))
+		}
+		if session.anyCompactionAttempt() == nil || session.anyCompactionAttempt().ChainID != oldChainID {
+			t.Fatalf("scoped read must not take over armed attempt %q: %+v", oldChainID, session.anyCompactionAttempt())
+		}
+		foreignRes := sessionOverview(t, root, session, "foreign-owner", overviewIn{Scope: "all"})
+		if foreignRes.IsError {
+			t.Fatalf("foreign full read failed: %s", resText(t, foreignRes))
+		}
+		if session.anyCompactionAttempt() == nil || session.anyCompactionAttempt().ChainID != oldChainID {
+			t.Fatalf("foreign owner full read must not take over armed attempt %q: %+v", oldChainID, session.anyCompactionAttempt())
+		}
+
+		// 4. Conversation A starts a fresh ordinary full Overview (chain2, chunk 1/N).
+		// It MUST take over the armed compactionAttempt.
+		newCh1 := fx.chunk(sharedOwner, overviewIn{Scope: "all"})
+		if int(newCh1["chunk_index"].(float64)) != 1 || newCh1["continuation_required"] != true {
+			t.Fatalf("expected chain2 chunk 1: %+v", newCh1)
+		}
+		if session.anyCompactionAttempt() == nil || session.anyCompactionAttempt().ChainID == oldChainID || session.anyCompactionAttempt().ChunksServed != 1 {
+			t.Fatalf("ordinary full reread must take over armed attempt at chunk 1 (old=%q): %+v", oldChainID, session.anyCompactionAttempt())
+		}
+		newChainID := session.anyCompactionAttempt().ChainID
+
+		// 5. Third conversation C declares compaction right after chain2 chunk 1.
+		// capacity_stop MUST blame chain2 at chunk 1, NOT the dead old chain1 at N/N.
+		stopC := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, sharedOwner, compactionReload("all", "pa-c-1"))))
+		if stopC["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			stopC["interrupted_delivery_chain_id"] != newChainID ||
+			stopC["interrupted_chunks_served"] != "1" {
+			t.Fatalf("C's stop must blame chain2 (%q) at chunk 1 (not old %q at %d): %v", newChainID, oldChainID, chunkCount, stopC)
+		}
+
+		// 6. Conversation A continues chain2 chunk 2..N -> immediately retracts C's verdict.
+		newCh2 := fx.chunk(sharedOwner, overviewIn{Scope: "all", Cursor: newCh1["next_cursor"].(string)})
+		if int(newCh2["chunk_index"].(float64)) != 2 {
+			t.Fatalf("expected chain2 chunk 2: %+v", newCh2)
+		}
+		if session.anyCapacityVerdict() != nil {
+			t.Fatalf("continuing chain2 chunk 2 must retract C's verdict: %+v", session.anyCapacityVerdict())
+		}
+		drainChunkedOverview(t, root, session, sharedOwner, newCh2)
+		var chk overviewCheckpointEnvelope
+		if err := json.Unmarshal([]byte(resText(t, sessionOverview(t, root, session, sharedOwner, overviewIn{Scope: "all", CheckOnly: true}))), &chk); err != nil {
+			t.Fatal(err)
+		}
+		if chk.HostCapacity == nil || chk.HostCapacity.Verdict || chk.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadDeliver {
+			t.Fatalf("after draining chain2, check_only must report verdict=false / deliver: %+v", chk.HostCapacity)
+		}
+
+		// 7. A7 still holds: chain2 started before C's compaction, so its proof stays stale.
+		staleProof := fx.both
+		staleProof.CognitionStateVersion = machinecontract.CognitionStateV2
+		staleText := fx.prove(sharedOwner, staleProof)
+		if overviewMetadataValue(t, staleText, "host_delivery_status") != hostDeliveryIncomplete ||
+			overviewMetadataValue(t, staleText, "model_attestation") != modelAttestationFail ||
+			!strings.Contains(staleText, machinecontract.StrictAttestationReasonStalePreCompaction) {
+			t.Fatalf("chain2 started before C's compaction must still reject proof as stale:\n%.800s", staleText)
+		}
+
+		// 8. Loop protection still holds: without an accepted post-compaction proof,
+		// the next compaction stops immediately at chain2's final chunk N/N.
+		stopD := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, sharedOwner, compactionReload("all", "pa-d-1"))))
+		if stopD["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			stopD["interrupted_delivery_chain_id"] != newChainID ||
+			stopD["interrupted_chunks_served"] != fmt.Sprint(chunkCount) {
+			t.Fatalf("unproved taken-over chain2 must stop next compaction at %d/%d on %q: %v", chunkCount, chunkCount, newChainID, stopD)
+		}
+	})
+
+	// Round-3 Path B regression: after A finishes the pre-compaction chain
+	// (retracting B's false verdict while compactionAttempt stays armed on the
+	// old chain) and another session updates the index (changing ScopeIdentity
+	// while keeping the repository aligned and non-shrinking), A starts a fresh
+	// ordinary full Overview (chain2), drains it, and submits only
+	// host_delivery_confirmation. Because chain2 took over compactionAttempt
+	// with the new ScopeIdentity, the accepted Host confirmation closes the
+	// attempt so the next compaction declaration delivers normally instead of
+	// falsely tripping capacity_stop blaming the dead old chain.
+	t.Run("pathB_index_change_ordinary_reread_host_confirmation_closes_taken_over_attempt", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		session := newCognitionRefreshSession()
+		const sharedOwner = "shared-stdio-path-b"
+
+		// 1. Conversation A starts chain1, reads up to penultimate chunk; B interrupts -> capacity_stop.
+		ch1, _ := chunkMetadata(t, sessionOverview(t, root, session, sharedOwner, compactionReload("all", "pb-a-1")))
+		chunkCount := int(ch1["chunk_count"].(float64))
+		if chunkCount < 3 {
+			t.Fatalf("expected >= 3 chunks for Path B, got %d", chunkCount)
+		}
+		oldScopeID, _ := ch1["index_sha256"].(string)
+		cur := ch1["next_cursor"].(string)
+		for idx := 2; idx < chunkCount; idx++ {
+			next, _ := chunkMetadata(t, sessionOverview(t, root, session, sharedOwner, overviewIn{Scope: "all", Cursor: cur}))
+			cur, _ = next["next_cursor"].(string)
+		}
+		stopB := capacityStopFacts(t, resText(t, sessionOverview(t, root, session, sharedOwner, compactionReload("all", "pb-b-1"))))
+		if stopB["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("expected B to hit capacity_stop: %v", stopB)
+		}
+		oldChainID := stopB["interrupted_delivery_chain_id"]
+
+		// 2. A finishes chain1 final chunk -> retracts verdict, keeps attempt armed on old ScopeIdentity.
+		finalOld, _ := chunkMetadata(t, sessionOverview(t, root, session, sharedOwner, overviewIn{Scope: "all", Cursor: cur}))
+		if finalOld["completed"] != true {
+			t.Fatalf("expected chain1 final chunk: %+v", finalOld)
+		}
+		if session.anyCapacityVerdict() != nil || session.anyCompactionAttempt() == nil || session.anyCompactionAttempt().ScopeIdentity != oldScopeID {
+			t.Fatalf("expected retracted verdict and armed attempt for old ScopeIdentity %q: cap=%+v attempt=%+v", oldScopeID, session.anyCapacityVerdict(), session.anyCompactionAttempt())
+		}
+
+		// 3. Another session updates the repository index while keeping governance aligned
+		// (changing ScopeIdentity without shrinking estimated_tokens).
+		codePath := filepath.Join(root, "aoci.code.txt")
+		codeBytes, err := os.ReadFile(codePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldLine := "entry-000.go[CD9S]: F:"
+		newLine := "entry-000.go[CD9S]: F:updated semantic summary after concurrent session maintenance; "
+		if !strings.Contains(string(codeBytes), oldLine) {
+			t.Fatalf("expected %q in aoci.code.txt", oldLine)
+		}
+		updatedCode := strings.Replace(string(codeBytes), oldLine, newLine, 1)
+		if err := os.WriteFile(codePath, []byte(updatedCode), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.LoadBase(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, _, err := baseline.Snapshot(root, cfg.WalkOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := baseline.Save(root, baseline.NewBaseline(snap)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Verify repo is aligned and ScopeIdentity changed.
+		var chkChanged overviewCheckpointEnvelope
+		if err := json.Unmarshal([]byte(resText(t, sessionOverview(t, root, session, sharedOwner, overviewIn{Scope: "all", CheckOnly: true}))), &chkChanged); err != nil {
+			t.Fatal(err)
+		}
+		if !chkChanged.Assessment.Semantic.GovernanceAligned || chkChanged.DeliveryPlan == nil || chkChanged.DeliveryPlan.ScopeIdentity == oldScopeID {
+			t.Fatalf("expected aligned repo with changed ScopeIdentity (old=%q): %+v", oldScopeID, chkChanged)
+		}
+		newScopeID := chkChanged.DeliveryPlan.ScopeIdentity
+
+		// 4. A starts fresh ordinary full Overview (chain2), drains it, and submits ONLY host_delivery_confirmation.
+		freshCh1, _ := chunkMetadata(t, sessionOverview(t, root, session, sharedOwner, overviewIn{Scope: "all"}))
+		if freshCh1["index_sha256"] != newScopeID {
+			t.Fatalf("expected chain2 to carry new ScopeIdentity %q, got %v", newScopeID, freshCh1["index_sha256"])
+		}
+		if session.anyCompactionAttempt() == nil || session.anyCompactionAttempt().ScopeIdentity != newScopeID || session.anyCompactionAttempt().ChainID == oldChainID {
+			t.Fatalf("chain2 must take over compactionAttempt with new ScopeIdentity %q: %+v", newScopeID, session.anyCompactionAttempt())
+		}
+		drainChunkedOverview(t, root, session, sharedOwner, freshCh1)
+
+		confirmRes := sessionOverview(t, root, session, sharedOwner, overviewIn{
+			Scope: "all",
+			HostConfirmation: &overviewHostConfirmation{
+				Version:           overviewDeliveryReceiptV1,
+				BodySHA256:        freshCh1["body_sha256"].(string),
+				BodyBytes:         int(freshCh1["body_utf8_bytes"].(float64)),
+				EndMarkerObserved: true,
+			},
+		})
+		confirmText := resText(t, confirmRes)
+		if confirmRes.IsError ||
+			overviewMetadataValue(t, confirmText, "host_delivery_status") != hostDeliveryConfirmed ||
+			overviewMetadataValue(t, confirmText, "server_delivery_complete") != "true" {
+			t.Fatalf("host confirmation on chain2 must succeed:\n%.600s", confirmText)
+		}
+		if session.anyCompactionAttempt() != nil {
+			t.Fatalf("accepted host confirmation on taken-over chain2 must close compactionAttempt: %+v", session.anyCompactionAttempt())
+		}
+
+		// 5. Next compaction declaration MUST deliver normally (not capacity_stop blaming old chain1).
+		nextReload, _ := chunkMetadata(t, sessionOverview(t, root, session, sharedOwner, compactionReload("all", "pb-c-1")))
+		if int(nextReload["chunk_index"].(float64)) != 1 || nextReload["delivery_mode"] != overviewDeliveryChunked {
+			t.Fatalf("next compaction after host-confirmed chain2 must deliver normally: %+v", nextReload)
+		}
+	})
+}
+
+func TestCompactionAttemptProofAndChainIsolation(t *testing.T) {
+	connectPair := func(t *testing.T, root string) (*mcp.ClientSession, *mcp.ClientSession) {
+		t.Helper()
+		server, err := NewServer(root, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect := func() *mcp.ClientSession {
+			t.Helper()
+			ct, st := mcp.NewInMemoryTransports()
+			ss, err := server.Connect(context.Background(), st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = ss.Close() })
+			cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "test"}, nil).Connect(context.Background(), ct, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cs.Close() })
+			return cs
+		}
+		return connect(), connect()
+	}
+
+	parseMeta := func(t *testing.T, text string) map[string]any {
+		t.Helper()
+		firstLine := strings.SplitN(text, "\n", 2)[0]
+		var meta map[string]any
+		if err := json.Unmarshal([]byte(firstLine), &meta); err != nil {
+			t.Fatalf("parse chunk metadata JSON %q: %v", firstLine, err)
+		}
+		return meta
+	}
+
+	drainClientOverview := func(t *testing.T, client *mcp.ClientSession, scope string, first map[string]any) map[string]any {
+		t.Helper()
+		cur, _ := first["next_cursor"].(string)
+		last := first
+		for hops := 0; cur != "" && hops < 64; hops++ {
+			args := map[string]any{"cursor": cur}
+			if scope != "" {
+				args["scope"] = scope
+			}
+			last = parseMeta(t, callVolumeTool(t, client, "aoci_overview", args))
+			cur, _ = last["next_cursor"].(string)
+		}
+		if cur != "" {
+			t.Fatalf("overview did not complete within 64 hops: %+v", last)
+		}
+		return last
+	}
+
+	buildScopeProofArgs := func(t *testing.T, root, scope string, failAnswers bool) map[string]any {
+		t.Helper()
+		fx := transportProofFixtureForScope(t, root, scope)
+		report := *fx.model.ModelAttestation
+		if failAnswers {
+			wrong := make([]overviewChallengeAnswer, len(report.ChallengeAnswers))
+			for i, ans := range report.ChallengeAnswers {
+				ans.CoreF = "deliberately wrong core_f for scoped proof regression"
+				wrong[i] = ans
+			}
+			report.ChallengeAnswers = wrong
+		}
+		return map[string]any{
+			"scope": scope,
+			"host_delivery_confirmation": map[string]any{
+				"version":             fx.host.HostConfirmation.Version,
+				"body_sha256":         fx.host.HostConfirmation.BodySHA256,
+				"body_bytes":          fx.host.HostConfirmation.BodyBytes,
+				"end_marker_observed": true,
+			},
+			"model_cognition_attestation": attestationMap(t, &report),
+		}
+	}
+
+	t.Run("scoped_proof_does_not_close_armed_full_compaction_attempt", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			scope       string
+			failAnswers bool
+			wantAttest  string
+		}{
+			{name: "meta_failed_attestation", scope: cognition.ScopeMeta, failAnswers: true, wantAttest: modelAttestationFail},
+			{name: "code_passing_attestation", scope: cognition.ScopeCode, failAnswers: false, wantAttest: modelAttestationPass},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := alignedChunkSessionRepo(t)
+				clientA, _ := connectPair(t, root)
+
+				// 1. Full compaction reload chunk 1 -> interrupted by ev2 -> capacity_stop.
+				ch1 := parseMeta(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+					"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "scoped-ev1",
+				}))
+				stop1 := capacityStopFacts(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+					"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "scoped-ev2",
+				}))
+				if stop1["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+					t.Fatalf("expected capacity_stop on scoped-ev2: %v", stop1)
+				}
+				chainA := stop1["interrupted_delivery_chain_id"]
+				if chainA == "" {
+					t.Fatalf("expected interrupted_delivery_chain_id on scoped-ev2: %v", stop1)
+				}
+
+				// 2. Continue chunk 2 in order -> retracts false verdict while keeping attempt armed.
+				ch2 := parseMeta(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+					"scope": "all", "cursor": ch1["next_cursor"].(string),
+				}))
+				if int(ch2["chunk_index"].(float64)) != 2 {
+					t.Fatalf("expected chunk 2, got %+v", ch2)
+				}
+
+				// 3. Deliver a non-all scope to completion and submit Host confirmation + Model attestation.
+				scopedText := callVolumeTool(t, clientA, "aoci_overview", map[string]any{"scope": tc.scope})
+				if strings.HasPrefix(scopedText, "{") {
+					firstScoped := parseMeta(t, scopedText)
+					lastScoped := drainClientOverview(t, clientA, tc.scope, firstScoped)
+					if lastScoped["completed"] != true {
+						t.Fatalf("expected scope=%s to complete: %+v", tc.scope, lastScoped)
+					}
+				} else if strings.Contains(scopedText, "continuation_required: true") {
+					t.Fatalf("unexpected continuation on single-chunk scope=%s:\n%.400s", tc.scope, scopedText)
+				}
+				proofText := callVolumeTool(t, clientA, "aoci_overview", buildScopeProofArgs(t, root, tc.scope, tc.failAnswers))
+				if overviewMetadataValue(t, proofText, "host_delivery_status") != hostDeliveryConfirmed ||
+					overviewMetadataValue(t, proofText, "model_attestation") != tc.wantAttest {
+					t.Fatalf("unexpected scope=%s proof outcome (want %s):\n%.600s", tc.scope, tc.wantAttest, proofText)
+				}
+
+				// 4. Next full compaction MUST still hit capacity_stop (attempt stayed armed).
+				nextText := callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+					"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "scoped-ev3",
+				})
+				stop2 := capacityStopFacts(t, nextText)
+				if stop2["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+					stop2["interrupted_delivery_chain_id"] != chainA ||
+					stop2["interrupted_chunks_served"] != "2" {
+					t.Fatalf("scoped %s proof closed full compaction attempt; expected capacity_stop on %q at chunk 2, got:\n%.600s", tc.scope, chainA, nextText)
+				}
+			})
+		}
+	})
+
+	t.Run("foreign_mcp_session_full_proof_does_not_close_armed_full_compaction_attempt", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		clientA, clientB := connectPair(t, root)
+
+		// 1. Session A starts full compaction reload chunk 1 -> ev2 stops -> A continues chunk 2 (armed).
+		ch1 := parseMeta(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "for-a-ev1",
+		}))
+		stop1 := capacityStopFacts(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "for-a-ev2",
+		}))
+		if stop1["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("expected capacity_stop on for-a-ev2: %v", stop1)
+		}
+		chainA := stop1["interrupted_delivery_chain_id"]
+		ch2 := parseMeta(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "cursor": ch1["next_cursor"].(string),
+		}))
+		if int(ch2["chunk_index"].(float64)) != 2 {
+			t.Fatalf("expected chunk 2 for A, got %+v", ch2)
+		}
+
+		// 2. Independent MCP session B completes a full-scope Overview and submits passing proof.
+		bCh1 := parseMeta(t, callVolumeTool(t, clientB, "aoci_overview", map[string]any{"scope": "all"}))
+		bLast := drainClientOverview(t, clientB, "all", bCh1)
+		if bLast["completed"] != true {
+			t.Fatalf("expected session B to complete full overview: %+v", bLast)
+		}
+		bProof := callVolumeTool(t, clientB, "aoci_overview", buildScopeProofArgs(t, root, cognition.ScopeAll, false))
+		if overviewMetadataValue(t, bProof, "host_delivery_status") != hostDeliveryConfirmed ||
+			overviewMetadataValue(t, bProof, "model_attestation") != modelAttestationPass {
+			t.Fatalf("expected session B full proof to pass:\n%.600s", bProof)
+		}
+
+		// 3. Session A's next full compaction MUST still hit capacity_stop blaming chainA at chunk 2.
+		nextText := callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "for-a-ev3",
+		})
+		stop2 := capacityStopFacts(t, nextText)
+		if stop2["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			stop2["interrupted_delivery_chain_id"] != chainA ||
+			stop2["interrupted_chunks_served"] != "2" {
+			t.Fatalf("foreign session B full proof closed session A's compaction attempt; expected capacity_stop on %q at chunk 2, got:\n%.600s", chainA, nextText)
+		}
+	})
+
+	t.Run("foreign_mcp_session_same_body_read_does_not_overwrite_capacity_chain_id", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		clientA, clientB := connectPair(t, root)
+
+		// 1. Session A starts full compaction reload chunk 1 -> ev2 triggers capacity_stop (verdict=true).
+		ch1 := parseMeta(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "chain-a-ev1",
+		}))
+		stop1 := capacityStopFacts(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "chain-a-ev2",
+		}))
+		if stop1["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("expected capacity_stop on chain-a-ev2: %v", stop1)
+		}
+		chainA := stop1["interrupted_delivery_chain_id"]
+
+		// 2. Independent MCP session B issues an ordinary full-scope Overview of the exact same body.
+		bCh1 := parseMeta(t, callVolumeTool(t, clientB, "aoci_overview", map[string]any{"scope": "all"}))
+		if bCh1["body_sha256"] != ch1["body_sha256"] {
+			t.Fatalf("expected B to read the identical body_sha256: A=%v B=%v", ch1["body_sha256"], bCh1["body_sha256"])
+		}
+
+		// 3. Session A continues chunk 2 with its original cursor -> MUST retract A's false verdict.
+		ch2 := parseMeta(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "cursor": ch1["next_cursor"].(string),
+		}))
+		if int(ch2["chunk_index"].(float64)) != 2 {
+			t.Fatalf("expected chunk 2 for A, got %+v", ch2)
+		}
+
+		var chk overviewCheckpointEnvelope
+		if err := json.Unmarshal([]byte(callVolumeTool(t, clientA, "aoci_overview", map[string]any{"scope": "all", "check_only": true})), &chk); err != nil {
+			t.Fatal(err)
+		}
+		if chk.HostCapacity == nil || chk.HostCapacity.Verdict || chk.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadDeliver {
+			t.Fatalf("foreign session same-body read broke A's verdict retraction: %+v", chk.HostCapacity)
+		}
+
+		// 4. Without proof, A's next compaction still stops at chunk 2 on chainA (attempt remained armed).
+		nextText := callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "chain-a-ev3",
+		})
+		stop2 := capacityStopFacts(t, nextText)
+		if stop2["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			stop2["interrupted_delivery_chain_id"] != chainA ||
+			stop2["interrupted_chunks_served"] != "2" {
+			t.Fatalf("expected unproved A to stop on %q at chunk 2, got:\n%.600s", chainA, nextText)
+		}
+	})
+
+	t.Run("mismatched_chain_proof_does_not_close_armed_attempt", func(t *testing.T) {
+		session := newCognitionRefreshSession()
+		owner := volumeDeliveryOwner{direct: "host-a"}
+		const scopeID = "scope-identity-sha"
+		const armedBody = "body-armed"
+		const otherBody = "body-other"
+
+		session.mu.Lock()
+		armedChain := session.deliveryChainID(owner, armedBody, true)
+		otherChain := session.deliveryChainID(owner, otherBody, true)
+		session.ownerCapacityState(owner, true).attempt = &compactionDeliveryAttempt{
+			Owner:           owner,
+			ChainID:         armedChain,
+			ScopeIdentity:   scopeID,
+			EstimatedTokens: 20000,
+			ChunkCount:      4,
+			ChunksServed:    4,
+		}
+		wrongDelivery := overviewRendered{
+			Facts: overviewDeliveryFacts{
+				DeliveryMode: overviewDeliveryAttestation,
+				IndexSHA256:  scopeID,
+				ServerSent:   true,
+			},
+			Attestation: overviewAttestationResult{
+				DeliveryIntegrity: deliveryIntegrityConfirmed,
+				ModelAttestation:  modelAttestationPass,
+				ReportProvided:    true,
+			},
+		}
+		session.noteDeliveryChain(owner, &wrongDelivery, otherBody, false, true, false, nil, 20000)
+		if session.anyCompactionAttempt() == nil || session.anyCompactionAttempt().ChainID != armedChain || wrongDelivery.Facts.ChainID != otherChain {
+			session.mu.Unlock()
+			t.Fatalf("proof on chain %q closed armed attempt on chain %q: attempt=%+v", otherChain, armedChain, session.anyCompactionAttempt())
+		}
+		// Matching chain proof closes the attempt.
+		matchingDelivery := wrongDelivery
+		session.noteDeliveryChain(owner, &matchingDelivery, armedBody, false, true, false, nil, 20000)
+		stillOpen := session.anyCompactionAttempt()
+		session.mu.Unlock()
+		if stillOpen != nil {
+			t.Fatalf("proof on matching chain %q did not close attempt: %+v", armedChain, stillOpen)
+		}
+	})
+}
+
+func TestMultiOwnerCapacityLifecycleIsolation(t *testing.T) {
+	connectPair := func(t *testing.T, root string) (*mcp.ClientSession, *mcp.ClientSession) {
+		t.Helper()
+		server, err := NewServer(root, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect := func() *mcp.ClientSession {
+			t.Helper()
+			ct, st := mcp.NewInMemoryTransports()
+			ss, err := server.Connect(context.Background(), st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = ss.Close() })
+			cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "test"}, nil).Connect(context.Background(), ct, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cs.Close() })
+			return cs
+		}
+		return connect(), connect()
+	}
+
+	parseMeta := func(t *testing.T, text string) map[string]any {
+		t.Helper()
+		firstLine := strings.SplitN(text, "\n", 2)[0]
+		var meta map[string]any
+		if err := json.Unmarshal([]byte(firstLine), &meta); err != nil {
+			t.Fatalf("parse chunk metadata JSON %q: %v", firstLine, err)
+		}
+		return meta
+	}
+
+	drainClientOverview := func(t *testing.T, client *mcp.ClientSession, first map[string]any) map[string]any {
+		t.Helper()
+		cur, _ := first["next_cursor"].(string)
+		last := first
+		for hops := 0; cur != "" && hops < 64; hops++ {
+			last = parseMeta(t, callVolumeTool(t, client, "aoci_overview", map[string]any{"scope": "all", "cursor": cur}))
+			cur, _ = last["next_cursor"].(string)
+		}
+		if cur != "" {
+			t.Fatalf("overview did not complete within 64 hops: %+v", last)
+		}
+		return last
+	}
+
+	checkOnly := func(t *testing.T, client *mcp.ClientSession) overviewCheckpointEnvelope {
+		t.Helper()
+		raw := callVolumeTool(t, client, "aoci_overview", map[string]any{"scope": "all", "check_only": true})
+		var env overviewCheckpointEnvelope
+		if err := json.Unmarshal([]byte(raw), &env); err != nil {
+			t.Fatalf("decode check_only: %v\n%s", err, raw)
+		}
+		return env
+	}
+
+	fullProofArgs := func(t *testing.T, root string) map[string]any {
+		t.Helper()
+		fx := transportProofFixtureForScope(t, root, cognition.ScopeAll)
+		report := *fx.model.ModelAttestation
+		return map[string]any{
+			"scope": "all",
+			"host_delivery_confirmation": map[string]any{
+				"version":             fx.host.HostConfirmation.Version,
+				"body_sha256":         fx.host.HostConfirmation.BodySHA256,
+				"body_bytes":          fx.host.HostConfirmation.BodyBytes,
+				"end_marker_observed": true,
+			},
+			"model_cognition_attestation": attestationMap(t, &report),
+		}
+	}
+
+	t.Run("alternating_two_hosts_both_reach_capacity_stop", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		clientA, clientB := connectPair(t, root)
+
+		// Round 1: both A and B declare compaction and only read chunk 1.
+		chA1 := parseMeta(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "alt-a-1",
+		}))
+		if int(chA1["chunk_index"].(float64)) != 1 {
+			t.Fatalf("expected A round 1 chunk 1: %+v", chA1)
+		}
+		chB1 := parseMeta(t, callVolumeTool(t, clientB, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "alt-b-1",
+		}))
+		if int(chB1["chunk_index"].(float64)) != 1 {
+			t.Fatalf("expected B round 1 chunk 1: %+v", chB1)
+		}
+
+		// Round 2: both A and B compact again -> BOTH must hit capacity_stop independently.
+		stopA2 := capacityStopFacts(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "alt-a-2",
+		}))
+		if stopA2["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			stopA2["interrupted_chunks_served"] != "1" {
+			t.Fatalf("expected A round 2 capacity_stop at chunk 1: %v", stopA2)
+		}
+		stopB2 := capacityStopFacts(t, callVolumeTool(t, clientB, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "alt-b-2",
+		}))
+		if stopB2["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			stopB2["interrupted_chunks_served"] != "1" {
+			t.Fatalf("expected B round 2 capacity_stop at chunk 1: %v", stopB2)
+		}
+
+		// Both A and B check_only must retain verdict=true / capacity_stop.
+		chkA := checkOnly(t, clientA)
+		if chkA.HostCapacity == nil || !chkA.HostCapacity.Verdict || chkA.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadCapacityStop {
+			t.Fatalf("expected A check_only verdict=true / capacity_stop: %+v", chkA.HostCapacity)
+		}
+		chkB := checkOnly(t, clientB)
+		if chkB.HostCapacity == nil || !chkB.HostCapacity.Verdict || chkB.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadCapacityStop {
+			t.Fatalf("expected B check_only verdict=true / capacity_stop: %+v", chkB.HostCapacity)
+		}
+	})
+
+	t.Run("host_b_capacity_stop_and_proof_do_not_erase_host_a_verdict", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		clientA, clientB := connectPair(t, root)
+
+		// 1. Host A compacts twice -> capacity_stop (verdict=true).
+		parseMeta(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "iso-a-1",
+		}))
+		stopA1 := capacityStopFacts(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "iso-a-2",
+		}))
+		if stopA1["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("expected A capacity_stop on iso-a-2: %v", stopA1)
+		}
+
+		// 2. Host B compacts twice -> capacity_stop (verdict=true).
+		parseMeta(t, callVolumeTool(t, clientB, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "iso-b-1",
+		}))
+		stopB1 := capacityStopFacts(t, callVolumeTool(t, clientB, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "iso-b-2",
+		}))
+		if stopB1["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("expected B capacity_stop on iso-b-2: %v", stopB1)
+		}
+
+		// 3. Host A's verdict MUST still hold, and A's next compaction MUST still stop.
+		chkA := checkOnly(t, clientA)
+		if chkA.HostCapacity == nil || !chkA.HostCapacity.Verdict || chkA.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadCapacityStop {
+			t.Fatalf("Host B capacity_stop erased Host A's verdict: %+v", chkA.HostCapacity)
+		}
+		stopA2 := capacityStopFacts(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "iso-a-3",
+		}))
+		if stopA2["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("expected A to remain capacity_stop on iso-a-3: %v", stopA2)
+		}
+
+		// 4. Host B proves a complete ordinary full Overview -> clears ONLY B's verdict.
+		bCh1 := parseMeta(t, callVolumeTool(t, clientB, "aoci_overview", map[string]any{"scope": "all"}))
+		drainClientOverview(t, clientB, bCh1)
+		bProof := callVolumeTool(t, clientB, "aoci_overview", fullProofArgs(t, root))
+		if overviewMetadataValue(t, bProof, "host_delivery_status") != hostDeliveryConfirmed ||
+			overviewMetadataValue(t, bProof, "model_attestation") != modelAttestationPass {
+			t.Fatalf("expected B proof to pass:\n%.600s", bProof)
+		}
+		chkB := checkOnly(t, clientB)
+		if chkB.HostCapacity == nil || chkB.HostCapacity.Verdict || chkB.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadDeliver {
+			t.Fatalf("expected B verdict cleared after B's proof: %+v", chkB.HostCapacity)
+		}
+
+		// 5. Host A's verdict MUST STILL hold even after Host B cleared its own verdict!
+		chkAAfter := checkOnly(t, clientA)
+		if chkAAfter.HostCapacity == nil || !chkAAfter.HostCapacity.Verdict || chkAAfter.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadCapacityStop {
+			t.Fatalf("Host B's proof cleared Host A's verdict: %+v", chkAAfter.HostCapacity)
+		}
+		stopA3 := capacityStopFacts(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "iso-a-4",
+		}))
+		if stopA3["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("expected A to remain capacity_stop on iso-a-4: %v", stopA3)
+		}
+	})
+
+	t.Run("host_b_proof_does_not_clear_host_a_pending_compaction", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		clientA, clientB := connectPair(t, root)
+
+		// Host A declares compaction and reads chunk 1 (compactionPending=true for A).
+		parseMeta(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "pend-a-1",
+		}))
+
+		// Host B check_only must not inherit A's context_compaction reason.
+		chkB := checkOnly(t, clientB)
+		for _, reason := range chkB.Assessment.RefreshReasons {
+			if reason == machinecontract.RefreshReasonContextCompaction {
+				t.Fatalf("Host A's pending context_compaction leaked into Host B check_only: %+v", chkB.Assessment)
+			}
+		}
+
+		// Host B completes an ordinary full Overview + passing proof.
+		bCh1 := parseMeta(t, callVolumeTool(t, clientB, "aoci_overview", map[string]any{"scope": "all"}))
+		drainClientOverview(t, clientB, bCh1)
+		bProof := callVolumeTool(t, clientB, "aoci_overview", fullProofArgs(t, root))
+		if overviewMetadataValue(t, bProof, "host_delivery_status") != hostDeliveryConfirmed ||
+			overviewMetadataValue(t, bProof, "model_attestation") != modelAttestationPass {
+			t.Fatalf("expected B proof to pass:\n%.600s", bProof)
+		}
+
+		// Read-tool status lines must reflect each Host's own pending compaction:
+		// A still sees reasons=context_compaction; B does not.
+		headerA := callVolumeTool(t, clientA, "aoci_header", map[string]any{})
+		if !strings.Contains(headerA, "reasons=context_compaction") {
+			t.Fatalf("Host A aoci_header must still report pending context_compaction:\n%s", headerA)
+		}
+		headerB := callVolumeTool(t, clientB, "aoci_header", map[string]any{})
+		if strings.Contains(headerB, "context_compaction") {
+			t.Fatalf("Host B aoci_header must not inherit Host A's pending context_compaction:\n%s", headerB)
+		}
+
+		// Host A's next compaction must still hit capacity_stop.
+		stopA := capacityStopFacts(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "pend-a-2",
+		}))
+		if stopA["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("Host B's proof cleared Host A's pending compaction: %v", stopA)
+		}
+	})
+
+	t.Run("owner_capacity_state_eviction_is_bounded_and_preserves_active_owners", func(t *testing.T) {
+		session := newCognitionRefreshSession()
+		hotOwner := volumeDeliveryOwner{direct: "hot-active-host"}
+
+		session.mu.Lock()
+		// Seed hotOwner first, then flood more than capacityOwnerMax owners:
+		// live/protected owners are never evicted, map stays bounded at
+		// capacityOwnerMax, and overflow owners receive nil (conservative
+		// capacity_stop).
+		session.ownerCapacityState(hotOwner, true).verdict = &hostCapacityVerdict{
+			Owner:                 hotOwner,
+			FailedEstimatedTokens: 12000,
+			Interruptions:         1,
+		}
+		overflowDenied := 0
+		for i := 0; i < capacityOwnerMax+40; i++ {
+			other := volumeDeliveryOwner{direct: fmt.Sprintf("transient-%03d", i)}
+			st := session.ownerCapacityState(other, true)
+			if st == nil {
+				overflowDenied++
+				continue
+			}
+			st.verdict = &hostCapacityVerdict{
+				Owner:                 other,
+				FailedEstimatedTokens: 15000,
+				Interruptions:         1,
+			}
+		}
+		mapLen := len(session.capacityStates)
+		orderLen := len(session.capacityOrder)
+		hotVerdict := session.capacityFor(hotOwner)
+		firstOther := session.capacityFor(volumeDeliveryOwner{direct: "transient-000"})
+		overflowOwner := volumeDeliveryOwner{direct: fmt.Sprintf("transient-%03d", capacityOwnerMax+10)}
+		overflowFacts := session.capacityFacts(overflowOwner, 12000)
+		session.mu.Unlock()
+
+		if mapLen != capacityOwnerMax || orderLen != capacityOwnerMax {
+			t.Fatalf("capacity state must stay strictly bounded at %d: map=%d order=%d", capacityOwnerMax, mapLen, orderLen)
+		}
+		if overflowDenied == 0 {
+			t.Fatalf("expected overflow owners past %d to be denied new slots", capacityOwnerMax)
+		}
+		if hotVerdict == nil || hotVerdict.FailedEstimatedTokens != 12000 {
+			t.Fatalf("active hotOwner verdict must never be evicted: %+v", hotVerdict)
+		}
+		if firstOther == nil || firstOther.FailedEstimatedTokens != 15000 {
+			t.Fatalf("tracked live owner must never be evicted by overflow: %+v", firstOther)
+		}
+		if overflowFacts.CompactionReload != machinecontract.OverviewCompactionReloadCapacityStop {
+			t.Fatalf("overflow owner must conservatively predict capacity_stop, got: %+v", overflowFacts)
+		}
+	})
+}
+
+// TestMultiOwnerCapacitySessionLifecycleAndDefaultCheckpoint locks the Round 6
+// multi-host guarantees:
+//  1. Live online hosts never have their open compaction attempts or verdicts
+//     evicted by LRU when more than capacityOwnerMax online hosts connect; the
+//     overflow host fails closed conservatively with capacity_stop instead of
+//     breaking loop termination for the tracked hosts.
+//  2. Closing transient MCP sessions reclaims their capacity state so 64
+//     sequential create-compress-close sessions never evict an online Host's
+//     capacity_stop verdict or source-bound checkpoint state.
+//  3. Another Host's passing full proof never turns a capacity-stopped (or
+//     unproved) Host's default aoci_overview(check_only=true) into valid /
+//     model_full_cognition_reliable=true or drops its source-bound guidance.
+func TestMultiOwnerCapacitySessionLifecycleAndDefaultCheckpoint(t *testing.T) {
+	newSharedServer := func(t *testing.T, root string) *mcp.Server {
+		t.Helper()
+		server, err := NewServer(root, "test")
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		return server
+	}
+	connectClient := func(t *testing.T, server *mcp.Server) *mcp.ClientSession {
+		t.Helper()
+		ctx := context.Background()
+		clientTransport, serverTransport := mcp.NewInMemoryTransports()
+		if _, err := server.Connect(ctx, serverTransport, nil); err != nil {
+			t.Fatalf("server.Connect: %v", err)
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0"}, nil)
+		cs, err := client.Connect(ctx, clientTransport, nil)
+		if err != nil {
+			t.Fatalf("client.Connect: %v", err)
+		}
+		return cs
+	}
+	parseMeta := func(t *testing.T, raw string) map[string]any {
+		t.Helper()
+		first, _, _ := strings.Cut(raw, "\n")
+		var meta map[string]any
+		if err := json.Unmarshal([]byte(first), &meta); err != nil {
+			t.Fatalf("parse chunk metadata JSON %q: %v", first, err)
+		}
+		return meta
+	}
+	checkOnly := func(t *testing.T, cs *mcp.ClientSession) overviewCheckpointEnvelope {
+		t.Helper()
+		raw := callVolumeTool(t, cs, "aoci_overview", map[string]any{"check_only": true})
+		var env overviewCheckpointEnvelope
+		if err := json.Unmarshal([]byte(raw), &env); err != nil {
+			t.Fatalf("decode check_only JSON: %v\nraw=%s", err, raw)
+		}
+		return env
+	}
+	drainClientOverview := func(t *testing.T, cs *mcp.ClientSession, firstMeta map[string]any) {
+		t.Helper()
+		cur, _ := firstMeta["next_cursor"].(string)
+		for cur != "" {
+			nextMeta := parseMeta(t, callVolumeTool(t, cs, "aoci_overview", map[string]any{"scope": "all", "cursor": cur}))
+			cur, _ = nextMeta["next_cursor"].(string)
+		}
+	}
+	fullProofArgs := func(t *testing.T, root string) map[string]any {
+		t.Helper()
+		fx := transportProofFixtureForScope(t, root, cognition.ScopeAll)
+		report := *fx.model.ModelAttestation
+		return map[string]any{
+			"scope": "all",
+			"host_delivery_confirmation": map[string]any{
+				"version":             fx.host.HostConfirmation.Version,
+				"body_sha256":         fx.host.HostConfirmation.BodySHA256,
+				"body_bytes":          fx.host.HostConfirmation.BodyBytes,
+				"end_marker_observed": true,
+			},
+			"model_cognition_attestation": attestationMap(t, &report),
+		}
+	}
+
+	t.Run("sixty_five_online_hosts_do_not_evict_each_other_and_all_reach_capacity_stop", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+		const totalHosts = capacityOwnerMax + 1
+		clients := make([]*mcp.ClientSession, totalHosts)
+		for i := range clients {
+			clients[i] = connectClient(t, server)
+		}
+		t.Cleanup(func() {
+			for _, cs := range clients {
+				if cs != nil {
+					_ = cs.Close()
+				}
+			}
+		})
+
+		// Round 1: first 64 online hosts each open a tracked compaction attempt (chunk 1);
+		// the 65th online host must NOT evict Host 0 and must conservatively capacity_stop.
+		for i, cs := range clients {
+			raw := callVolumeTool(t, cs, "aoci_overview", map[string]any{
+				"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": fmt.Sprintf("r1-%d", i),
+			})
+			if i < capacityOwnerMax {
+				meta := parseMeta(t, raw)
+				if meta["delivery_mode"] != overviewDeliveryChunked || int(meta["chunk_index"].(float64)) != 1 {
+					t.Fatalf("host %d round 1 expected chunk 1, got %+v", i, meta)
+				}
+			} else {
+				stop := capacityStopFacts(t, raw)
+				if stop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+					t.Fatalf("overflow host %d round 1 must conservatively capacity_stop instead of evicting online hosts: %v", i, stop)
+				}
+			}
+		}
+
+		// Round 2: ALL 65 online hosts must hit capacity_stop (zero eviction of hosts 0..63).
+		for i, cs := range clients {
+			raw := callVolumeTool(t, cs, "aoci_overview", map[string]any{
+				"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": fmt.Sprintf("r2-%d", i),
+			})
+			stop := capacityStopFacts(t, raw)
+			if stop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+				t.Fatalf("host %d round 2 expected capacity_stop, got %v", i, stop)
+			}
+		}
+
+		// Closing Host 0 frees its slot so Host 64 can enter normal tracked compaction delivery.
+		if err := clients[0].Close(); err != nil {
+			t.Fatalf("close host 0: %v", err)
+		}
+		clients[0] = nil
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			chk := checkOnly(t, clients[capacityOwnerMax])
+			if chk.HostCapacity != nil && chk.HostCapacity.CompactionReload == machinecontract.OverviewCompactionReloadDeliver {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("closing host 0 did not free capacity slot for host 64: %+v", chk.HostCapacity)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		raw64 := callVolumeTool(t, clients[capacityOwnerMax], "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "r3-64-open",
+		})
+		meta64 := parseMeta(t, raw64)
+		if meta64["delivery_mode"] != overviewDeliveryChunked || int(meta64["chunk_index"].(float64)) != 1 {
+			t.Fatalf("host 64 after slot release expected chunk 1, got %+v", meta64)
+		}
+		stop64 := capacityStopFacts(t, callVolumeTool(t, clients[capacityOwnerMax], "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "r3-64-stop",
+		}))
+		if stop64["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("host 64 second compaction must capacity_stop: %v", stop64)
+		}
+	})
+
+	t.Run("sixty_four_closed_transient_sessions_do_not_evict_online_host_a_verdict", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+		clientA := connectClient(t, server)
+		t.Cleanup(func() { _ = clientA.Close() })
+
+		// Host A reaches capacity_stop and keeps its connection open.
+		parseMeta(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "keep-a-1",
+		}))
+		stopA := capacityStopFacts(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "keep-a-2",
+		}))
+		if stopA["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("expected initial capacity_stop for A: %v", stopA)
+		}
+
+		// Sequentially open, compact (chunk 1), and close 64 transient sessions (at most 2 live at once).
+		for i := 0; i < capacityOwnerMax; i++ {
+			tmp := connectClient(t, server)
+			meta := parseMeta(t, callVolumeTool(t, tmp, "aoci_overview", map[string]any{
+				"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": fmt.Sprintf("tmp-%d", i),
+			}))
+			if meta["delivery_mode"] != overviewDeliveryChunked || int(meta["chunk_index"].(float64)) != 1 {
+				_ = tmp.Close()
+				t.Fatalf("transient host %d expected chunk 1, got %+v", i, meta)
+			}
+			_ = tmp.Close()
+		}
+
+		// Online Host A MUST still hold its verdict and source-bound checkpoint state.
+		chkA := checkOnly(t, clientA)
+		if chkA.HostCapacity == nil || !chkA.HostCapacity.Verdict ||
+			chkA.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadCapacityStop ||
+			chkA.Assessment.RefreshStatus != machinecontract.RefreshStatusNotRequired ||
+			chkA.Assessment.Recall != cognitionRecallNone ||
+			chkA.Assessment.DeliveryGuidance != machinecontract.OverviewDeliveryGuidanceSourceBound {
+			t.Fatalf("64 closed transient sessions evicted online Host A state: cap=%+v assessment=%+v", chkA.HostCapacity, chkA.Assessment)
+		}
+		stopAAfter := capacityStopFacts(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "keep-a-3",
+		}))
+		if stopAAfter["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("online Host A next compaction must still capacity_stop: %v", stopAAfter)
+		}
+	})
+
+	t.Run("foreign_host_proof_does_not_turn_capacity_stopped_host_default_checkpoint_reliable", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+		clientA := connectClient(t, server)
+		clientB := connectClient(t, server)
+		clientC := connectClient(t, server)
+		t.Cleanup(func() {
+			_ = clientA.Close()
+			_ = clientB.Close()
+			_ = clientC.Close()
+		})
+
+		// 1. Host A reaches capacity_stop.
+		parseMeta(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "ckpt-a-1",
+		}))
+		stopA := capacityStopFacts(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "ckpt-a-2",
+		}))
+		if stopA["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("expected capacity_stop for A: %v", stopA)
+		}
+
+		// 2. Host B completes an ordinary full Overview + passing double proof.
+		bCh1 := parseMeta(t, callVolumeTool(t, clientB, "aoci_overview", map[string]any{"scope": "all"}))
+		drainClientOverview(t, clientB, bCh1)
+		bProof := callVolumeTool(t, clientB, "aoci_overview", fullProofArgs(t, root))
+		if overviewMetadataValue(t, bProof, "host_delivery_status") != hostDeliveryConfirmed ||
+			overviewMetadataValue(t, bProof, "model_attestation") != modelAttestationPass {
+			t.Fatalf("expected B proof to pass:\n%.600s", bProof)
+		}
+
+		// 3. Host A default check_only (WITHOUT cognition-state/v2) MUST remain uncertain,
+		//    model_full_cognition_reliable=false, and preserve source-bound guidance.
+		chkA := checkOnly(t, clientA)
+		if chkA.HostCapacity == nil || !chkA.HostCapacity.Verdict ||
+			chkA.Assessment.State != cognitionStateUncertain ||
+			chkA.Assessment.Receipt.State != cognitionStateUncertain ||
+			chkA.Assessment.Receipt.ModelFullReliable ||
+			chkA.Assessment.Receipt.ModelScopeReliable ||
+			chkA.Assessment.RefreshStatus != machinecontract.RefreshStatusNotRequired ||
+			chkA.Assessment.Recall != cognitionRecallNone ||
+			chkA.Assessment.DeliveryGuidance != machinecontract.OverviewDeliveryGuidanceSourceBound {
+			t.Fatalf("foreign Host B proof poisoned Host A default checkpoint: cap=%+v assessment=%+v", chkA.HostCapacity, chkA.Assessment)
+		}
+
+		// 4. Host B default check_only sees its own valid/reliable cognition.
+		chkB := checkOnly(t, clientB)
+		if chkB.HostCapacity == nil || chkB.HostCapacity.Verdict ||
+			chkB.Assessment.State != cognitionStateValid ||
+			!chkB.Assessment.Receipt.ModelFullReliable ||
+			chkB.Assessment.RefreshStatus != machinecontract.RefreshStatusNotRequired {
+			t.Fatalf("Host B default checkpoint should remain valid/reliable: cap=%+v assessment=%+v", chkB.HostCapacity, chkB.Assessment)
+		}
+
+		// 5. Unproved Host C default check_only must NOT inherit Host B's valid receipt.
+		chkC := checkOnly(t, clientC)
+		if chkC.Assessment.State != cognitionStateInvalid || chkC.Assessment.Receipt.ModelFullReliable ||
+			chkC.Assessment.Recall != cognitionRecallFull {
+			t.Fatalf("unproved Host C must not inherit Host B reliable receipt: %+v", chkC.Assessment)
+		}
+
+		// 6. Once Host A ITSELF completes an explicit full Overview + passing double proof,
+		//    Host A's default check_only becomes valid/reliable and clears its verdict.
+		aCh1 := parseMeta(t, callVolumeTool(t, clientA, "aoci_overview", map[string]any{"scope": "all"}))
+		drainClientOverview(t, clientA, aCh1)
+		aProof := callVolumeTool(t, clientA, "aoci_overview", fullProofArgs(t, root))
+		if overviewMetadataValue(t, aProof, "host_delivery_status") != hostDeliveryConfirmed ||
+			overviewMetadataValue(t, aProof, "model_attestation") != modelAttestationPass {
+			t.Fatalf("expected A own proof to pass:\n%.600s", aProof)
+		}
+		chkAAfter := checkOnly(t, clientA)
+		if chkAAfter.HostCapacity == nil || chkAAfter.HostCapacity.Verdict ||
+			chkAAfter.Assessment.State != cognitionStateValid ||
+			!chkAAfter.Assessment.Receipt.ModelFullReliable ||
+			chkAAfter.Assessment.DeliveryGuidance != "" {
+			t.Fatalf("Host A own passing proof must restore valid/reliable checkpoint: cap=%+v assessment=%+v", chkAAfter.HostCapacity, chkAAfter.Assessment)
+		}
+	})
+}
+
+func TestOverflowCapacityStopA7ClosedOwnerReceiptAndSaturationReason(t *testing.T) {
+	newSharedServer := func(t *testing.T, root string) *mcp.Server {
+		t.Helper()
+		server, err := NewServer(root, "test")
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		return server
+	}
+	connectClient := func(t *testing.T, server *mcp.Server) *mcp.ClientSession {
+		t.Helper()
+		ctx := context.Background()
+		clientTransport, serverTransport := mcp.NewInMemoryTransports()
+		if _, err := server.Connect(ctx, serverTransport, nil); err != nil {
+			t.Fatalf("server.Connect: %v", err)
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0"}, nil)
+		cs, err := client.Connect(ctx, clientTransport, nil)
+		if err != nil {
+			t.Fatalf("client.Connect: %v", err)
+		}
+		return cs
+	}
+	parseMeta := func(t *testing.T, raw string) map[string]any {
+		t.Helper()
+		first, _, _ := strings.Cut(raw, "\n")
+		var meta map[string]any
+		if err := json.Unmarshal([]byte(first), &meta); err != nil {
+			t.Fatalf("parse chunk metadata JSON %q: %v", first, err)
+		}
+		return meta
+	}
+	checkOnlyRaw := func(t *testing.T, cs *mcp.ClientSession, v2 bool) (string, overviewCheckpointEnvelope) {
+		t.Helper()
+		args := map[string]any{"check_only": true}
+		if v2 {
+			args["cognition_state_version"] = machinecontract.CognitionStateV2
+		}
+		raw := callVolumeTool(t, cs, "aoci_overview", args)
+		var env overviewCheckpointEnvelope
+		if err := json.Unmarshal([]byte(raw), &env); err != nil {
+			t.Fatalf("decode check_only JSON: %v\nraw=%s", err, raw)
+		}
+		return raw, env
+	}
+	drainClientOverview := func(t *testing.T, cs *mcp.ClientSession, firstMeta map[string]any) {
+		t.Helper()
+		cur, _ := firstMeta["next_cursor"].(string)
+		for cur != "" {
+			nextMeta := parseMeta(t, callVolumeTool(t, cs, "aoci_overview", map[string]any{"scope": "all", "cursor": cur}))
+			cur, _ = nextMeta["next_cursor"].(string)
+		}
+	}
+	fullProofArgs := func(t *testing.T, root string) map[string]any {
+		t.Helper()
+		fx := transportProofFixtureForScope(t, root, cognition.ScopeAll)
+		report := *fx.model.ModelAttestation
+		return map[string]any{
+			"scope": "all",
+			"host_delivery_confirmation": map[string]any{
+				"version":             fx.host.HostConfirmation.Version,
+				"body_sha256":         fx.host.HostConfirmation.BodySHA256,
+				"body_bytes":          fx.host.HostConfirmation.BodyBytes,
+				"end_marker_observed": true,
+			},
+			"model_cognition_attestation": attestationMap(t, &report),
+		}
+	}
+	saturate64Hosts := func(t *testing.T, server *mcp.Server) []*mcp.ClientSession {
+		t.Helper()
+		hosts := make([]*mcp.ClientSession, capacityOwnerMax)
+		for i := range hosts {
+			hosts[i] = connectClient(t, server)
+			raw := callVolumeTool(t, hosts[i], "aoci_overview", map[string]any{
+				"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": fmt.Sprintf("sat-fill-%d", i),
+			})
+			meta := parseMeta(t, raw)
+			if meta["delivery_mode"] != overviewDeliveryChunked || int(meta["chunk_index"].(float64)) != 1 {
+				t.Fatalf("fill host %d expected chunk 1, got %+v", i, meta)
+			}
+		}
+		t.Cleanup(func() {
+			for _, cs := range hosts {
+				if cs != nil {
+					_ = cs.Close()
+				}
+			}
+		})
+		return hosts
+	}
+
+	t.Run("overflow_host_capacity_stop_enforces_a7_consumes_refresh_and_downgrades_checkpoint", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+		tracked := saturate64Hosts(t, server)
+
+		// 1a. Fresh unproved overflow host H64a gets capacity_stop; subsequent default & v2
+		//     checkpoints MUST stay uncertain/reliable=false/refresh_not_required/recall=none/source_bound.
+		h64a := connectClient(t, server)
+		t.Cleanup(func() { _ = h64a.Close() })
+		stopA := capacityStopFacts(t, callVolumeTool(t, h64a, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "ovf-a-1",
+		}))
+		if stopA["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("H64a expected capacity_stop, got %v", stopA)
+		}
+		for _, v2 := range []bool{false, true} {
+			_, chk := checkOnlyRaw(t, h64a, v2)
+			if chk.Assessment.State != cognitionStateUncertain ||
+				chk.Assessment.Receipt.State != cognitionStateUncertain ||
+				chk.Assessment.Receipt.ModelFullReliable ||
+				chk.Assessment.Receipt.ModelScopeReliable ||
+				chk.Assessment.RefreshStatus != machinecontract.RefreshStatusNotRequired ||
+				chk.Assessment.Recall != cognitionRecallNone ||
+				chk.Assessment.DeliveryGuidance != machinecontract.OverviewDeliveryGuidanceSourceBound ||
+				chk.Assessment.Receipt.LastRefreshEventID != "ovf-a-1" {
+				t.Fatalf("H64a checkpoint (v2=%t) after overflow capacity_stop lost stop state: %+v", v2, chk.Assessment)
+			}
+			if v2 && (chk.CognitionStateV2 == nil || chk.CognitionStateV2.CurrentSystemCognitionReliable || chk.CognitionStateV2.StrictAttestationVerified) {
+				t.Fatalf("H64a v2 checkpoint must not report reliable cognition: %+v", chk.CognitionStateV2)
+			}
+		}
+
+		// 1b. Overflow host H64b reads complete Overview BEFORE compaction (not yet proved),
+		//     then declares compaction -> capacity_stop. Submitting pre-compaction proof MUST fail (A7).
+		h64b := connectClient(t, server)
+		t.Cleanup(func() { _ = h64b.Close() })
+		bCh1 := parseMeta(t, callVolumeTool(t, h64b, "aoci_overview", map[string]any{"scope": "all"}))
+		drainClientOverview(t, h64b, bCh1)
+		stopB := capacityStopFacts(t, callVolumeTool(t, h64b, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "ovf-b-1",
+		}))
+		if stopB["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("H64b expected capacity_stop, got %v", stopB)
+		}
+		bProofAfter := callVolumeTool(t, h64b, "aoci_overview", fullProofArgs(t, root))
+		if overviewMetadataValue(t, bProofAfter, "host_delivery_status") == hostDeliveryConfirmed ||
+			overviewMetadataValue(t, bProofAfter, "model_attestation") == modelAttestationPass ||
+			overviewMetadataValue(t, bProofAfter, "model_full_cognition_reliable") == "true" ||
+			overviewMetadataValue(t, bProofAfter, "model_attestation_failure_reason") != machinecontract.StrictAttestationReasonStalePreCompaction {
+			t.Fatalf("H64b pre-compaction proof after overflow capacity_stop breached A7:\n%.800s", bProofAfter)
+		}
+
+		// 1c. Overflow host H64c completes Overview AND passes proof BEFORE compaction,
+		//     then declares compaction -> capacity_stop. Both default & v2 checkpoints MUST
+		//     downgrade to uncertain/reliable=false/source_bound, generation MUST advance,
+		//     and resubmitting pre-compaction proof MUST be rejected.
+		h64c := connectClient(t, server)
+		t.Cleanup(func() { _ = h64c.Close() })
+		cCh1 := parseMeta(t, callVolumeTool(t, h64c, "aoci_overview", map[string]any{"scope": "all"}))
+		drainClientOverview(t, h64c, cCh1)
+		cProofBefore := callVolumeTool(t, h64c, "aoci_overview", fullProofArgs(t, root))
+		if overviewMetadataValue(t, cProofBefore, "model_attestation") != modelAttestationPass {
+			t.Fatalf("H64c initial proof should pass:\n%.600s", cProofBefore)
+		}
+		_, chkCBefore := checkOnlyRaw(t, h64c, false)
+		genBefore := chkCBefore.Assessment.Receipt.RefreshGeneration
+		stopC := capacityStopFacts(t, callVolumeTool(t, h64c, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "ovf-c-1",
+		}))
+		if stopC["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop {
+			t.Fatalf("H64c expected capacity_stop, got %v", stopC)
+		}
+		for _, v2 := range []bool{false, true} {
+			_, chkC := checkOnlyRaw(t, h64c, v2)
+			if chkC.Assessment.State != cognitionStateUncertain ||
+				chkC.Assessment.Receipt.State != cognitionStateUncertain ||
+				chkC.Assessment.Receipt.ModelFullReliable ||
+				chkC.Assessment.Receipt.ModelScopeReliable ||
+				chkC.Assessment.Receipt.RefreshGeneration <= genBefore ||
+				chkC.Assessment.RefreshStatus != machinecontract.RefreshStatusNotRequired ||
+				chkC.Assessment.Recall != cognitionRecallNone ||
+				chkC.Assessment.DeliveryGuidance != machinecontract.OverviewDeliveryGuidanceSourceBound ||
+				chkC.Assessment.Receipt.LastRefreshEventID != "ovf-c-1" {
+				t.Fatalf("H64c checkpoint (v2=%t) after overflow capacity_stop remained reliable or did not advance generation (before=%d): %+v", v2, genBefore, chkC.Assessment)
+			}
+			if v2 && (chkC.CognitionStateV2 == nil || chkC.CognitionStateV2.CurrentSystemCognitionReliable || chkC.CognitionStateV2.StrictAttestationVerified) {
+				t.Fatalf("H64c v2 checkpoint after overflow capacity_stop must not claim reliable cognition: %+v", chkC.CognitionStateV2)
+			}
+		}
+		cProofAfter := callVolumeTool(t, h64c, "aoci_overview", fullProofArgs(t, root))
+		if overviewMetadataValue(t, cProofAfter, "model_attestation") == modelAttestationPass ||
+			overviewMetadataValue(t, cProofAfter, "host_delivery_status") == hostDeliveryConfirmed ||
+			overviewMetadataValue(t, cProofAfter, "model_attestation_failure_reason") != machinecontract.StrictAttestationReasonStalePreCompaction {
+			t.Fatalf("H64c re-submitted pre-compaction proof after overflow capacity_stop breached A7:\n%.800s", cProofAfter)
+		}
+
+		// Tracked Host 0 must still hold its attempt and reach real capacity_stop (zero eviction).
+		stop0 := capacityStopFacts(t, callVolumeTool(t, tracked[0], "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "tracked-0-2",
+		}))
+		if stop0["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			stop0["fallback_reason"] != machinecontract.OverviewFallbackHostContextCapacityExceeded {
+			t.Fatalf("tracked host 0 must still hit host capacity_stop: %v", stop0)
+		}
+	})
+
+	t.Run("closing_last_proved_session_never_leaks_reliable_receipt_to_other_or_new_sessions", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+		clientB := connectClient(t, server)
+		clientC := connectClient(t, server)
+		t.Cleanup(func() {
+			_ = clientC.Close()
+		})
+
+		// 1. Host B completes full Overview + passing double proof.
+		bCh1 := parseMeta(t, callVolumeTool(t, clientB, "aoci_overview", map[string]any{"scope": "all"}))
+		drainClientOverview(t, clientB, bCh1)
+		bProof := callVolumeTool(t, clientB, "aoci_overview", fullProofArgs(t, root))
+		if overviewMetadataValue(t, bProof, "model_attestation") != modelAttestationPass {
+			t.Fatalf("expected B proof pass:\n%.600s", bProof)
+		}
+
+		// 2. Unproved Host C sees invalid / recall=full while B is open.
+		_, chkCBefore := checkOnlyRaw(t, clientC, false)
+		if chkCBefore.Assessment.State != cognitionStateInvalid || chkCBefore.Assessment.Receipt.ModelFullReliable ||
+			chkCBefore.Assessment.Recall != cognitionRecallFull {
+			t.Fatalf("Host C before B close should be unestablished: %+v", chkCBefore.Assessment)
+		}
+
+		// 3. Close B (the ONLY proved session so ownerReceipts becomes empty) and wait for disconnect.
+		if err := clientB.Close(); err != nil {
+			t.Fatalf("close B: %v", err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			count := 0
+			for range server.Sessions() {
+				count++
+			}
+			if count == 1 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond)
+
+		// 4. Existing unproved Host C MUST still be invalid/reliable=false on default checkpoint AND aoci_header.
+		_, chkCAfter := checkOnlyRaw(t, clientC, false)
+		if chkCAfter.Assessment.State != cognitionStateInvalid ||
+			chkCAfter.Assessment.Receipt.ModelFullReliable ||
+			chkCAfter.Assessment.Receipt.ModelScopeReliable ||
+			chkCAfter.Assessment.RefreshStatus != machinecontract.RefreshStatusReadyForOverview ||
+			chkCAfter.Assessment.Recall != cognitionRecallFull {
+			t.Fatalf("Host C inherited closed Host B reliable receipt on default checkpoint: %+v", chkCAfter.Assessment)
+		}
+		headerC := callVolumeTool(t, clientC, "aoci_header", map[string]any{})
+		if !strings.Contains(headerC, "refresh_status=refresh_ready_for_overview") {
+			t.Fatalf("Host C aoci_header inherited closed Host B reliable receipt:\n%s", headerC)
+		}
+
+		// 5. Brand-new Host D connecting after B closed MUST also see unestablished cognition.
+		clientD := connectClient(t, server)
+		t.Cleanup(func() { _ = clientD.Close() })
+		_, chkD := checkOnlyRaw(t, clientD, false)
+		if chkD.Assessment.State != cognitionStateInvalid ||
+			chkD.Assessment.Receipt.ModelFullReliable ||
+			chkD.Assessment.RefreshStatus != machinecontract.RefreshStatusReadyForOverview ||
+			chkD.Assessment.Recall != cognitionRecallFull {
+			t.Fatalf("new Host D inherited closed Host B reliable receipt: %+v", chkD.Assessment)
+		}
+		headerD := callVolumeTool(t, clientD, "aoci_header", map[string]any{})
+		if !strings.Contains(headerD, "refresh_status=refresh_ready_for_overview") {
+			t.Fatalf("new Host D aoci_header inherited closed Host B reliable receipt:\n%s", headerD)
+		}
+	})
+
+	t.Run("overflow_capacity_stop_distinguishes_server_tracking_saturation_from_host_capacity", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+		tracked := saturate64Hosts(t, server)
+
+		h64 := connectClient(t, server)
+		t.Cleanup(func() { _ = h64.Close() })
+
+		// Check_only on overflow host reports saturation reason, NOT a host capacity verdict.
+		rawChk, chk := checkOnlyRaw(t, h64, false)
+		if chk.HostCapacity == nil || chk.HostCapacity.Verdict ||
+			chk.HostCapacity.FailedEstimatedTokens != 0 ||
+			chk.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadCapacityStop ||
+			chk.HostCapacity.CompactionReloadReason != machinecontract.OverviewFallbackCapacityTrackingSaturated ||
+			!strings.Contains(rawChk, `"compaction_reload_reason":"server_capacity_tracking_saturated"`) {
+			t.Fatalf("overflow check_only must distinguish server tracking saturation from host verdict: raw=%s", rawChk)
+		}
+
+		// Compaction reload on overflow host returns capacity_stop with server_capacity_tracking_saturated,
+		// source-bound guidance, zero failed_estimated_tokens/interruptions, and wording that explains
+		// server concurrent host tracking saturation (never claiming this Host's context cannot hold it).
+		rawStop := callVolumeTool(t, h64, "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "sat-reason-1",
+		})
+		stop := capacityStopFacts(t, rawStop)
+		if stop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			stop["fallback_reason"] != machinecontract.OverviewFallbackCapacityTrackingSaturated ||
+			stop["delivery_guidance"] != machinecontract.OverviewDeliveryGuidanceSourceBound ||
+			stop["capacity_failed_estimated_tokens"] != "0" ||
+			stop["capacity_interruptions"] != "0" {
+			t.Fatalf("overflow capacity_stop must carry server_capacity_tracking_saturated without host failure metrics: %v", stop)
+		}
+		nextAction := overviewMetadataValue(t, rawStop, "next_action")
+		if strings.Contains(nextAction, "This Host's context cannot hold") || strings.Contains(nextAction, "本宿主的上下文装不下") {
+			t.Fatalf("overflow capacity_stop next_action must not claim Host context cannot hold Overview: %q", nextAction)
+		}
+		if !strings.Contains(strings.ToLower(nextAction), "online") && !strings.Contains(nextAction, "同时在线") {
+			t.Fatalf("overflow capacity_stop next_action should explain server concurrent online host limit: %q", nextAction)
+		}
+
+		// Contrast: tracked host 0 hitting real second compaction carries host_context_capacity_exceeded.
+		rawHostStop := callVolumeTool(t, tracked[0], "aoci_overview", map[string]any{
+			"scope": "all", "refresh_reasons": []string{"context_compaction"}, "refresh_event_id": "host-reason-2",
+		})
+		hostStop := capacityStopFacts(t, rawHostStop)
+		if hostStop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+			hostStop["fallback_reason"] != machinecontract.OverviewFallbackHostContextCapacityExceeded ||
+			hostStop["capacity_interruptions"] != "1" {
+			t.Fatalf("real host capacity_stop must keep host_context_capacity_exceeded: %v", hostStop)
+		}
+		rawChk0, chk0 := checkOnlyRaw(t, tracked[0], false)
+		if chk0.HostCapacity == nil || !chk0.HostCapacity.Verdict ||
+			chk0.HostCapacity.CompactionReloadReason != machinecontract.OverviewFallbackHostContextCapacityExceeded ||
+			!strings.Contains(rawChk0, `"compaction_reload_reason":"host_context_capacity_exceeded"`) {
+			t.Fatalf("real host check_only must report host_context_capacity_exceeded: raw=%s", rawChk0)
+		}
+
+		// Ledger must record the distinct fallback_reason for the saturation stop.
+		events := readLedgerOps(t, root)
+		sawSatLedger := false
+		for _, ev := range events {
+			if ev["op"] == "overview_capacity_stop" && ev["fallback_reason"] == machinecontract.OverviewFallbackCapacityTrackingSaturated {
+				sawSatLedger = true
+				break
+			}
+		}
+		if !sawSatLedger {
+			t.Fatalf("expected overview_capacity_stop ledger event with fallback_reason=server_capacity_tracking_saturated")
+		}
+	})
+}
+
+func TestOverflowOnlineHostsNeverEvictStopAndRuntimeWordingDistinguishesSaturation(t *testing.T) {
+	newSharedServer := func(t *testing.T, root string) *mcp.Server {
+		t.Helper()
+		server, err := NewServer(root, "test")
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		return server
+	}
+	connectClient := func(t *testing.T, server *mcp.Server) *mcp.ClientSession {
+		t.Helper()
+		ctx := context.Background()
+		clientTransport, serverTransport := mcp.NewInMemoryTransports()
+		if _, err := server.Connect(ctx, serverTransport, nil); err != nil {
+			t.Fatalf("server.Connect: %v", err)
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-host", Version: "1.0.0"}, nil)
+		cs, err := client.Connect(ctx, clientTransport, nil)
+		if err != nil {
+			t.Fatalf("client.Connect: %v", err)
+		}
+		return cs
+	}
+	parseMeta := func(t *testing.T, raw string) map[string]any {
+		t.Helper()
+		first, _, _ := strings.Cut(raw, "\n")
+		var meta map[string]any
+		if err := json.Unmarshal([]byte(first), &meta); err != nil {
+			t.Fatalf("parse chunk metadata JSON %q: %v", first, err)
+		}
+		return meta
+	}
+	checkOnlyRaw := func(t *testing.T, cs *mcp.ClientSession, v2 bool) (string, overviewCheckpointEnvelope) {
+		t.Helper()
+		args := map[string]any{"check_only": true}
+		if v2 {
+			args["cognition_state_version"] = machinecontract.CognitionStateV2
+		}
+		raw := callVolumeTool(t, cs, "aoci_overview", args)
+		var out overviewCheckpointEnvelope
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			t.Fatalf("unmarshal check_only (v2=%t): %v\nraw=%s", v2, err, raw)
+		}
+		return raw, out
+	}
+
+	t.Run("more_than_256_overflow_online_hosts_retain_consumed_stop_without_reopening_reload_loop", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+
+		// Occupy all 64 tracked capacity slots with live online hosts.
+		tracked := make([]*mcp.ClientSession, capacityOwnerMax)
+		for i := range capacityOwnerMax {
+			cs := connectClient(t, server)
+			tracked[i] = cs
+			t.Cleanup(func() { _ = cs.Close() })
+			meta := parseMeta(t, callVolumeTool(t, cs, "aoci_overview", map[string]any{
+				"scope":            "all",
+				"refresh_reasons":  []string{"context_compaction"},
+				"refresh_event_id": fmt.Sprintf("r8-tracked-%d", i),
+			}))
+			if meta["chunk_index"] != float64(1) {
+				t.Fatalf("tracked host %d expected chunk 1, got %v", i, meta)
+			}
+		}
+
+		// Connect >256 overflow online hosts (260 overflow hosts => 324 total online hosts)
+		// and trigger capacity_stop on every one of them without closing any session.
+		const overflowCount = 260
+		overflow := make([]*mcp.ClientSession, overflowCount)
+		for i := range overflowCount {
+			cs := connectClient(t, server)
+			overflow[i] = cs
+			stop := capacityStopFacts(t, callVolumeTool(t, cs, "aoci_overview", map[string]any{
+				"scope":            "all",
+				"refresh_reasons":  []string{"context_compaction"},
+				"refresh_event_id": fmt.Sprintf("r8-ovf-%d", i),
+			}))
+			if stop["delivery_mode"] != machinecontract.OverviewDeliveryModeCapacityStop ||
+				stop["fallback_reason"] != machinecontract.OverviewFallbackCapacityTrackingSaturated {
+				t.Fatalf("overflow host %d expected tracking-saturated capacity_stop, got %v", i, stop)
+			}
+		}
+		t.Cleanup(func() {
+			for _, cs := range overflow {
+				_ = cs.Close()
+			}
+		})
+
+		// The earliest overflow hosts (indices 0, 1, 2, 3 — previously evicted past 256)
+		// MUST keep uncertain / refresh_not_required / recall=none / source-bound on BOTH
+		// default AND cognition-state/v2 check_only, never reopening a reload loop.
+		for _, idx := range []int{0, 1, 2, 3, overflowCount - 1} {
+			wantEvent := fmt.Sprintf("r8-ovf-%d", idx)
+			for _, v2 := range []bool{false, true} {
+				_, chk := checkOnlyRaw(t, overflow[idx], v2)
+				if chk.Assessment.State != cognitionStateUncertain ||
+					chk.Assessment.Receipt.State != cognitionStateUncertain ||
+					chk.Assessment.Receipt.ModelFullReliable ||
+					chk.Assessment.Receipt.ModelScopeReliable ||
+					chk.Assessment.RefreshStatus != machinecontract.RefreshStatusNotRequired ||
+					chk.Assessment.Recall != cognitionRecallNone ||
+					chk.Assessment.DeliveryGuidance != machinecontract.OverviewDeliveryGuidanceSourceBound ||
+					chk.Assessment.Receipt.LastRefreshEventID != wantEvent {
+					t.Fatalf("overflow host %d checkpoint (v2=%t) lost consumed stop and reopened reload loop: %+v", idx, v2, chk.Assessment)
+				}
+				if chk.HostCapacity == nil || chk.HostCapacity.Verdict ||
+					chk.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadCapacityStop ||
+					chk.HostCapacity.CompactionReloadReason != machinecontract.OverviewFallbackCapacityTrackingSaturated {
+					t.Fatalf("overflow host %d checkpoint (v2=%t) host_capacity mismatch: %+v", idx, v2, chk.HostCapacity)
+				}
+			}
+		}
+
+		// Closing overflow[1:] and tracked[0] frees a tracked slot; overflow[0] keeps
+		// its consumed stop until it acquires that slot on a new compaction reload.
+		for _, cs := range overflow[1:] {
+			if err := cs.Close(); err != nil {
+				t.Fatalf("close overflow host: %v", err)
+			}
+		}
+		if err := tracked[0].Close(); err != nil {
+			t.Fatalf("close tracked[0]: %v", err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			count := 0
+			for range server.Sessions() {
+				count++
+			}
+			if count == capacityOwnerMax {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// overflow[0] still retains its consumed stop (no loop reopened) while check_only now sees a free slot.
+		_, chkBeforeSlot := checkOnlyRaw(t, overflow[0], true)
+		if chkBeforeSlot.Assessment.State != cognitionStateUncertain ||
+			chkBeforeSlot.Assessment.RefreshStatus != machinecontract.RefreshStatusNotRequired ||
+			chkBeforeSlot.Assessment.Recall != cognitionRecallNone ||
+			chkBeforeSlot.HostCapacity == nil ||
+			chkBeforeSlot.HostCapacity.CompactionReload != machinecontract.OverviewCompactionReloadDeliver {
+			t.Fatalf("overflow[0] after slot freed must retain consumed stop until reload: %+v cap=%+v",
+				chkBeforeSlot.Assessment, chkBeforeSlot.HostCapacity)
+		}
+		// Acquiring the freed slot on a new compaction reload delivers chunk 1 and clears overflowStop.
+		metaSlot := parseMeta(t, callVolumeTool(t, overflow[0], "aoci_overview", map[string]any{
+			"scope":            "all",
+			"refresh_reasons":  []string{"context_compaction"},
+			"refresh_event_id": "r8-ovf-0-acquired-slot",
+		}))
+		if metaSlot["chunk_index"] != float64(1) {
+			t.Fatalf("overflow[0] acquiring freed slot expected chunk 1, got %v", metaSlot)
+		}
+		// Close overflow[0] and verify live server sessions drop to 63.
+		if err := overflow[0].Close(); err != nil {
+			t.Fatalf("close overflow[0]: %v", err)
+		}
+		deadline = time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			count := 0
+			for range server.Sessions() {
+				count++
+			}
+			if count == capacityOwnerMax-1 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		_, _ = checkOnlyRaw(t, tracked[1], true)
+		count := 0
+		for range server.Sessions() {
+			count++
+		}
+		if count != capacityOwnerMax-1 {
+			t.Fatalf("expected %d remaining live server sessions after closing overflow hosts and tracked[0], got %d", capacityOwnerMax-1, count)
+		}
+	})
+
+	t.Run("runtime_wording_distinguishes_server_capacity_tracking_saturated", func(t *testing.T) {
+		root := alignedChunkSessionRepo(t)
+		server := newSharedServer(t, root)
+		client := connectClient(t, server)
+		t.Cleanup(func() { _ = client.Close() })
+
+		// 1. Live MCP aoci_rules tool response must explain server_capacity_tracking_saturated.
+		rulesOut := callVolumeTool(t, client, "aoci_rules", map[string]any{})
+		if !strings.Contains(rulesOut, machinecontract.OverviewFallbackHostContextCapacityExceeded) ||
+			!strings.Contains(rulesOut, machinecontract.OverviewFallbackCapacityTrackingSaturated) {
+			t.Fatalf("aoci_rules runtime contract must distinguish %s and %s:\n%s",
+				machinecontract.OverviewFallbackHostContextCapacityExceeded,
+				machinecontract.OverviewFallbackCapacityTrackingSaturated, rulesOut)
+		}
+
+		// 2. Live MCP tools/list description & refresh_reasons schema description for aoci_overview
+		// must explain server_capacity_tracking_saturated.
+		listed, err := client.ListTools(context.Background(), &mcp.ListToolsParams{})
+		if err != nil {
+			t.Fatalf("ListTools: %v", err)
+		}
+		var overviewTool *mcp.Tool
+		for _, tool := range listed.Tools {
+			if tool.Name == "aoci_overview" {
+				overviewTool = tool
+				break
+			}
+		}
+		if overviewTool == nil {
+			t.Fatalf("ListTools missing aoci_overview")
+		}
+		if !strings.Contains(overviewTool.Description, machinecontract.OverviewFallbackHostContextCapacityExceeded) ||
+			!strings.Contains(overviewTool.Description, machinecontract.OverviewFallbackCapacityTrackingSaturated) {
+			t.Fatalf("aoci_overview tool description must distinguish %s and %s:\n%s",
+				machinecontract.OverviewFallbackHostContextCapacityExceeded,
+				machinecontract.OverviewFallbackCapacityTrackingSaturated, overviewTool.Description)
+		}
+		schemaBytes, err := json.Marshal(overviewTool.InputSchema)
+		if err != nil {
+			t.Fatalf("marshal aoci_overview input schema: %v", err)
+		}
+		if !strings.Contains(string(schemaBytes), machinecontract.OverviewFallbackCapacityTrackingSaturated) {
+			t.Fatalf("aoci_overview input schema must mention %s:\n%s",
+				machinecontract.OverviewFallbackCapacityTrackingSaturated, string(schemaBytes))
+		}
+
+		// 3. Bilingual runtime assets (runtime-rules, overview-description, hook.codex_compact_context)
+		// must all mention server_capacity_tracking_saturated and not claim all capacity_stop means Host overflow.
+		for _, locale := range []string{textassets.DefaultLocale, textassets.LegacyLocale} {
+			rulesText, err := textassets.Load(locale, textassets.ContractRuntimeRules)
+			if err != nil {
+				t.Fatalf("load runtime-rules (%s): %v", locale, err)
+			}
+			if !strings.Contains(rulesText, machinecontract.OverviewFallbackCapacityTrackingSaturated) {
+				t.Fatalf("runtime-rules (%s) missing %s", locale, machinecontract.OverviewFallbackCapacityTrackingSaturated)
+			}
+			descText, err := textassets.Load(locale, textassets.ContractMCPOverviewDescription)
+			if err != nil {
+				t.Fatalf("load overview-description (%s): %v", locale, err)
+			}
+			if !strings.Contains(descText, machinecontract.OverviewFallbackCapacityTrackingSaturated) {
+				t.Fatalf("overview-description (%s) missing %s", locale, machinecontract.OverviewFallbackCapacityTrackingSaturated)
+			}
+			hookMsg, err := textassets.Message(locale, "hook.codex_compact_context", "evt-1", "evt-1")
+			if err != nil {
+				t.Fatalf("load hook.codex_compact_context (%s): %v", locale, err)
+			}
+			if !strings.Contains(hookMsg, machinecontract.OverviewFallbackHostContextCapacityExceeded) ||
+				!strings.Contains(hookMsg, machinecontract.OverviewFallbackCapacityTrackingSaturated) {
+				t.Fatalf("hook.codex_compact_context (%s) must distinguish %s and %s:\n%s",
+					locale, machinecontract.OverviewFallbackHostContextCapacityExceeded,
+					machinecontract.OverviewFallbackCapacityTrackingSaturated, hookMsg)
+			}
 		}
 	})
 }

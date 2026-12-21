@@ -130,7 +130,8 @@ func decode(parameterStatus *parameterStatus, s []byte, typ oid.Oid, f format) i
 	case formatText:
 		return textDecode(parameterStatus, s, typ)
 	default:
-		panic("not reached")
+		errorf("unknown column format code %d", f)
+		return nil
 	}
 }
 

@@ -1,7 +1,6 @@
 package volumegovernance
 
 import (
-	"path/filepath"
 	"sort"
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
@@ -50,7 +49,7 @@ func AssessEScale(root string, set *cognition.Set) EScaleFacts {
 		if object.Entry == nil || object.Entry.RelPath == "" || !index.ShouldCheckEScalePath(object.Entry.RelPath) {
 			continue
 		}
-		lines, err := afs.CountFileLines(filepath.Join(root, filepath.FromSlash(object.Entry.RelPath)))
+		lines, _, err := afs.CountFileLinesInRoot(root, object.Entry.RelPath)
 		if err != nil {
 			continue
 		}

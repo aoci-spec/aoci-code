@@ -192,10 +192,13 @@ func TestInitMaterializesVolumeFirstAssetsWithoutDatabaseCognition(
 	if dictionary == nil || !dictionary.HasObjectContract() {
 		t.Fatalf("init Meta不是完整可解析的Code作者化权威: %#v", dictionary)
 	}
-	for _, want := range []string{"#Canonical-Tag-Authoring: compact A+B+C+[D]+E", "EG7T", "code:path/to/file.go", "#S quota:"} {
+	for _, want := range []string{"#Canonical-Tag-Authoring: compact A+B+C+[D]+E", "EG7T", "code:path/to/file.go", "#FRAS-v2-Limits-Authority: machine-contract", "#S-Admission: non-inferable-and-error-preventing"} {
 		if !strings.Contains(string(actualMeta), want) {
 			t.Fatalf("init Meta缺少首次作者化合同 %q:\n%s", want, actualMeta)
 		}
+	}
+	if strings.Contains(string(actualMeta), "#S quota:") || strings.Contains(string(actualMeta), "#S配额:") {
+		t.Fatalf("新仓 init Meta 不应再写 #S quota 行（统一预算由 cognition_budget v2 持有）:\n%s", actualMeta)
 	}
 	line := metaEntryExample(t, actualMeta, "#Code Entry example: ")
 	if violations := index.ValidateEntryLine("file.go", line); len(violations) != 0 {

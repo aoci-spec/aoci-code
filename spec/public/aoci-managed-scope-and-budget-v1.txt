@@ -211,19 +211,31 @@ repeated Apply is idempotent. Third-party changes fail closed.
 
 8. Budget
 
-cognition-budget-policy/v1 has mode observe or enforce, Whole-Index target,
-warning and maximum tokens, and complete non-overlapping C1-C9 target/maximum
-bands for R and S. Old projects without materialized policy use observe;
-new-project init materializes enforce. Project values are configurable and are
-not global constants.
+cognition-budget-policy/v2 (the new-project default) and
+cognition-budget-policy/v1 (frozen for existing repositories and LegacyPolicy)
+both have mode observe or enforce and Whole-Index target, warning, and maximum
+tokens. v2 replaces the separate v1 token bands and Meta S quota with one
+unified C1-C9 table under fields.{f,r,s}, where every band declares max_runes
+and max_bytes (UTF-8 bytes; optional target_bytes for optimization ranking),
+and ignores Meta #S quota declarations. v1 keeps its frozen R/S token bands
+and identical budget_policy_identity so upgrades never force a Scope Change on
+existing repositories. Old projects without materialized policy use observe
+(LegacyPolicy, v1); new-project init materializes v2 enforce. Project values
+are configurable and are not global constants.
 
 The Whole-Index target, warning and maximum name the budget status (healthy,
 near_budget, warning, exceeded) and nothing else. An index may be read outside
 an Agent's context window, so its total size is never a violation in either
 mode: it never refuses an Entry Apply, a Scope Change, or an optimization pass.
-The R and S limits are the only budget gates.
+The field limits (F/R/S runes and UTF-8 bytes in v2; R/S bands in v1) are the
+only budget gates. The load gate guarantees readability only (config-independent
+structural ceilings with Meta #S quota as a lower bound) and never refuses
+previously valid entries across policy transitions; structural FRAS field-length
+limits for the active policy (v1 F<=160, R<=360, S<=LimitForC(Meta); v2 C-band
+table) are enforced on write validation and reported by governance assessment
+(Verify, Check, Guide, Maintain, Overview, and terminal_proof).
 
-The S hard limit in tokens is the greater of the S band maximum and the
+Under v1, the S hard limit in tokens is the greater of the S band maximum and the
 effective S rune quota for that C (the Meta declaration floored by the machine
 default, exactly as the error-level rune gate resolves it). Tokens never exceed
 runes, so an S within its declared rune quota is never a budget violation, the
@@ -234,14 +246,13 @@ Reports measure Header, F, R, A, S, structure, total, largest Entries, largest
 R/S, and field violations. Only formal index-role cognition bytes count toward
 Whole-Index. A candidate is never truncated, summarized, retagged, or assigned
 a lower C by the program. In enforce mode an ordinary Entry Apply validates
-every Entry of the projected set against its R/S limit before any write (the R
-band maximum, or the S hard limit above): a candidate over that limit comes back
-as a repairable finding, and an Entry outside the batch that is over its limit
-stops the whole batch until it is re-authored or its band is raised. Failure is
-repair_required with findings that name the object, the field, the actual
-tokens, and that limit. A Volumes Scope Change validates the policy, not the
-existing Entries, so a tightened band takes effect at the next Apply and
-governance assessment.
+every Entry of the projected set against its field limits before any write:
+a candidate over its limit comes back as a repairable finding (naming runes and
+UTF-8 bytes under v2, or tokens under v1), and an Entry outside the batch that
+is over its limit stops the whole batch until it is re-authored or its band is
+raised. A Scope Change targeting enforce refuses activation while existing
+entries violate the new bands and directs activating observe first, running
+cognition_optimization to compress oversized entries, and then enabling enforce.
 
 An ordinary Volumes Maintain response and a cognition_optimization response
 carry the complete R/S band policy and the current Whole-Index cost in

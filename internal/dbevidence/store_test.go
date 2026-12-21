@@ -40,6 +40,61 @@ func TestSnapshotStoreAndExplicitBaselineAcceptance(t *testing.T) {
 	}
 }
 
+func TestLoadV020PostgreSQLSnapshotWithoutNullsNotDistinct(t *testing.T) {
+	// v0.2.0 captured demo.contacts with a UNIQUE NULLS NOT DISTINCT constraint.
+	// Its index Evidence lacks the null treatment flag.
+	root := t.TempDir()
+	fixture := os.DirFS("testdata/postgresql-v0.2.0-unique-nulls")
+	if err := os.CopyFS(RuntimeEvidenceRoot(root), fixture); err != nil {
+		t.Fatal(err)
+	}
+	_, snapshot, exists, err := LoadSnapshot(root, "pg")
+	if err != nil || !exists {
+		t.Fatalf("loading v0.2.0 snapshot: exists=%t, err=%v", exists, err)
+	}
+	const digest = "57a8c06c37fd65e8a1bfb03f317e435dedd96e6d300f59d6ab0cb377b4f9d9d1"
+	if snapshot.SourceSnapshotSHA256 != digest || len(snapshot.Tables) != 1 {
+		t.Fatalf("unexpected v0.2.0 snapshot: %+v", snapshot)
+	}
+	table, err := LoadTableEvidence(root, snapshot.Tables[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Indexes) != 1 || table.Indexes[0].Name != "uk" || table.Indexes[0].NullsNotDistinct {
+		t.Fatalf("unexpected v0.2.0 indexes: %+v", table.Indexes)
+	}
+}
+
+func TestLoadV020PostgreSQLSnapshotWithoutNullOrder(t *testing.T) {
+	// v0.2.0 captured an index with ASC NULLS FIRST and DESC NULLS LAST.
+	// Its Evidence recorded only the direction of each key.
+	root := t.TempDir()
+	fixture := os.DirFS("testdata/postgresql-v0.2.0-null-order")
+	if err := os.CopyFS(RuntimeEvidenceRoot(root), fixture); err != nil {
+		t.Fatal(err)
+	}
+	_, snapshot, exists, err := LoadSnapshot(root, "pg")
+	if err != nil || !exists {
+		t.Fatalf("loading v0.2.0 snapshot: exists=%t, err=%v", exists, err)
+	}
+	const digest = "ecfb03126ddf46304a85809e1ea3e65b144f3f028ba8c26a0a6631c3e44bfec2"
+	if snapshot.SourceSnapshotSHA256 != digest || len(snapshot.Tables) != 1 {
+		t.Fatalf("unexpected v0.2.0 snapshot: %+v", snapshot)
+	}
+	table, err := LoadTableEvidence(root, snapshot.Tables[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Indexes) != 1 {
+		t.Fatalf("unexpected v0.2.0 indexes: %+v", table.Indexes)
+	}
+	elements := table.Indexes[0].Elements
+	if len(elements) != 2 || elements[0].Descending || !elements[1].Descending ||
+		elements[0].NullsFirst != nil || elements[1].NullsFirst != nil {
+		t.Fatalf("unexpected v0.2.0 index keys: %+v", elements)
+	}
+}
+
 func TestSnapshotStoreRejectsTampering(t *testing.T) {
 	root := t.TempDir()
 	manifest := fixtureManifest()

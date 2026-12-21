@@ -15,7 +15,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"github.com/aoci-spec/aoci-code/textassets"
 	"os"
 	"path"
@@ -114,12 +113,13 @@ func entryBudgetRepairFindings(path, identity, domain, line string, policy cogni
 			repairable = false
 			continue
 		}
+		expected, actual := formatBudgetViolationExpectedActual(violation)
 		findings = append(findings, cognition.RepairFinding{
 			Path: path, CanonicalObjectIdentity: identity, ObjectRef: identity,
 			Domain: domain, Field: violation.Field,
 			Code: violation.Code, RuleCode: violation.Code,
-			Expected: fmt.Sprintf("max_tokens=%d", violation.Maximum),
-			Actual:   fmt.Sprintf("actual_tokens=%d", violation.Actual),
+			Expected: expected,
+			Actual:   actual,
 		})
 	}
 	return findings, violations, repairable && len(findings) > 0
@@ -140,18 +140,20 @@ func entryBudgetFail(path, identity, domain, line string, policy cognitionbudget
 		Findings: findings, Repairable: repairable}
 }
 
-// prepareUpdateEntry plans one update on the current index context the caller supplies.
+// prepareUpdateEntryWithEditor plans one update on the current index context the caller supplies,
+// mutating editor in place when provided so multi-entry batches parse and join the index once.
 //
 // Every R relation anomaly is a Warning and never blocks a manual or Auto Apply; the check only queries the few paths the candidate
 // lists explicitly, without walking the repository, reading the target body, or calling a model.
-func prepareUpdateEntry(
+func prepareUpdateEntryWithEditor(
 	root,
 	rel,
 	rawEntry string,
 	rc *repoCtx,
+	editor *index.BatchEditor,
 ) (*UpdateOutcome, string, *Fail) {
 	if rc == nil ||
-		rc.doc == nil {
+		(editor == nil && rc.doc == nil) {
 		return nil, "", &Fail{
 			Code: errInternal,
 			Msg:  writeMessage("entry.write.context_empty"),
@@ -167,12 +169,26 @@ func prepareUpdateEntry(
 	)
 	dictText := rc.dictionaryText(headerText)
 
-	quotaText := headerText
-	if rc.meta != "" {
-		quotaText = rc.meta
+	policy := rc.cfg.EffectiveCognitionBudget()
+	var sQuota *index.SQuotaThresholds
+	if policy.IsV2() {
+		if eff, effErr := cognitionbudget.EffectiveFieldLimits(policy, nil); effErr == nil {
+			byC := make(map[int]int, 9)
+			for c := 1; c <= 9; c++ {
+				if band, ok := cognitionbudget.LimitForFieldBand(eff.S, c); ok {
+					byC[c] = band.MaxRunes
+				}
+			}
+			sQuota = index.NewSQuotaThresholds(byC)
+		}
+	} else {
+		quotaText := headerText
+		if rc.meta != "" {
+			quotaText = rc.meta
+		}
+		sQuota = index.ExtractSQuotaThresholds(quotaText)
 	}
-	sQuota := index.ExtractSQuotaThresholds(quotaText)
-	if fail := entryBudgetFail(rel, "code:"+rel, cognition.ScopeCode, line, rc.cfg.EffectiveCognitionBudget(), sQuota); fail != nil {
+	if fail := entryBudgetFail(rel, "code:"+rel, cognition.ScopeCode, line, policy, sQuota); fail != nil {
 		return nil, "", fail
 	}
 
@@ -319,10 +335,15 @@ func prepareUpdateEntry(
 		}
 	}
 
-	oldEntry := index.FindEntry(
-		rc.doc,
-		rel,
-	)
+	var oldEntry *index.Entry
+	if editor != nil {
+		oldEntry = editor.FindEntry(rel)
+	} else {
+		oldEntry = index.FindEntry(
+			rc.doc,
+			rel,
+		)
+	}
 
 	action := ""
 	oldLine := ""
@@ -333,14 +354,18 @@ func prepareUpdateEntry(
 		action = writeMessage("entry.write.action.replace")
 		oldLine = oldEntry.FullLine
 
-		newText, transformErr =
-			index.ReplaceEntryForPath(
-				rc.text,
-				root,
-				rel,
-				oldEntry.FullLine,
-				line,
-			)
+		if editor != nil {
+			transformErr = editor.ReplaceForPath(rel, oldEntry.FullLine, line)
+		} else {
+			newText, transformErr =
+				index.ReplaceEntryForPath(
+					rc.text,
+					root,
+					rel,
+					oldEntry.FullLine,
+					line,
+				)
+		}
 
 		if transformErr != nil {
 			return nil, "", &Fail{
@@ -352,13 +377,17 @@ func prepareUpdateEntry(
 	} else {
 		action = writeMessage("entry.write.action.insert")
 
-		newText, transformErr =
-			index.InsertEntry(
-				rc.text,
-				rel,
-				line,
-				root,
-			)
+		if editor != nil {
+			transformErr = editor.Insert(rel, line)
+		} else {
+			newText, transformErr =
+				index.InsertEntry(
+					rc.text,
+					rel,
+					line,
+					root,
+				)
+		}
 
 		var unspellable *index.DirectoryUnspellableError
 		if errors.As(transformErr, &unspellable) {

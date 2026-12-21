@@ -497,6 +497,40 @@ func openGaussRunProfileAcceptance(t *testing.T, databaseDSN, readerDSN, partial
 	t.Run("CHECK literal line endings", func(t *testing.T) {
 		assertOpenGaussCheckLiteralLineEndings(t, database, collector, source)
 	})
+	t.Run("pinned float rendering setting", func(t *testing.T) {
+		assertOpenGaussPinnedFloatRendering(t, database, collector, source)
+	})
+}
+
+func assertOpenGaussPinnedFloatRendering(t *testing.T, database *sql.DB, collector *Collector, source SourceConfig) {
+	t.Helper()
+	execIntegrationSQL(t, database, []string{
+		`CREATE SCHEMA aoci_og_float`,
+		`CREATE TABLE aoci_og_float.metrics (id integer PRIMARY KEY, ratio double precision DEFAULT '0.12345678901234567'::double precision)`,
+		`GRANT USAGE ON SCHEMA aoci_og_float TO aoci_og_reader`,
+		`GRANT SELECT ON aoci_og_float.metrics TO aoci_og_reader`,
+		`ALTER USER aoci_og_reader SET extra_float_digits TO '0'`,
+	})
+	t.Cleanup(func() {
+		execIntegrationSQL(t, database, []string{
+			`ALTER USER aoci_og_reader RESET extra_float_digits`,
+			`DROP SCHEMA IF EXISTS aoci_og_float CASCADE`,
+		})
+	})
+	source.Namespaces = []string{"aoci_og_float"}
+	ctx := context.Background()
+	_, first, firstFiles, err := collector.Snapshot(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execIntegrationSQL(t, database, []string{
+		`ALTER USER aoci_og_reader SET extra_float_digits TO '-3'`,
+	})
+	_, second, secondFiles, err := collector.Snapshot(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRepeatedSnapshotBytes(t, first, firstFiles, second, secondFiles)
 }
 
 func assertOpenGaussCheckLiteralLineEndings(t *testing.T, database *sql.DB, collector *Collector, source SourceConfig) {

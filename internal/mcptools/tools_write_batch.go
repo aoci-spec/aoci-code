@@ -61,6 +61,7 @@ type AtomicBatchOutcome struct {
 	AlreadyApplied      bool
 	AppliedCount        int
 	RecoveredCount      int
+	committedSnapshot   *committedManagedSnapshot
 }
 
 func (plan *atomicBatchPlan) volumeID() string {
@@ -526,6 +527,7 @@ func finishPlannedAtomicBatch(
 			Items: plan.outcomes, Volume: plan.volumeID(), Volumes: plan.volumeIDs(), BaselineNote: baselineNote,
 			BaselineComplete: baselineComplete, FormalWritesStarted: plan.volumePlan.formalWritesStarted,
 			AlreadyApplied: true, RecoveredCount: len(plan.outcomes),
+			committedSnapshot: plan.volumePlan.committedSnapshot,
 		}, nil
 	}
 
@@ -542,6 +544,19 @@ func finishPlannedAtomicBatch(
 		return nil, fail
 	}
 
+	if plan.volumePlan != nil && plan.volumePlan.alreadyApplied {
+		return &AtomicBatchOutcome{
+			Items:               plan.outcomes,
+			Volume:              plan.volumeID(),
+			Volumes:             plan.volumeIDs(),
+			BaselineNote:        baselineNote,
+			BaselineComplete:    baselineComplete,
+			FormalWritesStarted: false,
+			AlreadyApplied:      true,
+			RecoveredCount:      len(plan.outcomes),
+		}, nil
+	}
+
 	appliedCount := len(plan.outcomes)
 	formalWritesStarted := appliedCount > 0
 	if plan.volumePlan != nil {
@@ -549,6 +564,10 @@ func finishPlannedAtomicBatch(
 		if !baselineComplete {
 			appliedCount = 0
 		}
+	}
+	var committedSnapshot *committedManagedSnapshot
+	if plan.volumePlan != nil {
+		committedSnapshot = plan.volumePlan.committedSnapshot
 	}
 	return &AtomicBatchOutcome{
 		Items:               plan.outcomes,
@@ -558,6 +577,7 @@ func finishPlannedAtomicBatch(
 		BaselineComplete:    baselineComplete,
 		FormalWritesStarted: formalWritesStarted,
 		AppliedCount:        appliedCount,
+		committedSnapshot:   committedSnapshot,
 	}, nil
 }
 

@@ -124,6 +124,14 @@ func renderLocaleTemplate(name string, id textassets.ID, data TplData) (string, 
 	return RenderTemplate(name, source, data)
 }
 
+// BackupThenWriteMode backs up (when the file exists) and atomically writes data with explicit file mode.
+func BackupThenWriteMode(path string, data []byte, perm os.FileMode) error {
+	if _, err := backupCurrentToDir(path, filepath.Dir(path)); err != nil {
+		return err
+	}
+	return afs.AtomicWriteMode(path, data, perm)
+}
+
 // BackupThenWrite backs up (when the file exists, as file.backup.timestamp.content digest) and then writes atomically.
 // The content digest makes sure a retry in the same second does not overwrite the only original backup with a newer preimage.
 func BackupThenWrite(path string, data []byte) error {
@@ -164,6 +172,8 @@ func backupCurrentToDir(path, backupDir string) (string, error) {
 		if err := afs.AtomicWriteMode(bak, old, 0o600); err != nil {
 			return "", errors.New(hookMessage("hook.backup_error", path, err))
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", errors.New(hookMessage("hook.backup_error", path, err))
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
@@ -246,6 +256,9 @@ func EnsureAgentsBlockWithBackup(root string) (string, string, error) {
 		return "", "", err
 	}
 	block = strings.TrimRight(block, "\n")
+	if link := FirstSymlinkUnder(root, "AGENTS.md"); link != "" {
+		return "", "", MCPPathSymlinkError(link)
+	}
 	path := filepath.Join(root, "AGENTS.md")
 
 	data, rerr := os.ReadFile(path)
@@ -263,9 +276,21 @@ func EnsureAgentsBlockWithBackup(root string) (string, string, error) {
 	text := string(data)
 	bi := strings.Index(text, agentsBegin)
 	ei := strings.Index(text, agentsEnd)
+	if (bi >= 0 && ei < 0) || (bi < 0 && ei >= 0) || (bi >= 0 && ei <= bi) {
+		// Fail closed on unpaired or inverted markers so a subsequent run can
+		// never swallow user content sitting between a stray begin and appended end (T6-01).
+		return "", "", errors.New("AGENTS.md has unpaired or inverted AOCI markers; fix or remove the broken <!-- aoci:begin --> / <!-- aoci:end --> marker before re-running init")
+	}
 	if bi >= 0 && ei > bi {
+		// Preserve CRLF when the existing managed block uses CRLF (e.g. Windows
+		// core.autocrlf checkout) so repeated init calls stay idempotent without
+		// rewriting CRLF files or mixing line endings, while keeping LF blocks byte-exact.
+		blockToWrite := block
+		if strings.Contains(text[bi:ei], "\r\n") {
+			blockToWrite = strings.ReplaceAll(strings.ReplaceAll(block, "\r\n", "\n"), "\n", "\r\n")
+		}
 		// Replace only a complete block with both begin and end markers; every byte outside is kept verbatim.
-		newText := text[:bi] + block + text[ei+len(agentsEnd):]
+		newText := text[:bi] + blockToWrite + text[ei+len(agentsEnd):]
 		if newText == text {
 			return hookMessage("hook.agents_current"), "", nil
 		}
@@ -282,18 +307,25 @@ func EnsureAgentsBlockWithBackup(root string) (string, string, error) {
 		backupRel := agentsBackupRelDir + "/" + filepath.Base(bak)
 		return hookMessage("hook.agents_updated", backupRel), backupRel, nil
 	}
-	// Append at the end
-	sep := "\n"
+	// Append at the end, preserving pure-CRLF files' newline convention.
+	useCRLF := strings.Contains(text, "\r\n") && !strings.Contains(strings.ReplaceAll(text, "\r\n", ""), "\n")
+	blockToWrite := block
+	nl := "\n"
+	if useCRLF {
+		blockToWrite = strings.ReplaceAll(strings.ReplaceAll(block, "\r\n", "\n"), "\n", "\r\n")
+		nl = "\r\n"
+	}
+	sep := nl
 	if !strings.HasSuffix(text, "\n") {
-		sep = "\n\n"
-	} else if !strings.HasSuffix(text, "\n\n") {
-		sep = "\n"
+		sep = nl + nl
+	} else if !strings.HasSuffix(text, "\n\n") && !strings.HasSuffix(text, "\r\n\r\n") {
+		sep = nl
 	}
 	backupDir, err := ensureAgentsBackupDir(root)
 	if err != nil {
 		return "", "", err
 	}
-	bak, err := backupToDirThenWrite(path, backupDir, []byte(text+sep+block+"\n"))
+	bak, err := backupToDirThenWrite(path, backupDir, []byte(text+sep+blockToWrite+nl))
 	if err != nil {
 		return "", "", err
 	}
@@ -337,6 +369,11 @@ func Detect(root string) []string {
 		fileExists(filepath.Join(root, ".opencode", "opencode.json")) ||
 		fileExists(filepath.Join(root, ".opencode", "opencode.jsonc")) {
 		found = append(found, "opencode")
+	}
+	// antigravity: workspace .agents/plugins/ or user-level ~/.gemini/antigravity/
+	if dirExists(filepath.Join(root, ".agents", "plugins")) ||
+		(home != "" && dirExists(filepath.Join(home, ".gemini", "antigravity"))) {
+		found = append(found, "antigravity")
 	}
 	return found
 }
@@ -411,6 +448,8 @@ func Install(root, agent string, withHooks bool) (string, error) {
 		return strings.TrimRight(b.String(), "\n"), nil
 	case "opencode":
 		return InstallOpenCodeMCP(root)
+	case "antigravity":
+		return InstallAntigravityMCP(root)
 	case "cursor":
 		out, err := renderLocaleTemplate(
 			"codex-cursor-stubs.txt.tmpl",
