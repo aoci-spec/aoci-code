@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-21T04:42:37Z",
+  "updated_at": "2026-12-21T05:25:47Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -2240,10 +2240,10 @@
     },
     "internal/cli/recovery_receipt_gate_test.go": {
       "role": "observe",
-      "sha256": "58dc669532d5b8c9722146c3294e6e8142b1966c1aba6eef2fe7dc147fc1af63",
-      "size": 20590,
-      "normalized_sha256": "58dc669532d5b8c9722146c3294e6e8142b1966c1aba6eef2fe7dc147fc1af63",
-      "format_sha256": "58dc669532d5b8c9722146c3294e6e8142b1966c1aba6eef2fe7dc147fc1af63",
+      "sha256": "7a22e4214f02555146786e74e4f277e54f6686223d6cc4ba496a8b8bbc3c7698",
+      "size": 21895,
+      "normalized_sha256": "7a22e4214f02555146786e74e4f277e54f6686223d6cc4ba496a8b8bbc3c7698",
+      "format_sha256": "7a22e4214f02555146786e74e4f277e54f6686223d6cc4ba496a8b8bbc3c7698",
       "format_kind": "gofmt"
     },
     "internal/cli/redteam_regression_test.go": {
@@ -9252,9 +9252,9 @@
     },
     "textassets/en-US/contracts/ui/messages.json": {
       "role": "observe",
-      "sha256": "cd8b212cf24d1365ffb7926d539a59476c61c7e49ed1b4d2228350bb89ac44fe",
-      "size": 189003,
-      "normalized_sha256": "cd8b212cf24d1365ffb7926d539a59476c61c7e49ed1b4d2228350bb89ac44fe"
+      "sha256": "4a7f9eabab905bfe321d256602c69578b928df65acd28f96015e5d5b91c66ea8",
+      "size": 189221,
+      "normalized_sha256": "4a7f9eabab905bfe321d256602c69578b928df65acd28f96015e5d5b91c66ea8"
     },
     "textassets/en-US/prompts/database-entry-authoring-rules.txt": {
       "role": "observe",
@@ -9866,9 +9866,9 @@
     },
     "textassets/zh-CN/contracts/ui/messages.json": {
       "role": "observe",
-      "sha256": "1731b6533f045991f32dc536442752b7b55e10fdf4f22f569640e1f8f3200369",
-      "size": 176156,
-      "normalized_sha256": "1731b6533f045991f32dc536442752b7b55e10fdf4f22f569640e1f8f3200369"
+      "sha256": "e96be931b4c9a2a1996d5047943bb77eb6cd38ce2c9ba6aa4a7f06343339e8a7",
+      "size": 176385,
+      "normalized_sha256": "e96be931b4c9a2a1996d5047943bb77eb6cd38ce2c9ba6aa4a7f06343339e8a7"
     },
     "textassets/zh-CN/prompts/database-entry-authoring-rules.txt": {
       "role": "observe",
