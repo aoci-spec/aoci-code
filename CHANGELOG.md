@@ -2,7 +2,7 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
-## Unreleased
+## v0.2.5
 
 - Added end-to-end read-only MongoDB Collection Evidence and Database Cognition support (`database-collection-evidence/v1`, #135, #222):
   - Added the read-only catalog collector under `internal/dbevidence/mongocatalog` (contributed in #222) pinned to `go.mongodb.org/mongo-driver/v2 v2.10.1`, enforcing `mongodb://`/`mongodb+srv://` TLS validation, official MongoDB `buildInfo` verification (rejecting DocumentDB, Cosmos DB, and FerretDB), `include_tables`/`exclude_tables` collection filtering before `listIndexes` and two-pass stability checks, time-series backing bucket UUID guards, and redacted error classification without raw driver unwrapping.

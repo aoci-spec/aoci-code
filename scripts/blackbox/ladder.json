@@ -31,9 +31,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.4",
+    "version": "v0.2.5",
     "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-024/make-verify.log: make verify BUILD_BIN=build/aoci-v024 passed all deterministic gates (21/21 coverage-floors)"
+    "evidence": ".aoci/dev-tools/gates-025/make-verify.log: make verify BUILD_BIN=build/aoci-v025 passed all deterministic gates (21/21 coverage-floors)"
    }
   },
   {
@@ -50,9 +50,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.4",
+    "version": "v0.2.5",
     "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-024/make-verify.log: mcp_conformance.py passed against build/aoci-v024"
+    "evidence": ".aoci/dev-tools/gates-025/make-verify.log: mcp_conformance.py passed against build/aoci-v025"
    }
   },
   {
@@ -70,9 +70,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.4",
+    "version": "v0.2.5",
     "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-024/make-verify.log: mcp_scenarios.py passed 124 PASS, 0 FAIL against build/aoci-v024"
+    "evidence": ".aoci/dev-tools/gates-025/make-verify.log: mcp_scenarios.py passed 124 PASS, 0 FAIL against build/aoci-v025"
    }
   },
   {
@@ -86,9 +86,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.4",
+    "version": "v0.2.5",
     "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-024/make-verify.log: mcp_lifecycle.py passed 99 PASS, 2 CHAR against build/aoci-v024"
+    "evidence": ".aoci/dev-tools/gates-025/make-verify.log: mcp_lifecycle.py passed 99 PASS, 2 CHAR against build/aoci-v025"
    }
   },
   {
@@ -156,9 +156,9 @@
     "release-rehearsal.yml"
    ],
    "last_verified": {
-    "version": "v0.2.4",
+    "version": "v0.2.5",
     "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-024/make-verify.log: mcp_upgrade.py --self RESULT 80 passed, 0 failed (as v0.2.4)"
+    "evidence": ".aoci/dev-tools/gates-025/make-verify.log: mcp_upgrade.py --self RESULT 80 passed, 0 failed (as v0.2.5)"
    }
   },
   {
@@ -173,9 +173,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.4",
+    "version": "v0.2.5",
     "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-024/realrepo/summary.json (six legs pass, 0 regressions against gates-023/realrepo, both MySQL legs ran)"
+    "evidence": ".aoci/dev-tools/gates-025/realrepo/summary.json (six legs pass, 0 regressions against gates-024/realrepo, both MySQL legs ran)"
    }
   },
   {
@@ -320,9 +320,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.4",
+    "version": "v0.2.5",
     "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-024/make-verify.log: clean-room-smoke passed on build/aoci-v024"
+    "evidence": ".aoci/dev-tools/gates-025/make-verify.log: clean-room-smoke passed on build/aoci-v025"
    }
   },
   {
