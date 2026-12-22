@@ -245,6 +245,12 @@ func newVolumeDelivery(owner volumeDeliveryOwner, ctx overviewRenderContext, gua
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
+	// Prepared full deliveries render from the immutable frame. Drop the
+	// unframed copy before retaining and charging it, keeping ContentBytes
+	// for the receipt. Delta retention and fallback stay unchanged.
+	if ctx.Delta == nil {
+		ctx.Content = ""
+	}
 	entry := &volumeDelivery{id: hex.EncodeToString(nonce), owner: owner, ctx: ctx, guard: guard, semantic: semantic, governanceIdentity: identity, tokens: tokens}
 	if _, err := rand.Read(entry.secret[:]); err != nil {
 		return nil, err
