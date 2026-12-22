@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-21T20:00:33Z",
-  "updated_at": "2026-12-22T07:09:20Z",
+  "updated_at": "2026-12-22T07:29:30Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "d2d858398a592e4a3a439557e1c15c0c55593e06994224089612074f9abea796",
-      "size": 240448,
-      "normalized_sha256": "d2d858398a592e4a3a439557e1c15c0c55593e06994224089612074f9abea796"
+      "sha256": "c237919ffd3751b1da789058e632a27839d285aff9eb1873d617eccf2908f733",
+      "size": 240530,
+      "normalized_sha256": "c237919ffd3751b1da789058e632a27839d285aff9eb1873d617eccf2908f733"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -5849,10 +5849,10 @@
     },
     "internal/mcptools/overview_session_v2.go": {
       "role": "index",
-      "sha256": "b49f6c5afc407892c9f7d5fc7e246b424de810b737bc75aeabfd44a22f2d9dd4",
-      "size": 18438,
-      "normalized_sha256": "b49f6c5afc407892c9f7d5fc7e246b424de810b737bc75aeabfd44a22f2d9dd4",
-      "format_sha256": "b49f6c5afc407892c9f7d5fc7e246b424de810b737bc75aeabfd44a22f2d9dd4",
+      "sha256": "81171c173d383e45e4a9a51c6e2ea39d8f01ef542dd668fa9e2b846ec020d96a",
+      "size": 20343,
+      "normalized_sha256": "81171c173d383e45e4a9a51c6e2ea39d8f01ef542dd668fa9e2b846ec020d96a",
+      "format_sha256": "81171c173d383e45e4a9a51c6e2ea39d8f01ef542dd668fa9e2b846ec020d96a",
       "format_kind": "gofmt"
     },
     "internal/mcptools/overview_session_v2_fallback_test.go": {
@@ -5865,10 +5865,10 @@
     },
     "internal/mcptools/overview_session_v2_test.go": {
       "role": "observe",
-      "sha256": "a77ea9e7291f612457162e7412a029567cfd12df80e6347987bea07d3b900dd7",
-      "size": 26855,
-      "normalized_sha256": "a77ea9e7291f612457162e7412a029567cfd12df80e6347987bea07d3b900dd7",
-      "format_sha256": "a77ea9e7291f612457162e7412a029567cfd12df80e6347987bea07d3b900dd7",
+      "sha256": "f8a67e96057598d2f7696272abdf78b47de1f7a7b77156cb5f71dec5b67dd70e",
+      "size": 30860,
+      "normalized_sha256": "f8a67e96057598d2f7696272abdf78b47de1f7a7b77156cb5f71dec5b67dd70e",
+      "format_sha256": "f8a67e96057598d2f7696272abdf78b47de1f7a7b77156cb5f71dec5b67dd70e",
       "format_kind": "gofmt"
     },
     "internal/mcptools/overview_short_cursor_test.go": {

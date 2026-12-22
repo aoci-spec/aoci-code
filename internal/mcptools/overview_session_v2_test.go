@@ -759,3 +759,119 @@ func TestOverviewV2ManagedExistingUnsafeBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestOverviewV2FullDeliveryBudget(t *testing.T) {
+	ctx, content := buildSyntheticChunkedOverviewFixture(t, []struct {
+		section string
+		prefix  string
+		count   int
+	}{{"orders", "order", 120}, {"database://primary/public", "", 80}})
+	ctx.Anchor = &overviewDeltaBase{}
+	for _, target := range ctx.Sequence {
+		ctx.Anchor.Objects = append(ctx.Anchor.Objects, deltaObjectDigest{Identity: target.ObjectIdentity, LineSHA256: ctx.ScopeIdentity})
+	}
+	const tokens = 4000
+	prepared, err := prepareOverview(ctx, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx.Prepared = prepared
+	retain := func() *volumeDelivery {
+		t.Helper()
+		entry, err := newVolumeDelivery(volumeDeliveryOwner{}, ctx, &overviewSourceGuard{}, semanticChangeFacts{}, "", tokens)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entry
+	}
+	entry := retain()
+	if entry.ctx.Content != "" || entry.ctx.ContentBytes != len(content) || entry.ctx.Prepared.body.Text != prepared.body.Text {
+		t.Fatal("full delivery must keep just the frame and the original byte count")
+	}
+	// A budget below the old frame and per-entry estimate admits the complete
+	// mixed delivery. No proof has arrived yet, even at this exact boundary.
+	old := 8*len(prepared.body.Text) + 2048*ctx.EntryCount
+	if entry.bytes >= old {
+		t.Fatalf("full delivery still charged %d bytes, old estimate %d", entry.bytes, old)
+	}
+	store := newVolumeDeliveryStore()
+	store.maxBytes = entry.bytes
+	if err := store.put(entry); err != nil {
+		t.Fatal(err)
+	}
+	report := completeAttestation(prepared.challenge, ctx.EntryCount, ctx.EstimatedTokens)
+	if entry.proofBytes != 0 || store.proofFits(entry, report) || store.reserveProof(entry, report) == nil || store.bytes != store.maxBytes {
+		t.Fatal("proof space reserved early or allowed past the limit")
+	}
+	store.remove(entry)
+	store.maxBytes--
+	if store.put(entry) == nil || store.bytes != 0 {
+		t.Fatal("admitted a delivery one byte over budget")
+	}
+
+	// The caller's sequence and challenge map must not alias the retained copies.
+	ordinal := prepared.challenge.Ordinals[0]
+	want := prepared.challenge.Targets[ordinal]
+	prepared.challenge.Targets[ordinal] = overviewChallengeTarget{}
+	ctx.Sequence[ordinal-1].CoreF = ""
+	if entry.ctx.Prepared.challenge.Targets[ordinal] != want || entry.ctx.Sequence[ordinal-1].CoreF != want.CoreF {
+		t.Fatal("caller changed the retained challenge")
+	}
+}
+
+func TestOverviewV2ChargesVariableLengthFields(t *testing.T) {
+	ctx, _ := buildSyntheticChunkedOverviewFixture(t, []struct {
+		section string
+		prefix  string
+		count   int
+	}{{"orders", "order", 120}})
+	ctx.Anchor = &overviewDeltaBase{Objects: make([]deltaObjectDigest, ctx.EntryCount)}
+	const tokens = 4000
+	prepared, err := prepareOverview(ctx, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx.Prepared = prepared
+	cost := func() int {
+		t.Helper()
+		e, err := newVolumeDelivery(volumeDeliveryOwner{}, ctx, &overviewSourceGuard{}, semanticChangeFacts{}, "", tokens)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.bytes
+	}
+	// Hold the frame fixed to isolate costs outside the rendered text.
+	path := strings.Repeat("orders/", 512)
+	field := strings.Repeat("界", 4096)
+	before := cost()
+	checkGrowth := func(field string, size int) {
+		t.Helper()
+		after := cost()
+		if added := after - before; added < size {
+			t.Fatalf("%s grew by %d bytes but only added %d to the charge", field, size, added)
+		}
+		before = after
+	}
+	ctx.Sequence[0].ObjectIdentity += path
+	checkGrowth("identity", len(path))
+	ctx.Sequence[0].CoreF += field
+	checkGrowth("core F", len(field))
+	ctx.Anchor.Objects[0].Identity = path
+	checkGrowth("anchor", len(path))
+	ctx.Prepared.spans[0].SectionOrdinals[0].Section += path
+	checkGrowth("section", len(path))
+
+	ctx.Delta = &overviewDeltaFacts{}
+	delta := cost()
+	ctx.Sequence[0].CoreF += field
+	if cost() != delta {
+		t.Fatal("changed delta accounting")
+	}
+	ctx.Delta = nil
+	ctx.EffectiveScope = "code"
+	scoped := cost()
+	ctx.Sequence[0].CoreF += field
+	if cost() != scoped {
+		t.Fatal("changed scoped accounting")
+	}
+}
