@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-21T20:00:33Z",
-  "updated_at": "2026-12-22T07:29:30Z",
+  "updated_at": "2026-12-22T10:42:32Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -29,9 +29,9 @@
     },
     ".github/workflows/full-confidence.yml": {
       "role": "index",
-      "sha256": "197e9a12cfe83db4ff7ad691eb5f210e204b6d5dafbeb883c32c608eebe911cb",
-      "size": 29641,
-      "normalized_sha256": "197e9a12cfe83db4ff7ad691eb5f210e204b6d5dafbeb883c32c608eebe911cb"
+      "sha256": "09e695a856a264c92391e6bcd8b45758fd1969549fb95f680af7de9a64e773d4",
+      "size": 30170,
+      "normalized_sha256": "09e695a856a264c92391e6bcd8b45758fd1969549fb95f680af7de9a64e773d4"
     },
     ".github/workflows/release-rehearsal.yml": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "c237919ffd3751b1da789058e632a27839d285aff9eb1873d617eccf2908f733",
-      "size": 240530,
-      "normalized_sha256": "c237919ffd3751b1da789058e632a27839d285aff9eb1873d617eccf2908f733"
+      "sha256": "f94acf6250b05869cba6fbc6e6bb0569f12760f9a4698fbd28e841ac52704a97",
+      "size": 240508,
+      "normalized_sha256": "f94acf6250b05869cba6fbc6e6bb0569f12760f9a4698fbd28e841ac52704a97"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -7971,9 +7971,9 @@
     },
     "scripts/blackbox/README.md": {
       "role": "index",
-      "sha256": "52c52d596f36b6ef7d007afeb5c24269b4c80bdcaf9df8e29ca7240fbe93d533",
-      "size": 45865,
-      "normalized_sha256": "52c52d596f36b6ef7d007afeb5c24269b4c80bdcaf9df8e29ca7240fbe93d533"
+      "sha256": "5760b6b4a4c40d7598bf54bbfb9e3d2743439d4ebbea1e04969e16fadd2642ac",
+      "size": 47388,
+      "normalized_sha256": "5760b6b4a4c40d7598bf54bbfb9e3d2743439d4ebbea1e04969e16fadd2642ac"
     },
     "scripts/blackbox/generate_repo_c.py": {
       "role": "index",
@@ -7983,15 +7983,15 @@
     },
     "scripts/blackbox/hosttest.py": {
       "role": "index",
-      "sha256": "589475d709e9957307e1e4626bf7c954ccebd7d427c724b461efbaea20974b09",
-      "size": 154977,
-      "normalized_sha256": "589475d709e9957307e1e4626bf7c954ccebd7d427c724b461efbaea20974b09"
+      "sha256": "d340581bf7ad5c663358c89afac8b5cdc00f4d1d68c722efbadea67e2089ff69",
+      "size": 160923,
+      "normalized_sha256": "d340581bf7ad5c663358c89afac8b5cdc00f4d1d68c722efbadea67e2089ff69"
     },
     "scripts/blackbox/ladder.json": {
       "role": "index",
-      "sha256": "de8934ac66695baea8b8e7d7c097ec2d973e72fd528a0bf0df685270841ac506",
-      "size": 17383,
-      "normalized_sha256": "de8934ac66695baea8b8e7d7c097ec2d973e72fd528a0bf0df685270841ac506"
+      "sha256": "efc3e2dabc9eb209e7a9f34c278888166d24f810656e25b365666603c7f4bec4",
+      "size": 18259,
+      "normalized_sha256": "efc3e2dabc9eb209e7a9f34c278888166d24f810656e25b365666603c7f4bec4"
     },
     "scripts/blackbox/ladder.py": {
       "role": "index",
@@ -8035,9 +8035,9 @@
     },
     "scripts/blackbox/mcp_lifecycle.py": {
       "role": "index",
-      "sha256": "4a94d540112833ae4d553e3c1ab44132d133c673ffee0ef974d56ee0d31e3c22",
-      "size": 128880,
-      "normalized_sha256": "4a94d540112833ae4d553e3c1ab44132d133c673ffee0ef974d56ee0d31e3c22"
+      "sha256": "84042cbdf55f520f8b08848f42c75835428331ef292874348fbefbb2c2e29c39",
+      "size": 152604,
+      "normalized_sha256": "84042cbdf55f520f8b08848f42c75835428331ef292874348fbefbb2c2e29c39"
     },
     "scripts/blackbox/mcp_scenarios.py": {
       "role": "index",
@@ -8107,9 +8107,9 @@
     },
     "scripts/blackbox/test_hosttest.py": {
       "role": "observe",
-      "sha256": "de2c848d2fdac441da046f1842e88273079dc2b9243ee3bf80a4fa60b7ec324b",
-      "size": 96018,
-      "normalized_sha256": "de2c848d2fdac441da046f1842e88273079dc2b9243ee3bf80a4fa60b7ec324b"
+      "sha256": "7c80581a287b4bd6a263250b413f3f21e56aae53664c5b432ba0729f68e2a1a4",
+      "size": 104197,
+      "normalized_sha256": "7c80581a287b4bd6a263250b413f3f21e56aae53664c5b432ba0729f68e2a1a4"
     },
     "scripts/blackbox/test_ledger_timings.py": {
       "role": "observe",

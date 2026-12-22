@@ -295,7 +295,7 @@ jobs:
         run: python3 scripts/blackbox/mcp_conformance.py
 
   mongodb-catalog:
-    timeout-minutes: 10
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -329,6 +329,13 @@ jobs:
         run: |
           go test -race -tags=integration -count=1 -v ./internal/dbevidence/mongocatalog
           go test -race -tags=integration -count=1 -v -run TestMongoDBRealCatalogCollectionAndDrift ./internal/dbevidence
+      - name: Build binary for MongoDB lifecycle
+        run: CGO_ENABLED=0 go build -o build/aoci-mongo ./cmd/aoci
+      - name: MongoDB Collection Evidence CLI and MCP lifecycle
+        env:
+          AOCI_BIN: ${{ github.workspace }}/build/aoci-mongo
+          AOCI_TEST_MONGODB_ADMIN_URI: mongodb://fixture-admin:fixture-admin-test-password@127.0.0.1:${{ job.services.mongodb.ports[27017] }}/?directConnection=true
+        run: python3 scripts/blackbox/mcp_lifecycle.py --suites mongodb --mongodb-image "${{ matrix.image }}"
 
   postgresql-integration:
     timeout-minutes: 30

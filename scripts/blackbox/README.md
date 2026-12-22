@@ -168,7 +168,20 @@ python3 scripts/blackbox/mcp_lifecycle.py
 python3 scripts/blackbox/mcp_lifecycle.py --suites bringup,incremental,governance
 python3 scripts/blackbox/mcp_lifecycle.py --suites scale     # 453 objects, no Docker needed
 python3 scripts/blackbox/mcp_lifecycle.py --suites database --mysql-image mysql:5.7
+python3 scripts/blackbox/mcp_lifecycle.py --suites mongodb   # optional MongoDB 7.0/8.0 Collection Evidence suite
 ```
+
+`--suites mongodb` is an optional deterministic suite (not included in the
+default no-flag run so `make verify` and hosts without a MongoDB image stay
+unchanged). It exercises the full MongoDB Collection Evidence CLI and MCP
+lifecycle (`database-collection-evidence/v1`, catalog-only role, Canonical
+Extended JSON round-trip, view and timeseries collections, offline `inventory`
+vs live `verify` drift, `evidence_required` refresh commands, re-authoring and
+orphan removal, and redacted `tlsInsecure=true` refusal). When
+`--mongodb-admin-uri` or `AOCI_TEST_MONGODB_ADMIN_URI` is set it creates and
+drops an isolated database on that server (used by `full-confidence.yml`'s
+`mongodb-catalog` job across MongoDB 7.0 and 8.0); otherwise it starts and
+removes a disposable `--mongodb-image` Docker container.
 
 `--mysql-image mysql:5.7` runs the `database` suite against MySQL 5.7 with the
 same assertions. The frozen `repo-b` schema carries two statements 5.7 cannot
@@ -524,9 +537,12 @@ python3 scripts/blackbox/perf_scale.py --binary=build/aoci-<label> --label=<labe
 
 `hosttest.py` automates the setup and result collection around a real coding
 assistant session that acts as a regular user holding only the published `aoci`
-binary and its accompanying README. It is a release-cadence ladder contract
+binary and its accompanying README. It is a `manual` on-demand ladder contract
 (`hosttest` in `ladder.json`) because a person still opens a fresh host session
-in the prepared directory and performs any host-level approvals.
+in the prepared directory and performs any host-level approvals. Run it when
+changing Prompt templates, `AGENTS.md`, Guide output, the MCP protocol, host
+integrations, or budget policy, and on major/minor releases; it is optional for
+pure backend patches.
 
 1. **Prepare** an isolated repository copy, release kit (`<work>/<label>-kit/`),
    and bilingual task sheet (`--locale=en-US` or `zh-CN`) with the required
@@ -550,19 +566,19 @@ python3 scripts/blackbox/hosttest.py prepare \
 
 - `--host=claude` (default) prepares a standard isolated copy where the host
   restarts or reloads after `aoci init` writes `.mcp.json`.
-- `--host=agy` additionally generates a test-preparation workspace plugin at
-  `.agents/plugins/aoci/{plugin.json,mcp_config.json}` (with explicit
-  `--repo <isolated-repo>` and a short collision-resistant label-hashed server
-  name `aoci-ht-<6hex>` pointing at the staged kit binary) and tailors the
-  human-step instructions to opening a fresh Google Antigravity (AGY)
-  conversation in the isolated directory. Antigravity qualifies every MCP tool
-  name as `mcp_<server>_<tool>` and disables any tool exceeding 64 characters;
-  using `aoci-ht-<6hex>` (14 characters) keeps all nine AOCI MCP tools at
-  `<= 36` characters regardless of `--label` length, and `prepare` asserts that
-  every qualified tool name fits within 64 characters (refusing preparation if
-  any exceeds the limit). Google Antigravity (AGY) is simply one host supported
-  by this test harness, and those generated plugin files are harness
-  preparation artifacts, not an AOCI product feature.
+- `--host=agy` tailors the human-step instructions to opening a fresh Google
+  Antigravity (AGY) conversation in the isolated directory. For `v0.2.1+`
+  binaries that support `aoci init --agent antigravity`, `--scenario=first-build`
+  leaves plugin setup to the tested session (avoiding duplicate server entries
+  in `mcp_config.json`) and `--scenario=day2` cleans any stale
+  `.agents/plugins/aoci` before rebinding via `aoci init --agent antigravity`
+  and verifying `mcpServers.aoci`. Passing `--prestage-agy` (or running `day2`
+  against a pre-`v0.2.1` binary that rejects `--agent antigravity`) stages a
+  test-harness workspace plugin under
+  `.agents/plugins/aoci/{plugin.json,mcp_config.json}` with a short
+  collision-resistant server name `aoci-ht-<6hex>` (14 characters), keeping all
+  nine qualified `mcp_<server>_<tool>` names within Antigravity's 64-character
+  limit and refusing preparation if any exceeds it.
 - `--dir-name=<name>` places the isolated repository copy at `<work>/<name>`
   instead of `<work>/<label>`, while keeping `<work>/<label>-kit/`,
   `task-<label>.md`, and `report-<label>.md` named after `--label` (useful when
@@ -607,7 +623,8 @@ python3 scripts/blackbox/hosttest.py prepare \
   `.cursor/mcp.json`, `.vscode/mcp.json`, `.claude/settings.json`,
   `.codex/config.toml`, preserving unrelated user hooks and MCP servers),
   `prepare` rebinds ONLY the requested `--host` (`init --agent claude [--hooks]`
-  or AGY plugin), prints the list of files added/modified/removed by rebinding,
+  or `init --agent antigravity`, with automatic legacy fallback for pre-`v0.2.1`
+  binaries), prints the list of files added/modified/removed by rebinding,
   removes `*.backup.*` files, runs structured positive and negative path-leak
   self-checks across all known host config locations, and writes
   `<work>/<label>-kit/ledger-baseline.json` (with `byte_offset`, `line_count`,
@@ -642,7 +659,12 @@ predates `prepared_at` by more than 2 seconds all fail closed. It then copies
 `--repo` using the same git-visible + `.aoci/` rule into a disposable temporary
 directory before invoking `aoci verify --json` and `aoci check --json`, deleting
 the temporary copy afterwards (on CLI timeout, partial results are still written
-and marked `timed_out: true`). It stores `measured` and `reported` separately,
+and marked `timed_out: true`). From `verify --json`, it also records the
+deterministic budget summary already returned (`budget_mode`, `budget_status`,
+`budget_violations_count`, `high_importance_s_absent_percent`, and
+`e_scale_mismatched`) into `measured.verify` and `diff_from_previous` as
+observational facts without adding extra subprocesses or `--strict` gates. It
+stores `measured` and `reported` separately,
 records any conflict in `mismatches`, prints metric deltas when `--previous` is
 supplied, and supports `--strict` to exit non-zero on parse errors, mismatches,
 timeouts, or unaligned verification.
@@ -656,8 +678,9 @@ timeouts, or unaligned verification.
   removed: local branches, stashes, reflogs, git hooks, submodule URLs, and
   non-remote config come with it, and submodule working trees arrive empty.
 - Rebinding edits the copy: tracked host configs are rewritten,
-  `.aoci/config.json` records the Claude integration, and a source never
-  integrated with Claude also gets the `.gitignore` block and a moved Baseline.
+  `.aoci/config.json` records the selected host integration (Claude or
+  Antigravity), and a source never integrated with that host also gets the
+  `.gitignore` block and a moved Baseline.
 - The self-check resolves literal paths in the listed host-config files only;
   `~`/`$VAR` forms, colon-separated path lists, and other tools' config files
   are not covered.

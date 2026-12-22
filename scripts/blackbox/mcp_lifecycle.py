@@ -23,6 +23,12 @@ init→漂移→重对齐全程；repo-c 只到 aligned，不注入漂移，它�
                  大强连通簇); 团队批量显式抬到线上上限 200 后跑，
                  同一套件另行验证机器默认批量 20 装得进宿主窗口   (repo-c)
 
+  可选确定性轨 (通过 --suites 显式指定, 不计入默认无参数运行):
+    mongodb      MongoDB 集合证据全链: source(mongodb)→access→inspect→snapshot→
+                 accept→bootstrap→集合/视图/时序模板FRAS→索引/校验/新增/删除漂移→
+                 重对齐与孤儿移除→tlsInsecure 脱敏拒绝 (repo-a; 复用
+                 AOCI_TEST_MONGODB_ADMIN_URI 或拉起一次性 --mongodb-image 容器)
+
   模型轨 (真 agent 经 OpenCode/Zen 驱动, 统计性结果):
     establish    真模型从零建立全索引到 aligned                  (repo-a)
     dbauthor     真模型授权 5 张表 FRAS + ALTER 后重授权          (repo-b)
@@ -34,12 +40,13 @@ Usage:
   python3 scripts/blackbox/mcp_lifecycle.py --model opencode/deepseek-v4-pro \
       --suites establish --model-timeout 1800
   python3 scripts/blackbox/mcp_lifecycle.py --suites database --mysql-image mysql:5.7
+  python3 scripts/blackbox/mcp_lifecycle.py --suites mongodb
   python3 scripts/blackbox/mcp_lifecycle.py --compare results/A.json results/B.json
 
 Env:  AOCI_REPO / AOCI_BIN / AOCI_OPENCODE 覆盖仓库、二进制与 opencode 路径。
 Results: scripts/blackbox/results/<run>.json + artifacts/（gitignored）。
 """
-import argparse, atexit, base64, hashlib, json, os, re, shutil, socket, sqlite3, subprocess, sys, tempfile, time, traceback
+import argparse, atexit, base64, hashlib, json, os, re, shutil, socket, sqlite3, subprocess, sys, tempfile, time, traceback, urllib.parse
 
 # The suites print fixture output that may carry Chinese text; on a Windows
 # runner the console codec is cp1252, so print the report as UTF-8 regardless.
@@ -67,7 +74,9 @@ OPENCODE = os.environ.get("AOCI_OPENCODE", os.path.expanduser("~/.opencode/bin/o
 FIXTURES = os.path.join(_HERE, "fixtures")
 RESULTS_DEFAULT = os.path.join(_HERE, "results")
 D_SUITES = ["bringup", "incremental", "database", "governance", "scale"]
+OPT_SUITES = ["mongodb"]
 M_SUITES = ["establish", "dbauthor", "attest"]
+DEFAULT_MONGODB_IMAGE = "mongo:8.0.38@sha256:479e85ced54ffb8a40dade1dcde2da2a9ae858515b9415e9cc54bfb8f0575d01"
 
 PROMPT_ESTABLISH = (
     "Read AGENTS.md first. Establish complete AOCI cognition for THIS repository: "
@@ -269,7 +278,8 @@ def aligned(fx):
 
 
 TABLE_TAGS = {"customers": "EB5T", "products": "EB5T", "orders": "TB5T",
-              "order_items": "MB5T", "events": "LB5T", "shipments": "TB5T"}
+              "order_items": "MB5T", "events": "LB5T", "shipments": "TB5T",
+              "menu": "EB5T", "orders_view": "AB5T", "metrics": "HB5T", "audit_log": "LB5T"}
 
 
 def table_entry(table):
@@ -425,6 +435,229 @@ class MySQLBox:
 
     def stop(self):
         subprocess.run(["docker", "rm", "-fv", self.name], capture_output=True)
+
+
+# ---------------------------------------------------------------- mongodb
+MONGO_DOC_SENTINEL = "aoci-mongo-business-doc-sentinel-never-export"
+
+MONGO_SEED_JS = r"""
+const adminUri = process.env.AOCI_MONGO_ADMIN_URI;
+const dbName = process.env.AOCI_MONGO_DB;
+const readerPw = process.env.AOCI_MONGO_READER_PW;
+const sentinel = process.env.AOCI_MONGO_SENTINEL;
+const db = connect(adminUri).getSiblingDB(dbName);
+
+function must(res, label) {
+  if (!res || res.ok !== 1) {
+    throw new Error(label + ": " + JSON.stringify(res));
+  }
+}
+
+must(db.runCommand({ create: "menu" }), "create menu");
+db.getCollection("menu").insertOne({ secret_note: sentinel });
+db.getCollection("menu").createIndex(
+  { company: 1, service_date: -1 },
+  { name: "company_date", unique: true, collation: { locale: "en", strength: 2 } }
+);
+
+must(db.runCommand({
+  create: "orders",
+  validator: {
+    $jsonSchema: {
+      required: ["amount", "qty"],
+      properties: {
+        qty: { bsonType: "long", minimum: Long.fromNumber(1) },
+        amount: { bsonType: "decimal", maximum: Decimal128.fromString("99.9500") }
+      }
+    }
+  },
+  validationLevel: "strict",
+  validationAction: "error"
+}), "create orders");
+
+must(db.runCommand({
+  create: "orders_view",
+  viewOn: "orders",
+  pipeline: [{ $project: { amount: 1 } }]
+}), "create orders_view");
+
+must(db.runCommand({
+  create: "metrics",
+  timeseries: { timeField: "observed_at", metaField: "sensor" }
+}), "create metrics");
+
+must(db.runCommand({ create: "scratch_temp" }), "create scratch_temp");
+
+must(db.runCommand({
+  createRole: "catalogOnly",
+  privileges: [{
+    resource: { db: dbName, collection: "" },
+    actions: ["listCollections", "listIndexes"]
+  }],
+  roles: []
+}), "createRole");
+
+must(db.runCommand({
+  createUser: "reader",
+  pwd: readerPw,
+  roles: ["catalogOnly"]
+}), "createUser");
+"""
+
+MONGO_DRIFT_JS = r"""
+const adminUri = process.env.AOCI_MONGO_ADMIN_URI;
+const dbName = process.env.AOCI_MONGO_DB;
+const db = connect(adminUri).getSiblingDB(dbName);
+
+function must(res, label) {
+  if (!res || res.ok !== 1) {
+    throw new Error(label + ": " + JSON.stringify(res));
+  }
+}
+
+db.getCollection("menu").createIndex({ status: 1 }, { name: "status_1" });
+must(db.runCommand({ collMod: "orders", validationAction: "warn" }), "collMod orders");
+must(db.runCommand({ create: "audit_log" }), "create audit_log");
+if (!db.getCollection("orders_view").drop()) {
+  throw new Error("drop orders_view returned false");
+}
+"""
+
+MONGO_DROP_DB_JS = r"""
+const adminUri = process.env.AOCI_MONGO_ADMIN_URI;
+const dbName = process.env.AOCI_MONGO_DB;
+connect(adminUri).getSiblingDB(dbName).dropDatabase();
+"""
+
+
+class MongoBox:
+    """Runs MongoDB lifecycle fixtures against either an existing admin URI
+    (e.g. CI's `services.mongodb`) or a disposable local Docker container.
+
+    Credentials are passed only via child environment variables, never CLI args.
+    """
+
+    def __init__(self, image, run_id, admin_uri=""):
+        self.image = image
+        self.external_admin_uri = (admin_uri or "").strip()
+        clean_id = re.sub(r"[^a-z0-9]+", "_", run_id.lower()).strip("_") or "run"
+        self.name = f"aoci-lc-mongo-{run_id}"
+        self.db = f"aoci_lc_{clean_id}_{os.getpid()}"
+        self.admin_user = "lcadmin"
+        self.admin_pw = "aoci-lc-mongo-admin-pw"
+        self.reader_pw = "aoci-lc-mongo-reader-secret-pw"
+        self.port = None
+        self.server_version = ""
+        self._container_started = False
+
+    def _effective_admin_uri(self, in_container=False):
+        if self.external_admin_uri:
+            return self.external_admin_uri
+        host_port = "127.0.0.1:27017" if in_container else f"127.0.0.1:{self.port}"
+        return f"mongodb://{self.admin_user}:{self.admin_pw}@{host_port}/?directConnection=true"
+
+    def reader_dsn(self):
+        if self.external_admin_uri:
+            parts = urllib.parse.urlsplit(self.external_admin_uri)
+            host = parts.hostname or "127.0.0.1"
+            port = parts.port or 27017
+            q = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
+            q["authSource"] = [self.db]
+            q["directConnection"] = ["true"]
+            netloc = f"reader:{urllib.parse.quote(self.reader_pw, safe='')}@{host}:{port}"
+            return urllib.parse.urlunsplit((parts.scheme or "mongodb", netloc, "/", urllib.parse.urlencode(q, doseq=True), ""))
+        return (
+            f"mongodb://reader:{urllib.parse.quote(self.reader_pw, safe='')}@127.0.0.1:{self.port}/"
+            f"?authSource={self.db}&directConnection=true"
+        )
+
+    def _run_mongosh(self, js_script, timeout=60):
+        env_vars = {
+            "AOCI_MONGO_ADMIN_URI": self._effective_admin_uri(in_container=self._container_started),
+            "AOCI_MONGO_DB": self.db,
+            "AOCI_MONGO_READER_PW": self.reader_pw,
+            "AOCI_MONGO_SENTINEL": MONGO_DOC_SENTINEL,
+        }
+        if self._container_started:
+            cmd = ["docker", "exec", "-i"]
+            for k in env_vars:
+                cmd.extend(["-e", k])
+            cmd.extend([self.name, "mongosh", "--quiet", "--nodb"])
+            env = dict(os.environ, **env_vars)
+        elif shutil.which("mongosh"):
+            cmd = ["mongosh", "--quiet", "--nodb"]
+            env = dict(os.environ, **env_vars)
+        else:
+            cmd = ["docker", "run", "--rm", "-i", "--network", "host"]
+            for k in env_vars:
+                cmd.extend(["-e", k])
+            cmd.extend([self.image, "mongosh", "--quiet", "--nodb"])
+            env = dict(os.environ, **env_vars)
+        return subprocess.run(
+            cmd, input=js_script, env=env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=timeout,
+        )
+
+    def probe_version(self):
+        r = self._run_mongosh(
+            'const info = connect(process.env.AOCI_MONGO_ADMIN_URI).adminCommand({buildInfo: 1});\n'
+            'if (!info || info.ok !== 1 || !info.version) { throw new Error("buildInfo failed"); }\n'
+            'print("VERSION=" + info.version);\n'
+        )
+        m = re.search(r"VERSION=([0-9]+\.[0-9]+\.[0-9]+[^\s]*)", r.stdout or "")
+        if r.returncode != 0 or not m:
+            raise RuntimeError(f"mongodb version probe failed: {(r.stdout or '')[:120]} {(r.stderr or '')[:160]}")
+        self.server_version = m.group(1)
+
+    def start(self, timeout=120):
+        if self.external_admin_uri:
+            self.probe_version()
+            return self
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        subprocess.run(["docker", "rm", "-fv", self.name], capture_output=True)
+        env = dict(os.environ, MONGO_INITDB_ROOT_USERNAME=self.admin_user, MONGO_INITDB_ROOT_PASSWORD=self.admin_pw)
+        r = subprocess.run(
+            ["docker", "run", "-d", "--rm", "--name", self.name,
+             "-e", "MONGO_INITDB_ROOT_USERNAME", "-e", "MONGO_INITDB_ROOT_PASSWORD",
+             "-p", f"127.0.0.1:{self.port}:27017", self.image],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if r.returncode != 0:
+            raise RuntimeError(f"docker run mongodb failed: {r.stderr[:300]}")
+        self._container_started = True
+        deadline = time.time() + timeout
+        last_err = ""
+        while time.time() < deadline:
+            try:
+                self.probe_version()
+                return self
+            except Exception as exc:
+                last_err = str(exc)
+            time.sleep(1.5)
+        self.stop()
+        raise RuntimeError(f"mongodb readiness timeout: {last_err[:200]}")
+
+    def seed(self):
+        r = self._run_mongosh(MONGO_SEED_JS)
+        if r.returncode != 0:
+            raise RuntimeError(f"mongodb seed failed: {(r.stdout or '')[:200]} {(r.stderr or '')[:200]}")
+
+    def apply_drift(self):
+        r = self._run_mongosh(MONGO_DRIFT_JS)
+        if r.returncode != 0:
+            raise RuntimeError(f"mongodb drift failed: {(r.stdout or '')[:200]} {(r.stderr or '')[:200]}")
+
+    def stop(self):
+        if self._container_started:
+            subprocess.run(["docker", "rm", "-fv", self.name], capture_output=True)
+            self._container_started = False
+        elif self.external_admin_uri:
+            try:
+                self._run_mongosh(MONGO_DROP_DB_JS, timeout=30)
+            except Exception:
+                pass
 
 
 # ---------------------------------------------------------------- ledger metrics
@@ -1370,6 +1603,282 @@ def suite_database(rep, work, image, run_id, keep_box=False):
             box.stop()
 
 
+def suite_mongodb(rep, work, image, admin_uri, run_id):
+    """Out-of-process MongoDB Collection Evidence CLI + MCP lifecycle suite."""
+    g = "mongodb"
+    fx = deploy("a", work, "mongo")
+    init_and_scan(fx)
+    ok, rounds, detail = author_all(fx)
+    al, _ = aligned(fx)
+    rep.rec(g, "code-side-establish", "PASS" if ok and al else "FAIL", detail, rounds=rounds)
+    if not (ok and al):
+        return
+
+    env_key = "AOCI_DB_MONGO_URI"
+    prev_env = os.environ.get(env_key)
+    box = MongoBox(image, run_id, admin_uri=admin_uri).start()
+    try:
+        box.seed()
+        rc, v, out, errs = cli(
+            fx, "database", "source", "add",
+            "--source-id", "catalog",
+            "--engine", "mongodb",
+            "--database-name", box.db,
+            "--namespace", box.db,
+            "--exclude-table", "*_temp",
+            "--credential-env", env_key,
+        )
+        rep.rec(g, "source-add", "PASS" if rc == 0 else "FAIL", errs[:120])
+
+        os.environ.pop(env_key, None)
+        rc, v, out, errs = cli(fx, "database", "source", "access", "--source", "catalog", expect_ok=False)
+        ok_missing = (
+            rc == 0
+            and v.get("status") == "action_required"
+            and v.get("credential_saved") is False
+            and v.get("network_accessed") in (False, None)
+        )
+        rep.rec(g, "access-missing-env-action-required", "PASS" if ok_missing else "FAIL",
+                f"status={v.get('status')}")
+
+        os.environ[env_key] = box.reader_dsn()
+        rc1, _, _, _ = cli(fx, "database", "source", "access", "--source", "catalog", expect_ok=False)
+        rc2, inv, out2, errs2 = cli(fx, "database", "source", "inspect", "--source", "catalog", expect_ok=False)
+        ok_inspect = (
+            rc1 == 0 and rc2 == 0
+            and inv.get("visible_tables") == 4
+            and inv.get("business_data_read") is False
+        )
+        rep.rec(g, "access+inspect", "PASS" if ok_inspect else "FAIL",
+                f"rc={rc1},{rc2} visible={inv.get('visible_tables')} biz={inv.get('business_data_read')}")
+
+        rc, v, out, errs = cli(fx, "database", "snapshot", "--source", "catalog")
+        snap_sha = v.get("source_snapshot_sha256") or ""
+        ev_root = os.path.join(fx, ".aoci", "database", "evidence", "catalog")
+        snap_doc = {}
+        snap_path = os.path.join(ev_root, "snapshot.json")
+        if os.path.isfile(snap_path):
+            with open(snap_path, encoding="utf-8") as fh:
+                snap_doc = json.load(fh)
+        ev_ver = snap_doc.get("evidence_version") or ""
+        coll_dir = os.path.join(ev_root, "collections")
+        coll_files = sorted(os.listdir(coll_dir)) if os.path.isdir(coll_dir) else []
+        coll_blob = ""
+        for fn in coll_files:
+            with open(os.path.join(coll_dir, fn), encoding="utf-8", errors="replace") as fh:
+                coll_blob += fh.read()
+        ok_snap = (
+            rc == 0 and bool(snap_sha)
+            and ev_ver == "database-collection-evidence/v1"
+            and len(coll_files) == 4
+            and '"$numberLong": "1"' in coll_blob
+            and '"$numberDecimal": "99.9500"' in coll_blob
+            and MONGO_DOC_SENTINEL not in coll_blob
+            and box.reader_pw not in coll_blob
+            and "scratch_temp" not in coll_blob
+        )
+        rep.rec(g, "snapshot-collection-evidence", "PASS" if ok_snap else "FAIL",
+                f"server={box.server_version} ver={ev_ver} files={len(coll_files)}")
+
+        rc, v, out, errs = cli(fx, "database", "baseline", "accept", "--source", "catalog",
+                               "--snapshot-sha", snap_sha, expect_ok=False)
+        vol = os.path.exists(os.path.join(fx, "aoci.database.txt"))
+        if rc == 0 and not vol:
+            cli(fx, "database", "cognition", "bootstrap", expect_ok=False)
+            vol = os.path.exists(os.path.join(fx, "aoci.database.txt"))
+        rep.rec(g, "baseline-accept+bootstrap", "PASS" if rc == 0 and vol else "FAIL",
+                (out + errs)[:150] if not vol else "")
+
+        rc, v, out, errs = cli(fx, "database", "cognition", "status", expect_ok=False)
+        blob = json.dumps(v) if v else out
+        expected_refs = [f"database://catalog/{box.db}/{n}" for n in ("menu", "orders", "orders_view", "metrics")]
+        ok_status = all(r in blob for r in expected_refs) and "scratch_temp" not in blob
+        rep.rec(g, "cognition-status-collections", "PASS" if ok_status else "FAIL",
+                f"matched={sum(1 for r in expected_refs if r in blob)}/4")
+
+        s = Session(fx)
+        authored_refs = []
+        seen_refs = set()
+        dup_refs = []
+        max_maintain_bytes = 0
+        rounds = 0
+        st = ""
+        while rounds < 10:
+            m, t, _ = maintain(s)
+            max_maintain_bytes = max(max_maintain_bytes, len(t.encode("utf-8")))
+            dbc = [c for c in (m.get("candidates") or [])
+                   if c.get("domain") == "database" or str(c.get("object_ref", "")).startswith("database://")]
+            if not dbc:
+                break
+            rounds += 1
+            bid = dbc[0].get("batch_id") or (m.get("database_plan") or {}).get("batch_id")
+            entries = []
+            for c in dbc:
+                ref = c["object_ref"]
+                authored_refs.append(ref)
+                if ref in seen_refs:
+                    dup_refs.append(ref)
+                seen_refs.add(ref)
+                coll = str(ref).rsplit("/", 1)[-1] or "collection"
+                entries.append({"object_ref": ref, "candidate_id": c["candidate_id"],
+                                "new_entry": table_entry(coll)})
+            if dup_refs:
+                break
+            tw, _ = text_of(s.call("aoci_update_entry", {"batch_id": bid, "entries": entries}, timeout=300))
+            st = jload(tw).get("status")
+            if st != "applied":
+                break
+        s.close()
+        ok_db_cands = (
+            not dup_refs and len(authored_refs) == 4 and len(seen_refs) == 4
+            and max_maintain_bytes <= 24576
+        )
+        rep.rec(g, "db-candidates", "PASS" if ok_db_cands else "FAIL",
+                f"total={len(authored_refs)} unique={len(seen_refs)} rounds={rounds} peak={max_maintain_bytes}"
+                + (f" dups={dup_refs}" if dup_refs else ""))
+        al, _ = aligned(fx)
+        rep.rec(g, "template-collection-fras", "PASS" if st == "applied" and al else "FAIL", f"status={st}")
+
+        s = Session(fx)
+        m, t, _ = maintain(s)
+        s.close()
+        items = ((m.get("governance") or {}).get("database_cognition") or {}).get("items") or []
+        cur_items = [i for i in items if i.get("state") == "cognition_current"]
+        summ = ((m.get("governance") or {}).get("database_cognition") or {}).get("summary") or {}
+        folded = len(cur_items) == 0 and summ.get("current", 0) >= 4
+        rep.rec(g, "current-items-fold-out-of-maintain-transport", "PASS" if folded else "FAIL",
+                f"current_items={len(cur_items)} summary.current={summ.get('current')}")
+
+        # Live drift: menu (+index), orders (validator), +audit_log, -orders_view, metrics unchanged.
+        box.apply_drift()
+        rc, v, out, errs = cli(fx, "database", "inventory", "--source", "catalog", expect_ok=False)
+        pre_blob = json.dumps(v) if v else out
+        ok_inv = ("audit_log" not in pre_blob) and ("orders_view" in pre_blob)
+        rep.rec(g, "inventory-offline-no-drift-before-snapshot", "PASS" if ok_inv else "FAIL")
+
+        rc, v, out, errs = cli(fx, "database", "verify", "--source", "catalog", expect_ok=False)
+        drift_items = {
+            str(it.get("object_ref", "")).rsplit("/", 1)[-1]: it
+            for it in (v.get("items") or []) if isinstance(it, dict)
+        }
+        ok_drift = (
+            (drift_items.get("menu") or {}).get("status") == "changed"
+            and (drift_items.get("menu") or {}).get("changed_components") == ["indexes"]
+            and (drift_items.get("orders") or {}).get("status") == "changed"
+            and (drift_items.get("orders") or {}).get("changed_components") == ["validator"]
+            and (drift_items.get("audit_log") or {}).get("status") == "new"
+            and (drift_items.get("orders_view") or {}).get("status") == "removed"
+            and (drift_items.get("metrics") or {}).get("status") == "unchanged"
+        )
+        rep.rec(g, "verify-detects-collection-drift", "PASS" if ok_drift else "FAIL",
+                json.dumps({k: (val.get("status"), val.get("changed_components")) for k, val in sorted(drift_items.items())})[:180])
+
+        rc, v, out, errs = cli(fx, "database", "snapshot", "--source", "catalog")
+        new_sha = v.get("source_snapshot_sha256") or ""
+        rep.rec(g, "post-drift-snapshot", "PASS" if rc == 0 and bool(new_sha) and new_sha != snap_sha else "FAIL")
+
+        s = Session(fx)
+        m, t, _ = maintain(s)
+        s.close()
+        gv = m.get("governance") or {}
+        codes = {f.get("code") for f in (gv.get("findings") or m.get("findings") or [])}
+        ok_stale = m.get("result") == "evidence_required" and "database_evidence_baseline_stale" in codes
+        rep.rec(g, "stale-baseline-stops-authoring", "PASS" if ok_stale else "FAIL",
+                f"result={m.get('result')} codes={sorted(codes)[:3]}")
+
+        cmds = m.get("next_commands") or []
+        chain = (
+            len(cmds) == 2
+            and "database snapshot" in cmds[0]
+            and "database baseline accept" in cmds[1]
+            and "{snapshot_sha}" in cmds[1]
+            and all(c.startswith(("'", '"')) for c in cmds)
+        )
+        rep.rec(g, "evidence-required-carries-refresh-commands", "PASS" if chain else "FAIL", f"cmds={cmds}"[:160])
+
+        if chain:
+            filled = cmds[1].replace("{source}", "catalog").replace("{snapshot_sha}", new_sha)
+            proc = subprocess.run(filled, shell=True, cwd=fx, capture_output=True, text=True, timeout=120)
+            rc, out, errs = proc.returncode, proc.stdout, proc.stderr
+        else:
+            rc, v, out, errs = cli(fx, "database", "baseline", "accept", "--source", "catalog",
+                                   "--snapshot-sha", new_sha, expect_ok=False)
+        rep.rec(g, "accept-new-snapshot", "PASS" if rc == 0 else "FAIL", (out + errs)[:120] if rc else "")
+
+        s = Session(fx)
+        reauthored_refs = []
+        reauthor_seen = set()
+        reauthor_dups = []
+        removed_orphans = []
+        reauthor_peak = 0
+        reauthor_rounds = 0
+        st = ""
+        while reauthor_rounds < 10:
+            m, t, _ = maintain(s)
+            reauthor_peak = max(reauthor_peak, len(t.encode("utf-8")))
+            dbc = [c for c in (m.get("candidates") or []) if str(c.get("object_ref", "")).startswith("database://")]
+            orphans = [o for o in (m.get("orphan_remove_candidates") or [])
+                       if (isinstance(o, str) and o.startswith("database://"))
+                       or (isinstance(o, dict) and str(o.get("object_ref") or o.get("path") or "").startswith("database://"))]
+            if not dbc and not orphans:
+                break
+            reauthor_rounds += 1
+            if dbc:
+                bid = dbc[0].get("batch_id") or (m.get("database_plan") or {}).get("batch_id")
+                entries = []
+                for c in dbc:
+                    ref = c["object_ref"]
+                    reauthored_refs.append(ref)
+                    if ref in reauthor_seen:
+                        reauthor_dups.append(ref)
+                    reauthor_seen.add(ref)
+                    coll = str(ref).rsplit("/", 1)[-1]
+                    entries.append({"object_ref": ref, "candidate_id": c["candidate_id"],
+                                    "new_entry": table_entry(coll)})
+                if reauthor_dups:
+                    break
+                tw, _ = text_of(s.call("aoci_update_entry", {"batch_id": bid, "entries": entries}, timeout=300))
+                st = jload(tw).get("status")
+                if st != "applied":
+                    break
+                continue
+            for o in orphans:
+                p = o if isinstance(o, str) else (o.get("object_ref") or o.get("path") or "")
+                tr, is_err = text_of(s.call("aoci_remove_entry", {"path": p}, timeout=120))
+                if not is_err:
+                    removed_orphans.append(p)
+        s.close()
+        al, v_final = aligned(fx)
+        db_count = (v_final.get("governance") or {}).get("database_entry_count")
+        db_vol_text = open(os.path.join(fx, "aoci.database.txt"), encoding="utf-8").read()
+        ok_realign = (
+            not reauthor_dups
+            and len(reauthored_refs) == 3 and len(reauthor_seen) == 3
+            and len(removed_orphans) == 1 and removed_orphans[0].endswith("/orders_view")
+            and "orders_view" not in db_vol_text
+            and "audit_log" in db_vol_text
+            and reauthor_peak <= 24576
+            and st == "applied" and al and db_count == 4
+        )
+        rep.rec(g, "post-drift-reauthor-and-orphan-remove", "PASS" if ok_realign else "FAIL",
+                f"reauthored={len(reauthored_refs)} orphans={len(removed_orphans)} db_entries={db_count} peak={reauthor_peak} aligned={al}")
+
+        # TLS-disabling URI must fail closed without leaking password or breaking aligned Baseline.
+        os.environ[env_key] = box.reader_dsn() + "&tlsInsecure=true"
+        rc_tls, v_tls, out_tls, err_tls = cli(fx, "database", "verify", "--source", "catalog", expect_ok=False)
+        combined_tls = f"{out_tls}\n{err_tls}"
+        al_after, _ = aligned(fx)
+        ok_tls = rc_tls != 0 and box.reader_pw not in combined_tls and al_after
+        rep.rec(g, "tls-insecure-refused-redacted", "PASS" if ok_tls else "FAIL",
+                f"rc={rc_tls} leaked={box.reader_pw in combined_tls} aligned={al_after}")
+    finally:
+        if prev_env is None:
+            os.environ.pop(env_key, None)
+        else:
+            os.environ[env_key] = prev_env
+        box.stop()
+
+
 # repo-c 的冻结身份 —— 场景断言以此为基准。夹具被误改时立刻失败, 而不是静默跑偏。
 SCALE_FIXTURE_FILES = 453
 SCALE_BATCH_LIMIT = 200
@@ -2209,9 +2718,12 @@ def compare(pa, pb):
 def main():
     ap = argparse.ArgumentParser(description="AOCI lifecycle harness over frozen fixtures")
     ap.add_argument("--model", action="append", default=[], help="opencode/<model>; repeatable")
-    ap.add_argument("--suites", default="", help=f"comma list from {D_SUITES + M_SUITES}; default: all applicable")
+    ap.add_argument("--suites", default="", help=f"comma list from {D_SUITES + OPT_SUITES + M_SUITES}; default: all applicable")
     ap.add_argument("--results-dir", default=RESULTS_DEFAULT)
     ap.add_argument("--mysql-image", default="mysql:8.4")
+    ap.add_argument("--mongodb-image", default=DEFAULT_MONGODB_IMAGE)
+    ap.add_argument("--mongodb-admin-uri", default=os.environ.get("AOCI_TEST_MONGODB_ADMIN_URI", ""),
+                    help="existing MongoDB admin URI (default: AOCI_TEST_MONGODB_ADMIN_URI); if unset, starts a disposable Docker container")
     ap.add_argument("--model-timeout", type=int, default=2400)
     ap.add_argument("--keep-work", action="store_true")
     ap.add_argument("--compare", nargs=2, metavar=("A.json", "B.json"))
@@ -2225,7 +2737,7 @@ def main():
                           capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
     suites = [s.strip() for s in args.suites.split(",") if s.strip()] or \
              (D_SUITES + (M_SUITES if args.model else []))
-    bad = [s for s in suites if s not in D_SUITES + M_SUITES]
+    bad = [s for s in suites if s not in D_SUITES + OPT_SUITES + M_SUITES]
     if bad:
         print(f"unknown suites: {bad}", file=sys.stderr)
         return 2
@@ -2234,6 +2746,7 @@ def main():
     rep = Report(run_id, args.results_dir,
                  {"run_id": run_id, "mcp_version": desc, "bin": BIN, "models": args.model,
                   "suites": suites, "mysql_image": args.mysql_image,
+                  "mongodb_image": args.mongodb_image,
                   "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     print(f"run {run_id} | mcp {desc} | suites {suites} | models {args.model or '-'} | work {work}")
     try:
@@ -2245,6 +2758,8 @@ def main():
                     suite_incremental(rep, work)
                 elif s == "database":
                     suite_database(rep, work, args.mysql_image, run_id)
+                elif s == "mongodb":
+                    suite_mongodb(rep, work, args.mongodb_image, args.mongodb_admin_uri, run_id)
                 elif s == "governance":
                     suite_governance(rep, work)
                 elif s == "scale":

@@ -120,8 +120,14 @@ def _init_sample_repo(repo_dir, commit_host_configs=False):
         (repo_dir / ".mcp.json").write_text(json.dumps(mcp_payload, indent=2) + "\n", encoding="utf-8")
 
 
-def _make_day2_init_runner(recorded_cmds=None, leak_source=None, fail_init=False, create_backup=False):
-    """Fake runner that delegates git to real git and simulates `aoci --repo X init --agent claude [--hooks]`."""
+def _make_day2_init_runner(
+    recorded_cmds=None,
+    leak_source=None,
+    fail_init=False,
+    create_backup=False,
+    legacy_no_antigravity=False,
+):
+    """Fake runner that delegates git to real git and simulates `aoci --repo X init --agent <claude|antigravity> [--hooks]`."""
     def runner(cmd, cwd=None, timeout=hosttest.DEFAULT_COMMAND_TIMEOUT_SECONDS):
         if recorded_cmds is not None:
             recorded_cmds.append((list(cmd), timeout))
@@ -161,6 +167,29 @@ def _make_day2_init_runner(recorded_cmds=None, leak_source=None, fail_init=False
                     settings_path.write_text(json.dumps(sdoc, indent=2) + "\n", encoding="utf-8")
                     if create_backup:
                         (repo_dir / ".claude" / "settings.json.backup.20261203.deadbeef").write_text("backup\n", encoding="utf-8")
+                return 0, "ok\n", ""
+            if agent == "antigravity":
+                if legacy_no_antigravity:
+                    return 3, "", 'Error: unknown Agent "antigravity" (available: claude, codex, cursor)'
+                plugin_dir = repo_dir / ".agents" / "plugins" / "aoci"
+                plugin_dir.mkdir(parents=True, exist_ok=True)
+                (plugin_dir / "plugin.json").write_text(
+                    json.dumps({"name": "aoci", "description": "AOCI workspace plugin"}, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                (plugin_dir / "mcp_config.json").write_text(
+                    json.dumps({
+                        "mcpServers": {
+                            "aoci": {
+                                "command": kit_bin,
+                                "args": ["--repo", bound_repo, "mcp"],
+                            }
+                        }
+                    }, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                if create_backup:
+                    (plugin_dir / "mcp_config.json.backup.20261203.deadbeef").write_text("backup\n", encoding="utf-8")
                 return 0, "ok\n", ""
             raise AssertionError(f"unexpected init agent in day2: {agent}")
         raise AssertionError(f"unexpected command: {cmd}")
@@ -1022,15 +1051,18 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
 
             a = hosttest.prepare_hosttest(
                 source=str(source), label="run_a_b", binary=str(fake_bin),
-                readme=str(fake_readme), scenario="first-build", work=str(root / "work"), host="agy",
+                readme=str(fake_readme), scenario="first-build", work=str(root / "work"),
+                host="agy", prestage_agy=True,
             )
             b = hosttest.prepare_hosttest(
                 source=str(source), label="run-a-b", binary=str(fake_bin),
-                readme=str(fake_readme), scenario="first-build", work=str(root / "work"), host="agy",
+                readme=str(fake_readme), scenario="first-build", work=str(root / "work"),
+                host="agy", prestage_agy=True,
             )
             self.assertNotEqual(a["agy_plugin"]["server_name"], b["agy_plugin"]["server_name"])
             for info in (a, b):
                 srv = info["agy_plugin"]["server_name"]
+                self.assertEqual(info["agy_plugin"]["mode"], "prestaged")
                 self.assertRegex(srv, r"^aoci-ht-[0-9a-f]{6}$")
                 for tool in hosttest.AOCI_MCP_TOOL_NAMES:
                     self.assertLessEqual(len(f"mcp_{srv}_{tool}"), hosttest.AGY_MCP_TOOL_NAME_MAX_CHARS)
@@ -1053,6 +1085,7 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
                 scenario="first-build",
                 work=str(root / "work"),
                 host="agy",
+                prestage_agy=True,
             )
             srv = info["agy_plugin"]["server_name"]
             self.assertRegex(srv, r"^aoci-ht-[0-9a-f]{6}$")
@@ -1086,9 +1119,100 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError) as prep_ctx:
                     hosttest.prepare_hosttest(
                         source=str(source), label="too-long-test", binary=str(fake_bin),
-                        readme=str(fake_readme), scenario="first-build", work=str(root / "work"), host="agy",
+                        readme=str(fake_readme), scenario="first-build", work=str(root / "work"),
+                        host="agy", prestage_agy=True,
                     )
             self.assertIn("64", str(prep_ctx.exception))
+
+    def test_agy_first_build_skips_prestaging_and_day2_uses_native_init_with_legacy_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src-repo"
+            _init_sample_repo(source)
+            # Commit a stale AGY plugin pointing at source to prove day2 cleans and rebinds it.
+            stale_plugin = source / ".agents" / "plugins" / "aoci"
+            stale_plugin.mkdir(parents=True)
+            (stale_plugin / "plugin.json").write_text('{"name":"aoci-ht-old123"}\n', encoding="utf-8")
+            (stale_plugin / "mcp_config.json").write_text(
+                json.dumps({
+                    "mcpServers": {
+                        "aoci-ht-old123": {
+                            "command": "/old/bin/aoci",
+                            "args": ["--repo", str(source.resolve()), "mcp"],
+                        }
+                    }
+                }) + "\n",
+                encoding="utf-8",
+            )
+            _git(source, "add", "-A")
+            _git(source, "commit", "-m", "add stale agy plugin")
+
+            fake_bin = root / "aoci"
+            fake_bin.write_text("bin", encoding="utf-8")
+            fake_readme = root / "README.md"
+            fake_readme.write_text("readme", encoding="utf-8")
+            work = root / "work"
+
+            # 1) first-build + host=agy does NOT pre-stage .agents/plugins/aoci/ by default.
+            for locale, forbidden_bullet in (
+                ("zh-CN", "测试准备脚本已在工作区预置"),
+                ("en-US", "Pre-staged Google Antigravity"),
+            ):
+                fb = hosttest.prepare_hosttest(
+                    source=str(source), label=f"agy-fb-{locale.lower()}", binary=str(fake_bin),
+                    readme=str(fake_readme), scenario="first-build", work=str(work),
+                    locale=locale, host="agy",
+                )
+                self.assertIsNone(fb["agy_plugin"])
+                self.assertFalse((pathlib.Path(fb["repo_dir"]) / ".agents" / "plugins" / "aoci").exists())
+                task_text = pathlib.Path(fb["task_path"]).read_text(encoding="utf-8")
+                self.assertNotIn(forbidden_bullet, task_text)
+
+            # 2) day2 + host=agy invokes `init --agent antigravity`, cleans old plugin & backups, verifies `aoci`.
+            cmds = []
+            d2 = hosttest.prepare_hosttest(
+                source=str(source), label="agy-d2-native", binary=str(fake_bin),
+                readme=str(fake_readme), scenario="day2", work=str(work),
+                locale="en-US", host="agy",
+                runner=_make_day2_init_runner(recorded_cmds=cmds, create_backup=True),
+            )
+            init_cmds = [c for c, _ in cmds if "init" in c]
+            self.assertEqual(len(init_cmds), 1)
+            self.assertIn("--agent", init_cmds[0])
+            self.assertEqual(init_cmds[0][init_cmds[0].index("--agent") + 1], "antigravity")
+            self.assertEqual(d2["agy_plugin"]["server_name"], "aoci")
+            self.assertEqual(d2["agy_plugin"]["mode"], "native")
+            self.assertIn("removed:.agents/plugins/aoci", d2["rebound_host_configs"])
+            self.assertIn("init:antigravity", d2["rebound_host_configs"])
+            plugin_dir = pathlib.Path(d2["repo_dir"]) / ".agents" / "plugins" / "aoci"
+            self.assertEqual(list(plugin_dir.glob("*.backup.*")), [])
+            cfg = json.loads((plugin_dir / "mcp_config.json").read_text(encoding="utf-8"))
+            self.assertEqual(list(cfg["mcpServers"].keys()), ["aoci"])
+            d2_task = pathlib.Path(d2["task_path"]).read_text(encoding="utf-8")
+            self.assertIn("rebound for this isolated directory", d2_task)
+            self.assertNotIn("Pre-staged Google Antigravity", d2_task)
+
+            # 3) day2 + host=agy with a legacy pre-v0.2.1 binary falls back to staged plugin.
+            d2_legacy = hosttest.prepare_hosttest(
+                source=str(source), label="agy-d2-legacy", binary=str(fake_bin),
+                readme=str(fake_readme), scenario="day2", work=str(work),
+                locale="zh-CN", host="agy",
+                runner=_make_day2_init_runner(legacy_no_antigravity=True),
+            )
+            self.assertEqual(d2_legacy["agy_plugin"]["mode"], "prestaged")
+            self.assertRegex(d2_legacy["agy_plugin"]["server_name"], r"^aoci-ht-[0-9a-f]{6}$")
+            self.assertIn("staged:agy-plugin(legacy-fallback)", d2_legacy["rebound_host_configs"])
+            legacy_task = pathlib.Path(d2_legacy["task_path"]).read_text(encoding="utf-8")
+            self.assertIn("测试准备脚本已在工作区预置", legacy_task)
+
+            # 4) day2 + host=agy MUST NOT silently fall back on non-legacy init errors.
+            with self.assertRaises(RuntimeError) as ctx_err:
+                hosttest.prepare_hosttest(
+                    source=str(source), label="agy-d2-fail", binary=str(fake_bin),
+                    readme=str(fake_readme), scenario="day2", work=str(work),
+                    host="agy", runner=_make_day2_init_runner(fail_init=True),
+                )
+            self.assertIn("simulated init failure", str(ctx_err.exception))
 
 
 class HosttestCollectTests(unittest.TestCase):
@@ -1146,7 +1270,14 @@ class HosttestCollectTests(unittest.TestCase):
                 "code_source_count": 42,
                 "code_entry_count": 40,
                 "database_entry_count": 5,
-                "budget": {"whole_index_tokens": 9000},
+                "budget": {
+                    "version": "cognition-budget-policy/v2",
+                    "mode": "enforce",
+                    "status": "healthy",
+                    "whole_index_tokens": 9000,
+                    "violations": [],
+                    "high_importance_s_absent_percent": 5,
+                },
             },
             "e_scale": {"checked": 40, "mismatched": 0},
         }
@@ -1351,7 +1482,18 @@ class HosttestCollectTests(unittest.TestCase):
                 "version": "hosttest-summary/v1",
                 "measured": {
                     "ledger": {"maintain_rounds": 5, "update_batches": 5, "update_batches_applied": 4, "update_batches_repair": 1},
-                    "verify": {"governance_aligned": True, "total_entry_count": 40, "code_entry_count": 40, "database_entry_count": 0, "volume_count": 2},
+                    "verify": {
+                        "governance_aligned": True,
+                        "total_entry_count": 40,
+                        "code_entry_count": 40,
+                        "database_entry_count": 0,
+                        "volume_count": 2,
+                        "budget_mode": "observe",
+                        "budget_status": "warning",
+                        "budget_violations_count": 2,
+                        "high_importance_s_absent_percent": 12,
+                        "e_scale_mismatched": 1,
+                    },
                     "check": {"ok": True},
                 },
                 "reported": {"frictions": [{}, {}], "human_interventions": ["a"]},
@@ -1364,6 +1506,7 @@ class HosttestCollectTests(unittest.TestCase):
                 runner=self._fake_runner(self._sample_verify(True), self._sample_check(True)),
             )
             led = summary["measured"]["ledger"]
+            ver = summary["measured"]["verify"]
             self.assertEqual(led["maintain_calls"], 3)
             self.assertEqual(led["maintain_distinct_batches"], 2)
             self.assertEqual(led["update_batches_applied"], 2)
@@ -1373,8 +1516,18 @@ class HosttestCollectTests(unittest.TestCase):
             self.assertEqual(led["agent_events_from"], "2026-12-01T10:01:00Z")
             self.assertEqual(led["overview"]["last_chain_chunks"], 2)
             self.assertEqual(led["overview"]["attestation_result"], "pass")
+            self.assertEqual(ver["budget_mode"], "enforce")
+            self.assertEqual(ver["budget_status"], "healthy")
+            self.assertEqual(ver["budget_violations_count"], 0)
+            self.assertEqual(ver["high_importance_s_absent_percent"], 5)
             diff_map = {item["metric"]: item for item in summary["diff_from_previous"]}
             self.assertEqual(diff_map["ledger.maintain_calls"]["delta"], -2)
+            self.assertEqual(diff_map["verify.budget_mode"]["previous"], "observe")
+            self.assertEqual(diff_map["verify.budget_mode"]["current"], "enforce")
+            self.assertEqual(diff_map["verify.budget_status"]["current"], "healthy")
+            self.assertEqual(diff_map["verify.budget_violations_count"]["delta"], -2)
+            self.assertEqual(diff_map["verify.high_importance_s_absent_percent"]["delta"], -7)
+            self.assertEqual(diff_map["verify.e_scale_mismatched"]["delta"], -1)
 
     def test_collect_refuses_aoci_symlinks_and_preserves_regular_symlinks(self):
         with tempfile.TemporaryDirectory() as tmp:

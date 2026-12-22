@@ -110,6 +110,23 @@
    }
   },
   {
+   "id": "lifecycle-mongodb",
+   "cadence": "nightly",
+   "command": "python3 scripts/blackbox/mcp_lifecycle.py --suites mongodb",
+   "proves": "MongoDB Collection Evidence and Database Cognition CLI + MCP lifecycle (catalog-only role, Canonical Extended JSON, view/timeseries, live drift, orphan removal, redacted TLS refusal) against real MongoDB 7.0/8.0",
+   "preconditions": [
+    "Docker running (or AOCI_TEST_MONGODB_ADMIN_URI pointing at a MongoDB server)"
+   ],
+   "runs_in": [
+    "full-confidence.yml"
+   ],
+   "last_verified": {
+    "version": "v0.2.5",
+    "date": "2026-12-22",
+    "evidence": "mcp_lifecycle.py --suites mongodb passed 20 PASS / 0 FAIL against both MongoDB 8.0.38 (disposable Docker) and MongoDB 7.0.48 (AOCI_TEST_MONGODB_ADMIN_URI)"
+   }
+  },
+  {
    "id": "upgrade-axis-released",
    "cadence": "release",
    "command": "AOCI_BIN=<released binary> python3 scripts/blackbox/mcp_upgrade.py --versions <previous>,<this>",
@@ -394,9 +411,9 @@
   },
   {
    "id": "hosttest",
-   "cadence": "release",
+   "cadence": "manual",
    "command": "python3 scripts/blackbox/hosttest.py prepare --source=<repo> --label=<label> --binary=<release-aoci> --readme=<release-readme> --scenario=first-build|day2 && python3 scripts/blackbox/hosttest.py collect --repo=<work>/<label> --report=<work>/report-<label>.md --binary=<release-aoci> --out=<work>/summary-<label>.json",
-   "proves": "A real coding-assistant host session using only the release binary and accompanying README completes a first-build or day-2 maintenance lifecycle on an isolated real repository, with objective Ledger and CLI verification separated from model-reported friction and outcome fields",
+   "proves": "On-demand real coding-assistant host validation (run when changing Prompt, AGENTS.md, Guide, MCP protocol, host integrations, budget policy, or major/minor releases; optional for pure backend patches): a session holding only the release binary and README completes first-build or day-2 maintenance with objective Ledger and CLI verification separated from model-reported fields",
    "preconditions": [
     "a person opens a fresh coding-assistant host session inside the prepared isolated repository directory",
     "a release aoci binary, its accompanying README, and a local real repository clone"
