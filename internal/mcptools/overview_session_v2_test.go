@@ -361,6 +361,52 @@ func TestOverviewV2IsolationIntegrityRestartAndEviction(t *testing.T) {
 	}
 }
 
+func TestOverviewV2RetainsOnlyPreparedFullBody(t *testing.T) {
+	ctx, content := buildSyntheticChunkedOverviewFixture(t, []struct {
+		section string
+		prefix  string
+		count   int
+	}{{section: ".", prefix: "root", count: 120}})
+	const tokens = 4000
+	prepared, err := prepareOverview(ctx, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx.Prepared = prepared
+	guard := &overviewSourceGuard{}
+	entry, err := newVolumeDelivery(volumeDeliveryOwner{}, ctx, guard, semanticChangeFacts{}, "", tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// At the exact single-body budget the full delivery must stay reusable.
+	store := newVolumeDeliveryStore()
+	store.maxBytes = 8*len(prepared.body.Text) + 2048*ctx.EntryCount
+	if err := store.put(entry); err != nil {
+		t.Fatal(err)
+	}
+	if store.bytes != store.maxBytes || entry.ctx.Content != "" {
+		t.Fatalf("retained %d extra content bytes, charged %d, want %d", len(entry.ctx.Content), store.bytes, store.maxBytes)
+	}
+	if entry.ctx.ContentBytes != len(content) || entry.ctx.Prepared != prepared {
+		t.Fatal("lost the original byte count or prepared delivery")
+	}
+	store.remove(entry)
+	store.maxBytes--
+	if store.put(entry) == nil {
+		t.Fatal("accepted a full delivery one byte over budget")
+	}
+
+	ctx.Delta = &overviewDeltaFacts{}
+	delta, err := newVolumeDelivery(volumeDeliveryOwner{}, ctx, guard, semanticChangeFacts{}, "", tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delta.ctx.Content != content || delta.bytes != entry.bytes+8*len(content) {
+		t.Fatal("delta retention or accounting changed")
+	}
+}
+
 func TestOverviewV2StoreBoundsAndExpiry(t *testing.T) {
 	store := newVolumeDeliveryStore()
 	now := time.Unix(1, 0)

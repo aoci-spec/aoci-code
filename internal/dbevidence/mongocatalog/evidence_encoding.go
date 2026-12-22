@@ -232,7 +232,7 @@ func projectCollection(collection observation) (Collection, error) {
 			}
 			pipelineAny = arr
 		}
-		pipelineJSON, err := marshalExtJSONArray(pipelineAny)
+		pipelineJSON, err := marshalExtJSONArray(pipelineAny, marshalCatalogDoc)
 		if err != nil {
 			return Collection{}, err
 		}
@@ -242,14 +242,14 @@ func projectCollection(collection observation) (Collection, error) {
 			return Collection{}, errors.New("MongoDB Evidence non-view cannot carry view options")
 		}
 		if len(validatorOptions) > 0 {
-			validatorJSON, err = marshalExtJSONDoc(validatorOptions)
+			validatorJSON, err = marshalCatalogDoc(validatorOptions)
 			if err != nil {
 				return Collection{}, err
 			}
 		}
 	}
 
-	optionsJSON, err := marshalExtJSONDoc(generalOptions)
+	optionsJSON, err := marshalCatalogDoc(generalOptions)
 	if err != nil {
 		return Collection{}, err
 	}
@@ -263,7 +263,7 @@ func projectCollection(collection observation) (Collection, error) {
 		if !ok {
 			return Collection{}, errors.New("MongoDB Evidence index record is invalid")
 		}
-		encoded, err := marshalExtJSONDoc(doc)
+		encoded, err := marshalCatalogDoc(doc)
 		if err != nil {
 			return Collection{}, err
 		}
@@ -357,7 +357,7 @@ func CanonicalizePipelineJSON(raw json.RawMessage) (json.RawMessage, error) {
 	if err := validatePipelineArray(arr); err != nil {
 		return nil, err
 	}
-	return marshalExtJSONArray(arr)
+	return marshalExtJSONArray(arr, marshalExtJSONDoc)
 }
 
 // CanonicalizeIndexJSON parses and re-encodes one MongoDB index definition as
@@ -439,11 +439,66 @@ func marshalExtJSONDoc(doc bson.D) (json.RawMessage, error) {
 	return json.RawMessage(encoded), nil
 }
 
-func marshalExtJSONArray(arr any) (json.RawMessage, error) {
+// A literal document such as {"$numberLong":"42"} encodes exactly like
+// int64(42). Check the live catalog before the original BSON is lost.
+func marshalCatalogDoc(doc bson.D) (json.RawMessage, error) {
+	if doc == nil {
+		doc = bson.D{}
+	}
+	encoded, err := marshalExtJSONDoc(doc)
+	if err != nil {
+		return nil, err
+	}
+	original, err := bson.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := unmarshalExtJSONDoc(encoded)
+	if err != nil || !sameBSONTypes(original, decoded) {
+		return nil, errors.New("MongoDB Evidence cannot preserve BSON types in Canonical Extended JSON")
+	}
+	return encoded, nil
+}
+
+func sameBSONTypes(a, b bson.Raw) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	// Scalar encodings (notably NaN payloads) can normalize without a type change.
+	left, err := a.Elements()
+	if err != nil {
+		return false
+	}
+	right, err := b.Elements()
+	if err != nil || len(left) != len(right) {
+		return false
+	}
+	for i, field := range left {
+		x, y := field.Value(), right[i].Value()
+		if field.Key() != right[i].Key() || x.Type != y.Type {
+			return false
+		}
+		switch x.Type {
+		case bson.TypeEmbeddedDocument, bson.TypeArray:
+			if !sameBSONTypes(x.Value, y.Value) {
+				return false
+			}
+		case bson.TypeCodeWithScope:
+			_, xs, xok := x.CodeWithScopeOK()
+			_, ys, yok := y.CodeWithScopeOK()
+			if !xok || !yok || !sameBSONTypes(xs, ys) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func marshalExtJSONArray(arr any, encode func(bson.D) (json.RawMessage, error)) (json.RawMessage, error) {
 	if rawArr, ok := arr.(bson.RawArray); ok {
 		arr = bson.RawValue{Type: bson.TypeArray, Value: rawArr}
 	}
-	encoded, err := bson.MarshalExtJSON(bson.D{{Key: "p", Value: arr}}, true, false)
+	encoded, err := encode(bson.D{{Key: "p", Value: arr}})
 	if err != nil {
 		return nil, err
 	}

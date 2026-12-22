@@ -240,11 +240,10 @@ func (store *volumeDeliveryStore) holds(entry *volumeDelivery) bool {
 	return store.entries[entry.id] == entry
 }
 
-// retainFullOverview keeps the prepared frame as the sole body. Replay uses
-// the original ContentBytes for receipts. Detach parsed strings so a short
-// field cannot keep an entire input Volume alive behind its byte charge.
+// retainFullOverview accounts for the prepared frame and its replay data.
+// Detach parsed strings so a short field cannot keep an entire input Volume
+// alive behind its byte charge.
 func retainFullOverview(ctx *overviewRenderContext) int64 {
-	ctx.Content = ""
 	prepared := *ctx.Prepared
 	ctx.Prepared = &prepared
 
@@ -286,6 +285,12 @@ func newVolumeDelivery(owner volumeDeliveryOwner, ctx overviewRenderContext, gua
 	nonce := make([]byte, overviewDeliveryV2IDBytes)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
+	}
+	// Prepared full deliveries render from the immutable frame. Drop the
+	// unframed copy before retaining and charging it, keeping ContentBytes
+	// for the receipt. Delta retention and fallback stay unchanged.
+	if ctx.Delta == nil {
+		ctx.Content = ""
 	}
 	entry := &volumeDelivery{id: hex.EncodeToString(nonce), owner: owner, ctx: ctx, guard: guard, semantic: semantic, governanceIdentity: identity, tokens: tokens}
 	if _, err := rand.Read(entry.secret[:]); err != nil {
