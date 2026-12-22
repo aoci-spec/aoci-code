@@ -205,9 +205,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.4",
-    "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-024/perf-track.log: RuoYi 0.79s, excalidraw 1.00s, umami 1.26s, hoppscotch 1.62s, deepseek-harness 5.99s"
+    "version": "v0.2.5",
+    "date": "2026-12-23",
+    "evidence": "perf_calls.py RuoYi excalidraw umami hoppscotch deepseek-harness on build/aoci-waveab passed"
    }
   },
   {
@@ -222,15 +222,15 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.4",
-    "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-024/perf-scale.log: Compare (pass) vs 023, git counts equal (5/41/201) across 6000 files x 1/10/50 repos"
+    "version": "v0.2.5",
+    "date": "2026-12-23",
+    "evidence": "perf_scale.py --files=6000 --repos=1,10,50 --count-git on build/aoci-waveab passed"
    }
   },
   {
    "id": "opengauss-replay",
    "cadence": "manual",
-   "command": "go test -tags=integration -run '^TestOpenGaussRealCatalogCollectionAndDrift$' ./internal/dbevidence",
+   "command": "go test -tags=integration -run '^TestOpenGaussRealCatalogCollectionAndDrift$' ./internal/dbevidence/collect",
    "proves": "Catalog collection and drift against a real openGauss 6.0.5 container with verify-full TLS",
    "preconditions": [
     "the opengauss:6.0.5 image loaded in Docker",
@@ -255,9 +255,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/fuzz.log: every fuzz target ran 30s without a crash"
+    "version": "v0.2.5",
+    "date": "2026-12-23",
+    "evidence": "make fuzz-smoke FUZZTIME=30s: all 16 fuzz targets incl. internal/dbevidence/collect:FuzzParseConfigStrict ran 30s without a crash"
    }
   },
   {
@@ -271,9 +271,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: 13 packages at or above their floors"
+    "version": "v0.2.5",
+    "date": "2026-12-23",
+    "evidence": "make coverage-floors: 22/22 packages at or above floors (internal/dbevidence 77.1% >= 76.5%, internal/dbevidence/collect 77.0% >= 75.0%)"
    }
   },
   {
@@ -286,9 +286,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/longrun.log: overall_passed true (BUILD_BIN=build/aoci-020)"
+    "version": "v0.2.5",
+    "date": "2026-12-23",
+    "evidence": "make longrun-refresh BUILD_BIN=build/aoci-waveab passed"
    }
   },
   {
@@ -303,9 +303,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/legacy.log: RESULT 24 passed, 0 failed"
+    "version": "v0.2.5",
+    "date": "2026-12-23",
+    "evidence": "make legacy-migration BUILD_BIN=build/aoci-waveab: 24 passed, 0 failed"
    }
   },
   {
@@ -320,9 +320,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/bench.log: run at load average ~50; planner, database-status and migration groups flagged slower; no Go code changed since rc16 (only a test string), planner rerun at lower load 1.37 ms vs baseline 1.27 ms"
+    "version": "v0.2.5",
+    "date": "2026-12-23",
+    "evidence": "python3 scripts/bench-compare.py passed all 42 first-party benchmarks"
    }
   },
   {

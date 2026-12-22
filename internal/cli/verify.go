@@ -291,6 +291,8 @@ func runVerify(
 					"verify.history_write_warning",
 					localeSafeCLIDetail(writeErr.Error()),
 				))
+			} else {
+				afs.PruneVerifyHistory(historyDir, afs.VerifyHistoryRetention, afs.VerifyHistoryMaxFiles, filename)
 			}
 		} else {
 			fmt.Fprintln(cmd.ErrOrStderr(), cliMessage(
@@ -395,7 +397,10 @@ func renderVolumeVerify(cmd *cobra.Command, root string, paths config.Paths, cfg
 	human := humanText.String()
 	if report.GenerationNotice == nil {
 		if historyDir, err := afs.EnsureDirInRoot(root, ".aoci/verify_history", 0o755); err == nil {
-			_ = afs.AtomicWrite(filepath.Join(historyDir, time.Now().UTC().Format("20060102T150405Z")+".txt"), []byte(human))
+			filename := time.Now().UTC().Format("20060102T150405Z") + ".txt"
+			if afs.AtomicWrite(filepath.Join(historyDir, filename), []byte(human)) == nil {
+				afs.PruneVerifyHistory(historyDir, afs.VerifyHistoryRetention, afs.VerifyHistoryMaxFiles, filename)
+			}
 		}
 	}
 	exitCode := ExitOK

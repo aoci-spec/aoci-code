@@ -53,9 +53,31 @@ func TestDatabaseSourceProposalOffersOpenGaussForGenericSchemaEvidence(t *testin
 	proposal := buildDatabaseSourceProposal(&cognitionplan.Plan{BusinessSourceManifest: businesssource.Manifest{
 		Files: []businesssource.File{{Path: "database/schema.sql"}},
 	}})
-	want := []string{"mysql", "opengauss", "postgresql"}
+	want := []string{"mongodb", "mysql", "opengauss", "postgresql", "sqlite"}
 	if proposal == nil || !reflect.DeepEqual(proposal.EngineCandidates, want) {
 		t.Fatalf("generic schema candidates = %#v, want %#v", proposal, want)
+	}
+}
+
+func TestDatabaseSourceProposalRecognizesMongoDBAndSQLite(t *testing.T) {
+	mongoProposal := buildDatabaseSourceProposal(&cognitionplan.Plan{BusinessSourceManifest: businesssource.Manifest{
+		Files: []businesssource.File{{Path: "deploy/mongodb.yaml"}},
+	}})
+	if mongoProposal == nil || !reflect.DeepEqual(mongoProposal.EngineCandidates, []string{"mongodb"}) {
+		t.Fatalf("mongodb candidate = %#v", mongoProposal)
+	}
+	if !mongoProposal.DatabaseRequired || !mongoProposal.CredentialEnvRequired || mongoProposal.CredentialValueStored {
+		t.Fatalf("mongodb safety flags = %#v", mongoProposal)
+	}
+
+	sqliteProposal := buildDatabaseSourceProposal(&cognitionplan.Plan{BusinessSourceManifest: businesssource.Manifest{
+		Files: []businesssource.File{{Path: "db/app.sqlite3"}},
+	}})
+	if sqliteProposal == nil || !reflect.DeepEqual(sqliteProposal.EngineCandidates, []string{"sqlite"}) {
+		t.Fatalf("sqlite candidate = %#v", sqliteProposal)
+	}
+	if !sqliteProposal.SourceIDRequired || sqliteProposal.DatabaseRequired || sqliteProposal.CredentialEnvRequired || sqliteProposal.CredentialValueStored {
+		t.Fatalf("sqlite proposal flags = %#v", sqliteProposal)
 	}
 }
 

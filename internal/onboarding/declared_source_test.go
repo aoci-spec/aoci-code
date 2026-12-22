@@ -10,6 +10,7 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
+	dbcollect "github.com/aoci-spec/aoci-code/internal/dbevidence/collect"
 )
 
 func TestOnboardingCollectsSQLiteEvidenceAtRepositoryRoot(t *testing.T) {
@@ -37,7 +38,7 @@ func TestOnboardingCollectsSQLiteEvidenceAtRepositoryRoot(t *testing.T) {
 	if _, err := Start(root, "en-US", time.Date(2026, 7, 31, 2, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CollectDatabaseEvidence(context.Background(), root, nil); err != nil {
+	if _, err := CollectDatabaseEvidence(context.Background(), root, dbcollect.NewCollectorAtRoot(root)); err != nil {
 		t.Fatal(err)
 	}
 	manifest, snapshot, exists, err := dbevidence.LoadSnapshot(root, "local")

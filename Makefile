@@ -207,7 +207,7 @@ FUZZ_TARGETS := \
 	./internal/fs:FuzzNormalizeRelPath \
 	./internal/fs:FuzzMatchExcludePattern \
 	./internal/managedscope:FuzzGlobMatch \
-	./internal/dbevidence:FuzzParseConfigStrict
+	./internal/dbevidence/collect:FuzzParseConfigStrict
 
 # A fuzz run that ends with "context deadline exceeded" and writes no failing
 # input is the engine timing out its workers at shutdown on a loaded runner
@@ -235,7 +235,7 @@ fuzz-smoke:
 # The integration tests require the explicit temporary database environment.
 # An unconfigured local run reports skips; remote Full Confidence supplies both engines.
 database-integration:
-	$(GO_BIN) test -tags=integration -count=1 ./internal/dbevidence
+	$(GO_BIN) test -tags=integration -count=1 ./internal/dbevidence/...
 
 clean-room-smoke:
 	bash scripts/release/clean-room-smoke.sh

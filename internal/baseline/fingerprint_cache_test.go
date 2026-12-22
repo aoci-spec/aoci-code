@@ -176,3 +176,39 @@ func TestFingerprintCachePrunesAndCanBeSwitchedOff(t *testing.T) {
 		t.Fatalf("the switch did not disable the cache: hits=%d misses=%d", off.Hits, off.Misses)
 	}
 }
+
+func TestFingerprintCacheFileLinesInRootHitsAndRefusesSymlink(t *testing.T) {
+	root, path := cacheFixture(t)
+	ageFile(t, path, 10*time.Second)
+
+	cache := OpenFingerprintCache(root)
+	if _, err := cache.HashFile(path, "main.go", Fingerprint{}); err != nil {
+		t.Fatal(err)
+	}
+	lines1, err := cache.FileLinesInRoot(root, "main.go")
+	if err != nil || lines1 != 3 {
+		t.Fatalf("first FileLinesInRoot = (%d, %v), want (3, nil)", lines1, err)
+	}
+	cache.Save(false)
+
+	reopened := OpenFingerprintCache(root)
+	lines2, err := reopened.FileLinesInRoot(root, "main.go")
+	if err != nil || lines2 != 3 || reopened.Hits != 1 {
+		t.Fatalf("cached FileLinesInRoot = (%d, %v) hits=%d, want (3, nil) hits=1", lines2, err, reopened.Hits)
+	}
+
+	// Replace with symlink to external file: must fail closed and never serve cached count.
+	ext := filepath.Join(t.TempDir(), "ext.go")
+	if err := os.WriteFile(ext, []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ext, path); err == nil {
+		reopened2 := OpenFingerprintCache(root)
+		if _, err := reopened2.FileLinesInRoot(root, "main.go"); err == nil {
+			t.Fatalf("FileLinesInRoot accepted symlinked file")
+		}
+	}
+}

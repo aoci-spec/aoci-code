@@ -11,6 +11,7 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/bootstrapapply"
 	"github.com/aoci-spec/aoci-code/internal/cognitionplan"
+	dbcollect "github.com/aoci-spec/aoci-code/internal/dbevidence/collect"
 	"github.com/aoci-spec/aoci-code/internal/jsonstrict"
 	"github.com/aoci-spec/aoci-code/internal/mcptools"
 	"github.com/aoci-spec/aoci-code/internal/migrationapply"
@@ -97,7 +98,7 @@ func newOnboardNextCmd() *cobra.Command {
 			}
 		}
 		if collectDatabase {
-			if _, err := onboarding.CollectDatabaseEvidence(cmd.Context(), root, nil); err != nil {
+			if _, err := onboarding.CollectDatabaseEvidence(cmd.Context(), root, dbcollect.NewCollectorAtRoot(root)); err != nil {
 				return onboardingExitError(err)
 			}
 		}

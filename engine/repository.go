@@ -19,9 +19,8 @@ type Repository struct {
 // Open resolves the repository that contains path the way the CLI does
 // without --repo: it ascends to the nearest directory holding .git, then to
 // the nearest holding .aoci, and loads the effective configuration without
-// materializing any upgrade. It also binds the process-wide runtime text
-// catalog to the repository's Locale. An empty path means the working
-// directory.
+// materializing any upgrade or mutating process-wide Locale state. An empty
+// path means the working directory.
 func Open(path string) (*Repository, error) {
 	if strings.TrimSpace(path) == "" {
 		path = "."
@@ -34,7 +33,7 @@ func Open(path string) (*Repository, error) {
 	if err != nil {
 		return nil, fmt.Errorf("engine: %w", err)
 	}
-	if err := textassets.SetActiveLocale(cfg.Locale); err != nil {
+	if err := textassets.ValidateLocale(cfg.Locale); err != nil {
 		return nil, fmt.Errorf("engine: %w", err)
 	}
 	return &Repository{root: root, cfg: cfg}, nil

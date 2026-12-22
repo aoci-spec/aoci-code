@@ -29,6 +29,7 @@ CORE_PKGS=(
   "${MODULE}/internal/curation"
   "${MODULE}/internal/mcptools"
   "${MODULE}/internal/dbevidence"
+  "${MODULE}/internal/dbevidence/collect"
   "${MODULE}/internal/dbevidence/mongocatalog"
   "${MODULE}/engine"
 )
@@ -122,6 +123,23 @@ for core in "${CORE_PKGS[@]}"; do
       violations=$((violations + 1))
     fi
   done
+done
+
+# 可嵌入包 engine 绝不拉入在线数据库驱动(openGauss/PG/MySQL/SQLite)或 CLI 层，
+# 使外部 Go 项目可直接 go get engine 而无需携带本地 openGauss replace。
+engine_deps="$("${go_bin}" list -deps "${MODULE}/engine" 2>/dev/null)"
+for forbidden_engine_dep in \
+  "${MODULE}/internal/dbevidence/collect" \
+  "gitcode.com/opengauss/openGauss-connector-go-pq" \
+  "github.com/go-sql-driver/mysql" \
+  "github.com/jackc/pgx/v5" \
+  "github.com/ncruces/go-sqlite3" \
+  "github.com/spf13/cobra"; do
+  if printf '%s\n' "${engine_deps}" | grep -qxF "${forbidden_engine_dep}"; then
+    echo "[check-deps] 违规: 可嵌入包 ${MODULE}/engine 依赖了 ${forbidden_engine_dep}"
+    echo "             → 在线数据库驱动仅允许由 internal/dbevidence/collect 及其 CLI 调用方引入。"
+    violations=$((violations + 1))
+  fi
 done
 
 if [ "${violations}" -gt 0 ]; then

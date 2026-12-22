@@ -418,6 +418,21 @@ func observeOwnerLiveness(ownerData []byte) lockOwnerLiveness {
 	return lockOwnerLiveUnverified
 }
 
+// ProcessIdentity probes whether pid is live and returns its platform process
+// start identity when observable, reusing the same seam as stale-lock reclaim.
+func ProcessIdentity(pid int) (string, bool, bool) {
+	if pid <= 0 {
+		return "", false, true
+	}
+	return lockProcessIdentity(pid)
+}
+
+// ProcessIdentityComparable reports whether two process identities captured by
+// ProcessIdentity use compatible formats and can be compared for PID reuse.
+func ProcessIdentityComparable(recorded, current string) bool {
+	return identitiesComparable(recorded, current)
+}
+
 // tryCreateLock prepares the complete identity first, then publishes the canonical lock atomically with a hard link.
 func tryCreateLock(lockPath, token string) (bool, error) {
 	processIdentityValue, processAliveValue, processKnown := lockProcessIdentity(os.Getpid())

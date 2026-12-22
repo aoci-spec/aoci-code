@@ -28,6 +28,12 @@ func SourceConfigMatchesManifest(source SourceConfig, manifest SourceManifest) b
 
 // SQLite binds Evidence to the declared path, never its host-specific absolute
 // resolution. The existing database field carries this selection identity.
+// EvidenceDatabase returns the canonical database label stored in Evidence and
+// Snapshot records for source.
+func EvidenceDatabase(source SourceConfig) string {
+	return evidenceDatabase(source)
+}
+
 func evidenceDatabase(source SourceConfig) string {
 	if source.Engine == EngineSQLite {
 		return source.Path

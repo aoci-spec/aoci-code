@@ -15,7 +15,7 @@ import (
 // aoci mcp serves, under the engine version. The caller chooses the
 // transport; Connect hosts it in process and ServeStdio serves stdio.
 func (r *Repository) NewMCPServer() (*mcp.Server, error) {
-	server, err := mcptools.NewServer(r.root, Version())
+	server, err := mcptools.NewServerIsolated(r.root, Version())
 	if err != nil {
 		return nil, fmt.Errorf("engine: %w", err)
 	}

@@ -32,7 +32,11 @@ var mcpInputSchemaFields = map[string][]string{
 	"aoci_remove_entry": {"path"},
 }
 
-func loadMCPToolDescriptions() (mcpToolDescriptions, error) {
+func loadMCPToolDescriptions(locales ...string) (mcpToolDescriptions, error) {
+	locale := textassets.ActiveLocale()
+	if len(locales) > 0 && strings.TrimSpace(locales[0]) != "" {
+		locale = locales[0]
+	}
 	ids := []textassets.ID{
 		textassets.ContractMCPRulesDescription,
 		textassets.ContractMCPOverviewDescription,
@@ -46,12 +50,13 @@ func loadMCPToolDescriptions() (mcpToolDescriptions, error) {
 	}
 	descriptions := make(mcpToolDescriptions, len(ids))
 	for _, id := range ids {
-		value, err := textassets.RenderScalar(textassets.ActiveLocale(), id, nil)
+		value, err := textassets.RenderScalar(locale, id, nil)
 		if err != nil {
-			return nil, fmt.Errorf("%s", mcpMessage(
+			return nil, fmt.Errorf("%s", mcpMessageForLocale(
+				locale,
 				"mcp.asset.tool_description_failed",
 				id,
-				localeSafeMCPDetail(err.Error()),
+				localeSafeMCPDetailForLocale(locale, err.Error()),
 			))
 		}
 		descriptions[id] = value
@@ -60,9 +65,13 @@ func loadMCPToolDescriptions() (mcpToolDescriptions, error) {
 	return descriptions, nil
 }
 
-func loadMCPInputSchemas() (mcpInputSchemas, error) {
+func loadMCPInputSchemas(locales ...string) (mcpInputSchemas, error) {
+	locale := textassets.ActiveLocale()
+	if len(locales) > 0 && strings.TrimSpace(locales[0]) != "" {
+		locale = locales[0]
+	}
 	content, err := textassets.Render(
-		textassets.ActiveLocale(),
+		locale,
 		textassets.ContractMCPInputSchemaDescriptions,
 		struct {
 			RootOverviewProjectMaxChars    int
@@ -73,26 +82,29 @@ func loadMCPInputSchemas() (mcpInputSchemas, error) {
 		},
 	)
 	if err != nil {
-		return nil, fmt.Errorf("%s", mcpMessage(
+		return nil, fmt.Errorf("%s", mcpMessageForLocale(
+			locale,
 			"mcp.asset.input_schema_load_failed",
-			localeSafeMCPDetail(err.Error()),
+			localeSafeMCPDetailForLocale(locale, err.Error()),
 		))
 	}
 	// Exact scan on purpose: the embedded asset lands in map[string]map[string]string, which keys by bytes rather than by encoding/json's folded struct-field match.
 	if err := jsonstrict.RejectDuplicateKeys([]byte(content)); err != nil {
-		return nil, fmt.Errorf("%s", mcpMessage(
+		return nil, fmt.Errorf("%s", mcpMessageForLocale(
+			locale,
 			"mcp.asset.input_schema_decode_failed",
-			localeSafeMCPDetail(err.Error()),
+			localeSafeMCPDetailForLocale(locale, err.Error()),
 		))
 	}
 	var descriptions map[string]map[string]string
 	if err := json.Unmarshal([]byte(content), &descriptions); err != nil {
-		return nil, fmt.Errorf("%s", mcpMessage(
+		return nil, fmt.Errorf("%s", mcpMessageForLocale(
+			locale,
 			"mcp.asset.input_schema_decode_failed",
-			localeSafeMCPDetail(err.Error()),
+			localeSafeMCPDetailForLocale(locale, err.Error()),
 		))
 	}
-	if err := validateMCPInputSchemaDescriptions(descriptions); err != nil {
+	if err := validateMCPInputSchemaDescriptionsForLocale(locale, descriptions); err != nil {
 		return nil, err
 	}
 
@@ -100,10 +112,11 @@ func loadMCPInputSchemas() (mcpInputSchemas, error) {
 	for toolName, values := range descriptions {
 		schema, buildErr := localizedMCPSchema(toolName, values)
 		if buildErr != nil {
-			return nil, fmt.Errorf("%s", mcpMessage(
+			return nil, fmt.Errorf("%s", mcpMessageForLocale(
+				locale,
 				"mcp.asset.input_schema_build_failed",
 				toolName,
-				localeSafeMCPDetail(buildErr.Error()),
+				localeSafeMCPDetailForLocale(locale, buildErr.Error()),
 			))
 		}
 		schemas[toolName] = schema
@@ -111,24 +124,24 @@ func loadMCPInputSchemas() (mcpInputSchemas, error) {
 	return schemas, nil
 }
 
-func validateMCPInputSchemaDescriptions(values map[string]map[string]string) error {
+func validateMCPInputSchemaDescriptionsForLocale(locale string, values map[string]map[string]string) error {
 	if len(values) != len(mcpInputSchemaFields) {
-		return fmt.Errorf("%s", mcpMessage("mcp.asset.input_schema_toolset_incomplete"))
+		return fmt.Errorf("%s", mcpMessageForLocale(locale, "mcp.asset.input_schema_toolset_incomplete"))
 	}
 	for toolName, fields := range mcpInputSchemaFields {
 		toolValues, exists := values[toolName]
 		if !exists || len(toolValues) != len(fields) {
-			return fmt.Errorf("%s", mcpMessage("mcp.asset.input_schema_tool_incomplete", toolName))
+			return fmt.Errorf("%s", mcpMessageForLocale(locale, "mcp.asset.input_schema_tool_incomplete", toolName))
 		}
 		for _, field := range fields {
 			if strings.TrimSpace(toolValues[field]) == "" {
-				return fmt.Errorf("%s", mcpMessage("mcp.asset.input_schema_field_missing", toolName, field))
+				return fmt.Errorf("%s", mcpMessageForLocale(locale, "mcp.asset.input_schema_field_missing", toolName, field))
 			}
 		}
 	}
 	for toolName := range values {
 		if _, exists := mcpInputSchemaFields[toolName]; !exists {
-			return fmt.Errorf("%s", mcpMessage("mcp.asset.input_schema_unknown_tool", toolName))
+			return fmt.Errorf("%s", mcpMessageForLocale(locale, "mcp.asset.input_schema_unknown_tool", toolName))
 		}
 	}
 	return nil

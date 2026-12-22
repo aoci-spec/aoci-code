@@ -1,6 +1,11 @@
 package ui
 
-import "strings"
+import (
+	"os"
+	"strings"
+
+	"github.com/aoci-spec/aoci-code/internal/mcptools"
+)
 
 // Instance is one running `aoci mcp` server observed on this machine.
 type Instance struct {
@@ -60,4 +65,45 @@ func parseServerCommandLine(pid int, args []string) (Instance, bool) {
 		return Instance{}, false
 	}
 	return instance, true
+}
+
+// mergeDiscoveredServers combines OS-level process scans (such as /proc on
+// Linux, which also reports replaced executables) with the cross-platform
+// per-user MCP server registry written by `aoci mcp`. Duplicate PIDs retain
+// the OS entry so Linux ExecutableDeleted detection stays authoritative.
+func mergeDiscoveredServers(osInstances []Instance, registryDir string) []Instance {
+	merged := make([]Instance, 0, len(osInstances))
+	seenPID := make(map[int]struct{}, len(osInstances))
+	for _, instance := range osInstances {
+		merged = append(merged, instance)
+		if instance.PID > 0 {
+			seenPID[instance.PID] = struct{}{}
+		}
+	}
+	for _, registered := range mcptools.DiscoverRegisteredServers(registryDir) {
+		if registered.PID > 0 {
+			if _, ok := seenPID[registered.PID]; ok {
+				continue
+			}
+		}
+		root := canonicalRootPath(registered.Root)
+		if root == "" {
+			continue
+		}
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		if registered.PID > 0 {
+			seenPID[registered.PID] = struct{}{}
+		}
+		merged = append(merged, Instance{
+			PID:        registered.PID,
+			Root:       root,
+			Executable: registered.Executable,
+			Args:       append([]string{}, registered.Args...),
+			StartedAt:  registered.StartedAt,
+		})
+	}
+	return merged
 }

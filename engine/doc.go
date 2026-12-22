@@ -12,6 +12,7 @@
 // library contract there states what this package promises.
 //
 // The engine calls no model, holds no credential, and reaches no remote
-// service. One process serves one repository Locale at a time: Open binds the
-// runtime text catalog to the repository's Locale, which is process-wide.
+// service. Open and the read projections do not mutate process-wide Locale
+// state, and multiple repositories with different Locales can be opened and
+// served concurrently in the same process.
 package engine

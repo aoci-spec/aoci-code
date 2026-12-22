@@ -21,7 +21,7 @@ import (
 // runs from has since been replaced on disk — because the kernel appends
 // " (deleted)" to the link target of an unlinked file.
 func discoverRunningServers() []Instance {
-	return discoverRunningServersFrom("/proc", uint32(os.Geteuid()))
+	return mergeDiscoveredServers(discoverRunningServersFrom("/proc", uint32(os.Geteuid())), "")
 }
 
 func discoverRunningServersFrom(procRoot string, effectiveUID uint32) []Instance {

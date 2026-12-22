@@ -86,6 +86,35 @@ if ($Actual -ne $Expected) { throw "archive checksum mismatch" }
 This basic level detects damaged or substituted archive bytes relative to the
 downloaded checksum list. It does not authenticate who published that list.
 
+### Verified installer scripts
+
+For unattended or repeatable installation without altering the 16-asset release
+format, this repository ships checksum-verifying installer scripts that download
+only the matching platform archive plus `SHA256SUMS` and fail closed on any
+mismatch before extracting `aoci`:
+
+Linux and macOS (`bash scripts/install.sh`):
+
+```bash
+bash scripts/install.sh --version v0.2.5 --dir "$HOME/.local/bin"
+# Add --verify-cosign to authenticate SHA256SUMS.sigstore.json via Cosign first:
+bash scripts/install.sh --version v0.2.5 --dir "$HOME/.local/bin" --verify-cosign
+```
+
+Windows PowerShell (`scripts/install.ps1`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Version v0.2.5 -InstallDir "$env:LOCALAPPDATA\aoci\bin"
+# Add -VerifyCosign to authenticate SHA256SUMS.sigstore.json via Cosign first:
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Version v0.2.5 -InstallDir "$env:LOCALAPPDATA\aoci\bin" -VerifyCosign
+```
+
+Both scripts omit shell-profile edits and print the absolute installed binary
+path so host integrations (`aoci init --agent ...`) can bind that exact path.
+Optional downstream package managers (such as an external Homebrew tap or Scoop
+bucket) consume the same six published archives and `SHA256SUMS` without
+changing the signed 16-asset release contract.
+
 ### Recommended installation: authenticate the checksum publisher
 
 Also download `SHA256SUMS.sigstore.json` and use Cosign to verify that the exact

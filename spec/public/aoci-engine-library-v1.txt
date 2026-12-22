@@ -25,9 +25,9 @@ Surface
 
 Open(path) resolves the repository that contains path exactly as the CLI does
 without --repo (the nearest .git, then the nearest .aoci), loads the effective
-team configuration without materializing any upgrade, and binds the runtime
-text catalog to the repository Locale. One process serves one Locale at a
-time.
+team configuration without materializing any upgrade, and validates the
+repository Locale without mutating process-wide Locale state. One process can
+open and serve multiple repositories with different Locales concurrently.
 
 Repository.Cognition() returns the loaded formal cognition: layout, formal
 assets with their exact SHA-256, every Entry in formal order with its Volume,
@@ -78,11 +78,11 @@ ErrLayoutUnsupported.
 Importing
 ---------
 
-The module pins the reviewed openGauss connector through a local replace
-directive. Until that connector is published as a module, an importer must
-carry the same replace (examples/engine-embed/go.mod shows both directives);
-without it the build resolves the unpatched upstream connector and fails.
-This is a packaging limitation of this version, not a term of the library.
+Online SQL, openGauss, and SQLite database drivers live outside the engine
+package's dependency graph (under the CLI-only internal collector package), so
+importing `github.com/aoci-spec/aoci-code/engine` requires no local `replace`
+directive for the carried openGauss connector. `examples/engine-embed/go.mod`
+uses only the single checkout-local replace for the root module itself.
 
 Compatibility
 -------------

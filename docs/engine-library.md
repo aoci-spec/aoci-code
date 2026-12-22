@@ -73,23 +73,24 @@ so the CLI's `--version` and the library report one value.
 
 ## Importing the module
 
-Until the reviewed openGauss connector is published as a module, an importer
-carries the same `replace` directive the engine's `go.mod` uses, pointing at
-the connector tree inside the engine checkout:
+Online SQL/openGauss/SQLite database drivers live in an internal CLI-only
+collector package outside `engine`'s dependency graph, so external Go programs
+can import `github.com/aoci-spec/aoci-code/engine` without carrying a local
+`replace` directive for the patched openGauss connector:
 
 ```
-require github.com/aoci-spec/aoci-code v0.0.0
-replace github.com/aoci-spec/aoci-code => ../path/to/aoci-code
-replace gitcode.com/opengauss/openGauss-connector-go-pq => ../path/to/aoci-code/third_party/openGauss-connector-go-pq
+require github.com/aoci-spec/aoci-code v0.2.5
 ```
 
-Without the second directive the build resolves the unpatched upstream
-connector and fails to compile. [`examples/engine-embed`](../examples/engine-embed)
-is a complete program: it prints the layout, Entry count, identity, and
-alignment of a repository, and with `--mcp` serves the nine tools over stdio.
+[`examples/engine-embed`](../examples/engine-embed) is a complete program pinned
+to this checkout via a single local module `replace`: it prints the layout,
+Entry count, identity, and alignment of a repository, and with `--mcp` serves
+the nine tools over stdio.
 
-One process serves one repository Locale at a time: `Open` binds the runtime
-text catalog, which is process-wide, to the repository's Locale.
+`Open` and the read projections (`Cognition`, `Identity`, `Governance`,
+`Overview`) do not mutate process-wide Locale state, and in-process MCP
+sessions coordinate per-call Locale leases automatically, so one process can
+open and serve repositories with different Locales concurrently.
 
 ## Who this is for
 

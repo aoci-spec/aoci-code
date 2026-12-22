@@ -142,9 +142,6 @@ func CollectDatabaseEvidence(ctx context.Context, root string, collector snapsho
 	if EffectiveAutomationPolicy(session).Mode == config.AutomationModeOff {
 		return nil, fmt.Errorf("onboarding_automation_off_evidence_forbidden")
 	}
-	if collector == nil {
-		collector = dbevidence.NewCollectorAtRoot(root)
-	}
 	cfg, err := config.LoadReadOnly(root)
 	if err != nil {
 		return nil, fmt.Errorf("onboarding_database_configuration_invalid")
@@ -160,6 +157,9 @@ func CollectDatabaseEvidence(ctx context.Context, root string, collector snapsho
 		if !dbevidence.EngineCollectable(source.Engine) {
 			declaredOnly = append(declaredOnly, source.SourceID)
 			continue
+		}
+		if collector == nil {
+			return nil, fmt.Errorf("onboarding_database_collector_required")
 		}
 		collected++
 		firstManifest, first, firstFiles, err := collector.Snapshot(ctx, source)
@@ -1049,6 +1049,10 @@ func buildDatabaseSourceProposal(plan *cognitionplan.Plan) *DatabaseSourcePropos
 			engines["mysql"] = true
 		case strings.Contains(lower, "postgres") || strings.Contains(lower, "pgsql"):
 			engines["postgresql"] = true
+		case strings.Contains(lower, "mongo"):
+			engines["mongodb"] = true
+		case strings.Contains(lower, "sqlite") || strings.HasSuffix(lower, ".sqlite") || strings.HasSuffix(lower, ".sqlite3"):
+			engines["sqlite"] = true
 		case strings.Contains(lower, "prisma") || strings.Contains(lower, "sequelize") || strings.Contains(lower, "typeorm") || strings.Contains(lower, "migration"):
 			paths = append(paths, file.Path)
 		}
@@ -1062,11 +1066,12 @@ func buildDatabaseSourceProposal(plan *cognitionplan.Plan) *DatabaseSourcePropos
 	}
 	engineValues := mapKeys(engines)
 	if len(engineValues) == 0 {
-		engineValues = []string{"mysql", "opengauss", "postgresql"}
+		engineValues = []string{"mongodb", "mysql", "opengauss", "postgresql", "sqlite"}
 	}
+	sqliteOnly := len(engineValues) == 1 && engineValues[0] == "sqlite"
 	return &DatabaseSourceProposal{Version: "database-source-proposal/v1", EvidencePaths: paths,
-		EngineCandidates: engineValues, SourceIDRequired: true, DatabaseRequired: true,
-		CredentialEnvRequired: true, CredentialValueStored: false}
+		EngineCandidates: engineValues, SourceIDRequired: true, DatabaseRequired: !sqliteOnly,
+		CredentialEnvRequired: !sqliteOnly, CredentialValueStored: false}
 }
 
 func authoringTaskEvidenceBytes(plan *cognitionplan.Plan, task cognitionplan.AuthoringTask) int64 {

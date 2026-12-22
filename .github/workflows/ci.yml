@@ -39,7 +39,7 @@ jobs:
           make fmt-check
       - name: compile and unit tests
         run: |
-          packages=$(go list ./... | grep -Ev '/internal/(cli|mcptools|fs|baseline|bootstrapapply|cognitiontxn|migrationapply|scopechange|dbevidence|dbcognition|managedscope|managedstate|cognitionbudget|machinecontract|capability)$|/textassets$')
+          packages=$(go list ./... | grep -Ev '/internal/(cli|mcptools|fs|baseline|bootstrapapply|cognitiontxn|migrationapply|scopechange|dbevidence|dbevidence/collect|dbcognition|managedscope|managedstate|cognitionbudget|machinecontract|capability)$|/textassets$')
           go test -short -count=1 $packages
           CGO_ENABLED=0 go build ./cmd/aoci
           go vet ./...
@@ -83,7 +83,7 @@ jobs:
         run: echo "AOCI_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - name: CAS, Recovery, Migration, Scope, and Database safety
         run: |
-          go test -short -count=1 ./internal/fs ./internal/baseline ./internal/bootstrapapply ./internal/migrationapply ./internal/scopechange ./internal/dbevidence ./internal/dbcognition ./internal/onboarding ./internal/cognitiontxn ./internal/managedstate
+          go test -short -count=1 ./internal/fs ./internal/baseline ./internal/bootstrapapply ./internal/migrationapply ./internal/scopechange ./internal/dbevidence ./internal/dbevidence/collect ./internal/dbcognition ./internal/onboarding ./internal/cognitiontxn ./internal/managedstate
           go test -short -count=1 -run '^(TestMCPInvocationUsesTopLevelCommandOnly|TestCheckCleanRepo|TestScopeStatusObservesTestsWithoutChangingWholeIndex|TestScopeAcknowledgePreservesIndexAuthoringDebt|TestScopeBudgetDirectEditRequiresRefreshWithoutFormalWrites|TestDatabaseEvidenceBundleContainsFactsButNoSemanticCandidate|TestFirstManagedScanPersistsRolesAndForceCannotWashReceipt)$' ./internal/cli
       - name: timing
         if: always()
@@ -180,10 +180,10 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: |
           # Fail if a package loses its SQLite cases instead of passing an empty selection.
-          for package in ./internal/dbevidence ./internal/cli ./internal/onboarding; do
+          for package in ./internal/dbevidence/collect ./internal/cli ./internal/onboarding; do
             go test -list SQLite "$package" | grep -E '^Test.*SQLite'
           done
-          go test -short -count=1 -v -run SQLite ./internal/dbevidence ./internal/cli ./internal/onboarding
+          go test -short -count=1 -v -run SQLite ./internal/dbevidence ./internal/dbevidence/collect ./internal/cli ./internal/onboarding
 
   windows-compile:
     timeout-minutes: 10

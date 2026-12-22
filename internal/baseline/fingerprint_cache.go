@@ -211,6 +211,43 @@ func (c *FingerprintCache) FileLines(path, rel string) (int, error) {
 	return lines, nil
 }
 
+// FileLinesInRoot returns the file's line count with the same symlink and
+// regular-file guarantees as afs.CountFileLinesInRoot, reusing the cached
+// line count when every path segment is a real non-symlink entry and the
+// cached size, mtime, and racy-window checks hold.
+func (c *FingerprintCache) FileLinesInRoot(repositoryRoot, rel string) (int, error) {
+	clean, err := afs.NormalizeRelPath(rel)
+	if err != nil {
+		return 0, err
+	}
+	if c != nil && !c.disabled {
+		if entry, ok := c.entries[clean]; ok && entry.Lines != nil {
+			if _, info, statErr := afs.LstatRegularFileInRoot(repositoryRoot, clean); statErr == nil &&
+				entry.Size == info.Size() && entry.MtimeNS == info.ModTime().UnixNano() &&
+				entry.MtimeNS+int64(fingerprintCacheRacyWindow) < entry.HashedAtNS {
+				c.Hits++
+				return *entry.Lines, nil
+			}
+		}
+	}
+	lines, _, err := afs.CountFileLinesInRoot(repositoryRoot, clean)
+	if err != nil {
+		return 0, err
+	}
+	if c != nil && !c.disabled {
+		if entry, ok := c.entries[clean]; ok {
+			if _, info, statErr := afs.LstatRegularFileInRoot(repositoryRoot, clean); statErr == nil &&
+				entry.Size == info.Size() && entry.MtimeNS == info.ModTime().UnixNano() {
+				count := lines
+				entry.Lines = &count
+				c.entries[clean] = entry
+				c.dirty = true
+			}
+		}
+	}
+	return lines, nil
+}
+
 // KnownLines returns the line count the cache holds for rel when its entry is
 // current by the rule HashFile trusts, and never reads or counts the file: a
 // caller that only needs the count when it is free asks here, and takes the

@@ -328,7 +328,7 @@ jobs:
           AOCI_TEST_MONGODB_ADMIN_URI: mongodb://fixture-admin:fixture-admin-test-password@127.0.0.1:${{ job.services.mongodb.ports[27017] }}/?directConnection=true
         run: |
           go test -race -tags=integration -count=1 -v ./internal/dbevidence/mongocatalog
-          go test -race -tags=integration -count=1 -v -run TestMongoDBRealCatalogCollectionAndDrift ./internal/dbevidence
+          go test -race -tags=integration -count=1 -v -run TestMongoDBRealCatalogCollectionAndDrift ./internal/dbevidence/collect
       - name: Build binary for MongoDB lifecycle
         run: CGO_ENABLED=0 go build -o build/aoci-mongo ./cmd/aoci
       - name: MongoDB Collection Evidence CLI and MCP lifecycle
@@ -379,7 +379,7 @@ jobs:
           done
           docker exec -e PGPASSWORD="${password}" "aoci-pg-${GITHUB_RUN_ID}" psql -h 127.0.0.1 -U postgres -d postgres -c 'SELECT 1' >/dev/null
       - name: PostgreSQL read-only Evidence integration
-        run: go test -v -tags=integration -count=1 -run TestPostgreSQLRealCatalogCollectionAndDrift ./internal/dbevidence
+        run: go test -v -tags=integration -count=1 -run TestPostgreSQLRealCatalogCollectionAndDrift ./internal/dbevidence/collect
       - name: stop isolated PostgreSQL
         if: always()
         run: docker rm -fv "aoci-pg-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
@@ -418,7 +418,7 @@ jobs:
           AOCI_TEST_MYSQL_ADMIN_ADDR: 127.0.0.1:3306
           AOCI_TEST_MYSQL_ADMIN_USER: root
           AOCI_TEST_MYSQL_ADMIN_DATABASE: aoci_test
-        run: go test -v -tags=integration -count=1 -run TestMySQLRealCatalogCollectionAndDrift ./internal/dbevidence
+        run: go test -v -tags=integration -count=1 -run TestMySQLRealCatalogCollectionAndDrift ./internal/dbevidence/collect
       # The black-box database suite starts its own container from the same
       # image (already pulled for the service above) on a free port, so the
       # harness's in-memory 5.7 fixture rewrite is proved on every leg, not
@@ -548,8 +548,8 @@ jobs:
       - name: openGauss read-only Evidence integration
         run: |
           test_name=TestOpenGaussRealCatalogCollectionAndDrift
-          go test -tags=integration -list "^${test_name}$" ./internal/dbevidence | grep -Fx "${test_name}"
-          go test -v -tags=integration -count=1 -run "^${test_name}$" ./internal/dbevidence
+          go test -tags=integration -list "^${test_name}$" ./internal/dbevidence/collect | grep -Fx "${test_name}"
+          go test -v -tags=integration -count=1 -run "^${test_name}$" ./internal/dbevidence/collect
       # 上游 connector 自带 211 个测试, 此前没有任何门禁对着真库跑过它们;
       # make opengauss-connector 只跑七个 AOCI 补丁测试。这里借同一个容器跑完整
       # 上游套件: conn_test.go 的 openTestConn 读 TEST_CONN_STRING, 本作业已经导出的

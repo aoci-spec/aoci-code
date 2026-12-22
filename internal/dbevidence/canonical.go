@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -431,6 +432,11 @@ func BuildSnapshot(manifest SourceManifest, tables []TableEvidence) (Snapshot, m
 	return snapshot, files, nil
 }
 
+// SnapshotIdentityBytes returns the canonical preimage bytes hashed into Snapshot.SourceSnapshotSHA256.
+func SnapshotIdentityBytes(snapshot Snapshot) ([]byte, error) {
+	return snapshotIdentityBytes(snapshot)
+}
+
 func snapshotIdentityBytes(snapshot Snapshot) ([]byte, error) {
 	identity := struct {
 		Version           string          `json:"version"`
@@ -499,8 +505,18 @@ func foldCRLFRuns(value string) string {
 	return out.String()
 }
 
+// NormalizeCatalogText normalizes line endings and trims whitespace on catalog text.
+func NormalizeCatalogText(value string) string {
+	return normalizeCatalogText(value)
+}
+
 func normalizeCatalogText(value string) string {
 	return strings.TrimSpace(foldCRLFRuns(value))
+}
+
+// SortedCopy returns a sorted non-nil copy of values.
+func SortedCopy(values []string) []string {
+	return sortedCopy(values)
 }
 
 func sortedCopy(values []string) []string {
@@ -510,4 +526,64 @@ func sortedCopy(values []string) []string {
 		copyValues = []string{}
 	}
 	return copyValues
+}
+
+// SQLiteQuotedOrCommentEnd returns the end of a SQLite quoted token, a comment,
+// or one ordinary byte. Only quoted tokens can contain newlines that are part
+// of a value or name.
+func SQLiteQuotedOrCommentEnd(sql string, start int) (end int, quoted bool) {
+	switch sql[start] {
+	case '\'', '"', '`', '[':
+		closeQuote := sql[start]
+		if closeQuote == '[' {
+			closeQuote = ']'
+		}
+		for i := start + 1; i < len(sql); i++ {
+			if sql[i] == closeQuote {
+				if closeQuote == ']' || i+1 == len(sql) || sql[i+1] != closeQuote {
+					return i + 1, true
+				}
+				i++ // A doubled delimiter is part of the quoted token.
+			}
+		}
+		return len(sql), true
+	case '-':
+		if strings.HasPrefix(sql[start:], "--") {
+			if n := strings.IndexByte(sql[start+2:], '\n'); n >= 0 {
+				return start + 2 + n, false
+			}
+			return len(sql), false
+		}
+	case '/':
+		if strings.HasPrefix(sql[start:], "/*") {
+			if n := strings.Index(sql[start+2:], "*/"); n >= 0 {
+				return start + 4 + n, false
+			}
+			return len(sql), false
+		}
+	}
+	return start + 1, false
+}
+
+// Fold the whole CR run so reading stored Evidence a second time is idempotent.
+var sqliteLayoutCRLF = regexp.MustCompile(`\r+\n`)
+
+func normalizeSQLiteDefault(value string) string {
+	value = strings.TrimSpace(value)
+	if !strings.Contains(value, "\r\n") {
+		return value
+	}
+	var out strings.Builder
+	start := 0
+	for i := 0; i < len(value); {
+		end, quoted := SQLiteQuotedOrCommentEnd(value, i)
+		if quoted {
+			out.WriteString(sqliteLayoutCRLF.ReplaceAllString(value[start:i], "\n"))
+			out.WriteString(value[i:end])
+			start = end
+		}
+		i = end
+	}
+	out.WriteString(sqliteLayoutCRLF.ReplaceAllString(value[start:], "\n"))
+	return out.String()
 }

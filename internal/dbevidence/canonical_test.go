@@ -121,13 +121,6 @@ func TestSnapshotBindsSelectionRulesWithoutChangingTableFingerprint(t *testing.T
 	}
 }
 
-func TestOrderedCatalogColumnsUseOrdinalsNotReturnOrder(t *testing.T) {
-	got := orderedColumns(map[int]string{3: "third", 1: "first", 2: "second"})
-	if strings.Join(got, ",") != "first,second,third" {
-		t.Fatalf("catalog order leaked into evidence: %v", got)
-	}
-}
-
 func TestEmptySnapshotDiffersFromAbsent(t *testing.T) {
 	snapshot, files, err := BuildSnapshot(fixtureManifest(), nil)
 	if err != nil {
@@ -218,6 +211,18 @@ func fixtureTable(name string) TableEvidence {
 }
 
 func stringPointer(value string) *string { return &value }
+
+func boolPointer(value bool) *bool { return &value }
+
+func TestSQLiteDefaultPreservesQuotedTokens(t *testing.T) {
+	for _, quoted := range []string{"'a''--\r\r\nb'", "\"a\"\"/*\r\nb\"", "`a``\r\nb`", "[a'\r\nb]"} {
+		value := "  " + quoted + "\r\r\n|| 'x'  "
+		want := quoted + "\n|| 'x'"
+		if got := normalizeSQLiteDefault(value); got != want || normalizeSQLiteDefault(got) != want {
+			t.Errorf("normalizeSQLiteDefault(%q) = %q, want stable %q", value, got, want)
+		}
+	}
+}
 
 func snapshotHashes(snapshot Snapshot) map[string]string {
 	result := map[string]string{}

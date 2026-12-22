@@ -2,6 +2,8 @@
 
 package ui
 
-// discoverRunningServers has no portable, permission-safe answer outside
-// Linux; the page then shows only the repositories named explicitly.
-func discoverRunningServers() []Instance { return nil }
+// discoverRunningServers discovers live `aoci mcp` processes through the
+// per-user MCP server registry maintained by `aoci mcp` on startup.
+func discoverRunningServers() []Instance {
+	return mergeDiscoveredServers(nil, "")
+}

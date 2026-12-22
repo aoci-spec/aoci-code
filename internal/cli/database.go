@@ -12,6 +12,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	"github.com/aoci-spec/aoci-code/internal/dbevidence"
+	dbcollect "github.com/aoci-spec/aoci-code/internal/dbevidence/collect"
 	"github.com/aoci-spec/aoci-code/textassets"
 	"github.com/spf13/cobra"
 )
@@ -182,7 +183,7 @@ func newDatabaseSourceInspectCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			inspection, err := dbevidence.NewCollectorAtRoot(root).Inspect(cmd.Context(), source)
+			inspection, err := dbcollect.NewCollectorAtRoot(root).Inspect(cmd.Context(), source)
 			if err != nil {
 				return databaseSourceExitError(err)
 			}

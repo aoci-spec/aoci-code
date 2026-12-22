@@ -104,14 +104,14 @@ func NormalizeRelPath(raw string) (string, error) {
 	return clean, nil
 }
 
-// OpenRegularFileInRoot opens root/rel only when rel normalizes strictly inside
-// root and every path segment is a real directory or, last, a regular file:
-// symlinks, FIFOs, devices, and traversal attempts are refused before opening,
-// and fstat must match the lstat identity.
-func OpenRegularFileInRoot(root, rel string) (*os.File, os.FileInfo, error) {
+// LstatRegularFileInRoot validates that rel normalizes strictly inside root
+// and that every path segment is a real directory or, last, a regular file
+// (never a symlink or irregular entry), returning the resolved path and Lstat
+// info without opening or reading the file.
+func LstatRegularFileInRoot(root, rel string) (string, os.FileInfo, error) {
 	clean, err := NormalizeRelPath(rel)
 	if err != nil {
-		return nil, nil, err
+		return "", nil, err
 	}
 	parts := strings.Split(clean, "/")
 	current := root
@@ -120,13 +120,25 @@ func OpenRegularFileInRoot(root, rel string) (*os.File, os.FileInfo, error) {
 		current = filepath.Join(current, part)
 		info, err := os.Lstat(current)
 		if err != nil {
-			return nil, nil, err
+			return "", nil, err
 		}
 		last := index == len(parts)-1
 		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || (last && !info.Mode().IsRegular()) || (!last && !info.IsDir()) {
-			return nil, nil, fmt.Errorf("not a regular file inside the repository: %s", clean)
+			return "", nil, fmt.Errorf("not a regular file inside the repository: %s", clean)
 		}
 		inspected = info
+	}
+	return current, inspected, nil
+}
+
+// OpenRegularFileInRoot opens root/rel only when rel normalizes strictly inside
+// root and every path segment is a real directory or, last, a regular file:
+// symlinks, FIFOs, devices, and traversal attempts are refused before opening,
+// and fstat must match the lstat identity.
+func OpenRegularFileInRoot(root, rel string) (*os.File, os.FileInfo, error) {
+	current, inspected, err := LstatRegularFileInRoot(root, rel)
+	if err != nil {
+		return nil, nil, err
 	}
 	file, err := os.Open(current)
 	if err != nil {
@@ -135,7 +147,7 @@ func OpenRegularFileInRoot(root, rel string) (*os.File, os.FileInfo, error) {
 	opened, err := file.Stat()
 	if err != nil || !os.SameFile(inspected, opened) || !opened.Mode().IsRegular() {
 		_ = file.Close()
-		return nil, nil, fmt.Errorf("file changed while it was opened: %s", clean)
+		return nil, nil, fmt.Errorf("file changed while it was opened: %s", rel)
 	}
 	return file, opened, nil
 }

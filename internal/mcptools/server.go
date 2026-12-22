@@ -279,7 +279,11 @@ func loadRepoCtx(root string) (*repoCtx, *Fail) {
 }
 
 func mcpMessage(key string, args ...any) string {
-	value, err := textassets.Message(textassets.ActiveLocale(), key, args...)
+	return mcpMessageForLocale(textassets.ActiveLocale(), key, args...)
+}
+
+func mcpMessageForLocale(locale, key string, args ...any) string {
+	value, err := textassets.Message(locale, key, args...)
 	if err != nil {
 		return fmt.Sprintf("[text_asset_error:%s]", key)
 	}
@@ -287,18 +291,22 @@ func mcpMessage(key string, args ...any) string {
 }
 
 func localeSafeMCPDetail(detail string) string {
+	return localeSafeMCPDetailForLocale(textassets.ActiveLocale(), detail)
+}
+
+func localeSafeMCPDetailForLocale(locale, detail string) string {
 	hasHan := strings.ContainsFunc(detail, func(character rune) bool {
 		return unicode.Is(unicode.Han, character)
 	})
 	hasASCII := strings.ContainsFunc(detail, func(character rune) bool {
 		return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z')
 	})
-	if (textassets.ActiveLocale() == textassets.DefaultLocale && hasHan) ||
-		(textassets.ActiveLocale() == textassets.LegacyLocale && !hasHan && hasASCII) {
+	if (locale == textassets.DefaultLocale && hasHan) ||
+		(locale == textassets.LegacyLocale && !hasHan && hasASCII) {
 		if facts := textassets.DiagnosticFacts(detail); facts != "" {
-			return mcpMessage("mcp.error.localized_detail_with_facts", facts)
+			return mcpMessageForLocale(locale, "mcp.error.localized_detail_with_facts", facts)
 		}
-		return mcpMessage("mcp.error.localized_detail_unavailable")
+		return mcpMessageForLocale(locale, "mcp.error.localized_detail_unavailable")
 	}
 	return detail
 }
@@ -308,23 +316,36 @@ func localeSafeMCPDetail(detail string) string {
 func RunStdio(ctx context.Context, root, version string) error {
 	// Record the on-disk identity of our own binary; the governance surface later uses it to expose "the disk was replaced, the process not restarted".
 	// When os.Executable fails the self-check shuts off silently and never affects server startup.
-	if executable, err := os.Executable(); err == nil {
-		RecordServiceBinaryIdentity(executable)
+	executable := ""
+	if exe, err := os.Executable(); err == nil {
+		executable = exe
+		RecordServiceBinaryIdentity(exe)
 	}
-	srv, err := NewServer(root, version)
+	srv, err := NewServerIsolated(root, version)
 	if err != nil {
 		return err
 	}
+	unregister := RegisterRunningServer("", root, executable)
+	defer unregister()
 	return srv.Run(ctx, &mcp.StdioTransport{})
 }
 
 // NewServer assembles the protocol handshake and the nine runtime tools
-// for one repository under the version the caller injects. RunStdio uses it
-// for the aoci mcp command; the embeddable engine uses it to host the same
-// server over an in-memory transport. The version comes only from the
-// caller: the tool layer never infers it from Git, PATH, the index, or
-// configuration.
+// for one repository under the version the caller injects, binding the
+// process-wide active Locale to the repository's configured Locale.
 func NewServer(root, version string) (*mcp.Server, error) {
+	return newServer(root, version, false)
+}
+
+// NewServerIsolated assembles the same nine-tool MCP server without mutating
+// process-wide ActiveLocale at construction time, instead coordinating per-call
+// Locale leases so multiple repositories with different Locales can be served
+// concurrently in one process (used by package engine and RunStdio).
+func NewServerIsolated(root, version string) (*mcp.Server, error) {
+	return newServer(root, version, true)
+}
+
+func newServer(root, version string, isolatedLocale bool) (*mcp.Server, error) {
 	// The server only reads configuration: Load would write the legacy Locale
 	// upgrade into a repository that has none, drifting the configuration
 	// bytes a prepared migration or Scope preview is bound to.
@@ -332,29 +353,41 @@ func NewServer(root, version string) (*mcp.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := textassets.SetActiveLocale(cfg.Locale); err != nil {
-		return nil, err
+	if isolatedLocale {
+		if err := textassets.ValidateLocale(cfg.Locale); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := textassets.SetActiveLocale(cfg.Locale); err != nil {
+			return nil, err
+		}
 	}
 	if err := textassets.ValidateRuntime(); err != nil {
-		return nil, fmt.Errorf("%s", mcpMessage(
+		return nil, fmt.Errorf("%s", mcpMessageForLocale(
+			cfg.Locale,
 			"mcp.catalog_invalid",
-			localeSafeMCPDetail(err.Error()),
+			localeSafeMCPDetailForLocale(cfg.Locale, err.Error()),
 		))
 	}
-	descriptions, err := loadMCPToolDescriptions()
+	descriptions, err := loadMCPToolDescriptions(cfg.Locale)
 	if err != nil {
 		return nil, err
 	}
-	inputSchemas, err := loadMCPInputSchemas()
+	inputSchemas, err := loadMCPInputSchemas(cfg.Locale)
 	if err != nil {
 		return nil, err
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: machinecontract.MCPServerName, Version: version},
 		&mcp.ServerOptions{SupportedProtocolVersions: machinecontract.MCPSupportedProtocolVersions()})
-	srv.AddReceivingMiddleware(
+	middlewares := make([]mcp.Middleware, 0, 3)
+	if isolatedLocale {
+		middlewares = append(middlewares, mcpLocaleLeaseMiddleware(root, cfg.Locale))
+	}
+	middlewares = append(middlewares,
 		overviewSchemaDiagnostics(root, cfg.LedgerEnabled),
 		compactToolListing(advertisedMCPInputSchemas(inputSchemas)),
 	)
+	srv.AddReceivingMiddleware(middlewares...)
 	refreshSession := newCognitionRefreshSession()
 	refreshSession.server = srv
 	registerReadTools(srv, root, version, descriptions, inputSchemas, refreshSession)

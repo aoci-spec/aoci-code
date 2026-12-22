@@ -35,10 +35,9 @@ func ActiveLocale() string {
 	return activeLocale
 }
 
-// SetActiveLocale selects the single locale used by the current process. It
-// validates the official catalog lifecycle and never falls back to another
-// locale.
-func SetActiveLocale(locale string) error {
+// ValidateLocale checks whether locale is an official production-selectable
+// locale without mutating process-wide ActiveLocale state.
+func ValidateLocale(locale string) error {
 	manifest, err := ReadManifest()
 	if err != nil {
 		return err
@@ -47,8 +46,18 @@ func SetActiveLocale(locale string) error {
 	if !containsString(manifest.OfficialLocales, locale) {
 		return fmt.Errorf("unsupported text asset locale %q", locale)
 	}
+	return nil
+}
+
+// SetActiveLocale selects the single locale used by the current process. It
+// validates the official catalog lifecycle and never falls back to another
+// locale.
+func SetActiveLocale(locale string) error {
+	if err := ValidateLocale(locale); err != nil {
+		return err
+	}
 	activeLocaleMu.Lock()
-	activeLocale = locale
+	activeLocale = strings.TrimSpace(locale)
 	activeLocaleMu.Unlock()
 	return nil
 }
