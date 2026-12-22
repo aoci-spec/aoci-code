@@ -240,6 +240,48 @@ func (store *volumeDeliveryStore) holds(entry *volumeDelivery) bool {
 	return store.entries[entry.id] == entry
 }
 
+// retainFullOverview keeps the prepared frame as the sole body. Replay uses
+// the original ContentBytes for receipts. Detach parsed strings so a short
+// field cannot keep an entire input Volume alive behind its byte charge.
+func retainFullOverview(ctx *overviewRenderContext) int64 {
+	ctx.Content = ""
+	prepared := *ctx.Prepared
+	ctx.Prepared = &prepared
+
+	// Allow for fixed session state, allocator slack on strings, and the
+	// backing capacity of chunk and section slices. Proofs are charged later.
+	cost := int64(64<<10) + 2*int64(len(prepared.body.Text)) + 128*int64(cap(prepared.spans))
+	for _, span := range prepared.spans {
+		cost += 64 * int64(cap(span.SectionOrdinals))
+		for _, section := range span.SectionOrdinals {
+			cost += 2 * int64(len(section.Section))
+		}
+	}
+	for _, obj := range ctx.Anchor.Objects {
+		cost += 2 * int64(len(obj.Identity)+len(obj.LineSHA256))
+	}
+
+	// The challenge map and the ordered sequence both retain targets.
+	retain := func(target overviewChallengeTarget) overviewChallengeTarget {
+		target.ObjectIdentity = strings.Clone(target.ObjectIdentity)
+		target.Tag = strings.Clone(target.Tag)
+		target.CoreF = strings.Clone(target.CoreF)
+		cost += 256 + 2*int64(len(target.ObjectIdentity)+len(target.Tag)+len(target.CoreF))
+		return target
+	}
+	sequence := make([]overviewChallengeTarget, len(ctx.Sequence))
+	for i, target := range ctx.Sequence {
+		sequence[i] = retain(target)
+	}
+	ctx.Sequence = sequence
+	targets := make(map[int]overviewChallengeTarget, len(prepared.challenge.Targets))
+	for ordinal, target := range prepared.challenge.Targets {
+		targets[ordinal] = retain(target)
+	}
+	prepared.challenge.Targets = targets
+	return cost
+}
+
 func newVolumeDelivery(owner volumeDeliveryOwner, ctx overviewRenderContext, guard *overviewSourceGuard, semantic semanticChangeFacts, identity string, tokens int) (*volumeDelivery, error) {
 	nonce := make([]byte, overviewDeliveryV2IDBytes)
 	if _, err := rand.Read(nonce); err != nil {
@@ -249,18 +291,24 @@ func newVolumeDelivery(owner volumeDeliveryOwner, ctx overviewRenderContext, gua
 	if _, err := rand.Read(entry.secret[:]); err != nil {
 		return nil, err
 	}
-	// Conservative retained-memory accounting includes backing strings and maps;
-	// no whole inventory, source body, or managed-state evaluation is retained.
-	entry.bytes = 8*len(ctx.Content) + 8*len(ctx.Prepared.body.Text) + 2048*ctx.EntryCount
+	var cost int64
+	if ctx.Delta == nil && ctx.EffectiveScope == cognition.ScopeAll && ctx.Anchor != nil && len(ctx.Sequence) == ctx.EntryCount {
+		cost = retainFullOverview(&entry.ctx)
+	} else {
+		// Scoped and delta deliveries keep their original retention estimate.
+		cost = 8*int64(len(ctx.Content)) + 8*int64(len(ctx.Prepared.body.Text)) + 2048*int64(ctx.EntryCount)
+	}
 	for path := range guard.sources {
-		entry.bytes += 512 + 4*len(path)
+		cost += 512 + 4*int64(len(path))
 	}
 	for path := range guard.metadata {
-		entry.bytes += 256 + 4*len(path)
+		cost += 256 + 4*int64(len(path))
 	}
 	if ctx.Anchor != nil {
-		entry.bytes += 192 * len(ctx.Anchor.Objects)
+		cost += 192 * int64(len(ctx.Anchor.Objects))
 	}
+	// Preserve the over-budget decision on conversion to int on 32-bit hosts.
+	entry.bytes = int(min(cost, machinecontract.OverviewDeliverySessionMaxBytes+1))
 	entry.ctx.Session = newCognitionRefreshSession()
 	entry.ctx.DeliveryID = entry.id
 	return entry, nil
