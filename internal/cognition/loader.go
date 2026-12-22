@@ -286,7 +286,9 @@ func parseRootDeclarations(raw []byte) ([]Descriptor, []Finding) {
 		if descriptor.State != machinecontract.CognitionVolumeEnabled && descriptor.State != machinecontract.CognitionVolumeDisabled {
 			findings = append(findings, Finding{Code: "volume_state_invalid", AssetID: descriptor.ID, Line: lineIndex + 1, Message: "Volume state must be enabled or disabled"})
 		}
-		if depends := values["depends"]; depends != "" && depends != "-" {
+		if depends := values["depends"]; depends == "" {
+			findings = append(findings, Finding{Code: "volume_declaration_invalid", AssetID: descriptor.ID, Line: lineIndex + 1, Message: "Volume depends field must be '-' or a comma-separated list of Volume IDs"})
+		} else if depends != "-" {
 			descriptor.DependsOn = strings.Split(depends, ",")
 		}
 		canonical, known := canonicalDescriptors[descriptor.ID]
@@ -614,11 +616,11 @@ func firstLineWithoutBOM(raw []byte) string {
 	if len(lines) == 0 {
 		return ""
 	}
-	return strings.TrimPrefix(lines[0], "\ufeff")
+	return strings.TrimLeft(lines[0], "\ufeff")
 }
 
 func splitLines(raw []byte) []string {
-	return strings.Split(strings.ReplaceAll(strings.TrimPrefix(string(raw), "\ufeff"), "\r\n", "\n"), "\n")
+	return strings.Split(strings.ReplaceAll(strings.TrimLeft(string(raw), "\ufeff"), "\r\n", "\n"), "\n")
 }
 
 func (set *Set) Scope(requested string) (ScopeView, error) {

@@ -14,3 +14,7 @@ import (
 func openRegularFileNoFollow(path string) (*os.File, os.FileInfo, error) {
 	return nil, nil, fmt.Errorf("%w: non-blocking no-follow open unavailable on this platform: %s", ErrAtomicCASUnavailable, path)
 }
+
+func OpenAppendRegularFileNoFollow(path string, _ os.FileMode) (*os.File, error) {
+	return nil, fmt.Errorf("%w: non-blocking no-follow append open unavailable on this platform: %s", ErrAtomicCASUnavailable, path)
+}

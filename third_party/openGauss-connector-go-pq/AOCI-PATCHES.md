@@ -40,6 +40,10 @@ the following narrowly scoped production hardening:
 - redact `*url.Error` messages, `sslpassword`, and unterminated quoted password
   values in `parseConfigError`/`redactPW`/`redactURL`;
 - arm `watchCancel(ctx)` before `cn.begin(mode)` in `BeginTx` so transaction
-  startup honors context cancellation, and clear `cn.txnFinish` in `closeTxn`.
+  startup honors context cancellation, and clear `cn.txnFinish` in `closeTxn`;
+- restrict URL scheme detection in `ParseConfigStrict` to RFC 3986 schemes so
+  key=value passwords containing `://` are accepted without leaking secrets,
+  redact `parseConfigError.msg`, `mogdb://`, `;`-delimited query parameters,
+  and backslash-escaped DSN passwords, and drain TLS cancel sockets via `can.c`.
 
 The upstream `LICENSE.md` remains authoritative for this vendored module.

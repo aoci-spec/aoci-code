@@ -591,7 +591,7 @@ func newScopePlannerCmd(previewMode bool) *cobra.Command {
 				}
 			}
 			if safetyApprovalFile != "" {
-				data, readErr := os.ReadFile(safetyApprovalFile)
+				data, readErr := readRegularBoundedFile(safetyApprovalFile, 4<<20)
 				if readErr != nil {
 					return managedScopeExitError(readErr)
 				}
@@ -893,7 +893,7 @@ func newScopeApplyCmd() *cobra.Command {
 		var approval *scopechange.Approval
 		var policyBound *scopechange.PolicyBoundApproval
 		if approvalFile != "" {
-			approvalBytes, readErr := os.ReadFile(approvalFile)
+			approvalBytes, readErr := readRegularBoundedFile(approvalFile, 4<<20)
 			if readErr != nil {
 				return managedScopeExitError(readErr)
 			}
@@ -903,7 +903,7 @@ func newScopeApplyCmd() *cobra.Command {
 			}
 		}
 		if authorizationFile != "" {
-			authorizationBytes, readErr := os.ReadFile(authorizationFile)
+			authorizationBytes, readErr := readRegularBoundedFile(authorizationFile, 4<<20)
 			if readErr != nil {
 				return managedScopeExitError(readErr)
 			}

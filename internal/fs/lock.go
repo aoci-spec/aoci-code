@@ -29,6 +29,7 @@
 package fs
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -535,6 +536,19 @@ func acquireReclaimGate(lockPath string, stale time.Duration) (func(), bool) {
 		claimPath := staleLockTombstonePath(gatePath, st, observedOwner) + ".claim"
 		claimToken := newLockToken()
 		claimCreated, claimErr := tryCreateLock(claimPath, claimToken)
+		if claimErr == nil && !claimCreated {
+			if claimOwner, claimSt, claimStable, claimObsErr := observeLockOwner(claimPath); claimObsErr == nil && claimStable && claimSt != nil && !claimSt.IsDir() {
+				claimLiveness := observeOwnerLiveness(claimOwner)
+				if claimLiveness == lockOwnerDead || (claimLiveness == lockOwnerUnobservable && time.Since(claimSt.ModTime()) > stale) {
+					if curClaimInfo, statErr := os.Lstat(claimPath); statErr == nil && os.SameFile(claimSt, curClaimInfo) {
+						if curOwner, curSt, curStable, curErr := observeLockOwner(claimPath); curErr == nil && curStable && curSt != nil && os.SameFile(claimSt, curSt) && bytes.Equal(curOwner, claimOwner) {
+							_ = os.Remove(claimPath)
+						}
+					}
+					claimCreated, claimErr = tryCreateLock(claimPath, claimToken)
+				}
+			}
+		}
 		if claimErr != nil || !claimCreated {
 			return nil, false
 		}

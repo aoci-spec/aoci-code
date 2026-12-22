@@ -96,12 +96,37 @@ func validDatabaseName(database string) bool {
 // by the driver and a later duplicate can override an earlier setting.
 func checkURI(uri string) error {
 	invalid := &Error{Code: "connection_failed", Op: "open"}
-	if !strings.HasPrefix(uri, "mongodb://") && !strings.HasPrefix(uri, "mongodb+srv://") {
+	var rest string
+	switch {
+	case strings.HasPrefix(uri, "mongodb://"):
+		rest = uri[len("mongodb://"):]
+	case strings.HasPrefix(uri, "mongodb+srv://"):
+		rest = uri[len("mongodb+srv://"):]
+	default:
 		return invalid
 	}
-	_, raw, _ := strings.Cut(uri, "?")
-	raw, _, _ = strings.Cut(raw, "#")
-	values, err := url.ParseQuery(strings.ReplaceAll(raw, ";", "&"))
+	// Extract the query after the authority ([userinfo@]hosts) so '?' or '#'
+	// inside credentials never hides query parameters, and do not truncate at
+	// '#' because mongo-driver/v2 connstring still parses parameters after '#'.
+	queryPart := ""
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		if _, q, ok := strings.Cut(rest[slash:], "?"); ok {
+			queryPart = q
+		}
+	} else {
+		hostAndQuery := rest
+		if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+			hostAndQuery = rest[at+1:]
+		}
+		if _, q, ok := strings.Cut(hostAndQuery, "?"); ok {
+			queryPart = q
+		}
+	}
+	if queryPart == "" {
+		return nil
+	}
+	normalized := strings.ReplaceAll(strings.ReplaceAll(queryPart, ";", "&"), "#", "&")
+	values, err := url.ParseQuery(normalized)
 	if err != nil {
 		return invalid
 	}

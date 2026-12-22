@@ -1,9 +1,9 @@
 diff --git a/AOCI-PATCHES.md b/AOCI-PATCHES.md
 new file mode 100644
-index 0000000..f994886
+index 0000000..ebe9e56
 --- /dev/null
 +++ b/AOCI-PATCHES.md
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,49 @@
 +# AOCI connector patch set
 +
 +This module is based on the official
@@ -46,15 +46,19 @@ index 0000000..f994886
 +- redact `*url.Error` messages, `sslpassword`, and unterminated quoted password
 +  values in `parseConfigError`/`redactPW`/`redactURL`;
 +- arm `watchCancel(ctx)` before `cn.begin(mode)` in `BeginTx` so transaction
-+  startup honors context cancellation, and clear `cn.txnFinish` in `closeTxn`.
++  startup honors context cancellation, and clear `cn.txnFinish` in `closeTxn`;
++- restrict URL scheme detection in `ParseConfigStrict` to RFC 3986 schemes so
++  key=value passwords containing `://` are accepted without leaking secrets,
++  redact `parseConfigError.msg`, `mogdb://`, `;`-delimited query parameters,
++  and backslash-escaped DSN passwords, and drain TLS cancel sockets via `can.c`.
 +
 +The upstream `LICENSE.md` remains authoritative for this vendored module.
 diff --git a/aoci_security_patch_test.go b/aoci_security_patch_test.go
 new file mode 100644
-index 0000000..4ff290e
+index 0000000..46d0d6f
 --- /dev/null
 +++ b/aoci_security_patch_test.go
-@@ -0,0 +1,624 @@
+@@ -0,0 +1,652 @@
 +package pq
 +
 +import (
@@ -679,11 +683,39 @@ index 0000000..4ff290e
 +		t.Fatalf("closeTxn must invoke txnFinish once and clear it: calls=%d nil=%t", calls, cn.txnFinish == nil)
 +	}
 +}
++
++func TestAOCIParseConfigStrictKeyValuePasswordWithSchemeDelimiterAndRedaction(t *testing.T) {
++	dsn := "host=127.0.0.1 port=5432 dbname=app user=reader password='Secret://Password99' sslmode=disable"
++	cfg, err := ParseConfigStrict(dsn)
++	if err != nil {
++		t.Fatalf("ParseConfigStrict rejected valid key=value password containing ://: %v", err)
++	}
++	if cfg.Password != "Secret://Password99" {
++		t.Fatalf("Password=%q, want Secret://Password99", cfg.Password)
++	}
++	for _, tc := range []struct {
++		in     string
++		secret string
++	}{
++		{"mogdb://u:MogSecret123@127.0.0.1:5432/db?sslmode=disable", "MogSecret123"},
++		{"postgresql://u@127.0.0.1:5432/db?sslmode=disable;password=SemiSecret456", "SemiSecret456"},
++		{"host=127.0.0.1 password=Esc\\ SpaceSecret789 user=u", "Esc\\ SpaceSecret789"},
++	} {
++		got := redactPW(tc.in)
++		if strings.Contains(got, tc.secret) {
++			t.Fatalf("redactPW(%q) leaked %q: %q", tc.in, tc.secret, got)
++		}
++	}
++	msgErr := &parseConfigError{connString: "host=127.0.0.1", msg: "bad password=LeakedMsgSecret001"}
++	if strings.Contains(msgErr.Error(), "LeakedMsgSecret001") {
++		t.Fatalf("parseConfigError.Error() leaked secret from e.msg: %q", msgErr.Error())
++	}
++}
 diff --git a/config.go b/config.go
-index 0911176..38e66fc 100644
+index 0911176..f0fd3e6 100644
 --- a/config.go
 +++ b/config.go
-@@ -247,6 +247,131 @@ func ParseConfig(connString string) (*Config, error) {
+@@ -247,6 +247,156 @@ func ParseConfig(connString string) (*Config, error) {
  		settings = mergeSettings(defaultSettings, envSettings, serviceSettings, connStringSettings)
  	}
  
@@ -700,13 +732,38 @@ index 0911176..38e66fc 100644
 +// except that disable is accepted for numeric loopback IP addresses. Unix
 +// domain sockets must use disable. Only the fixed connection, CA, and
 +// application-name parameters used by AOCI are accepted.
++func isRFC3986Scheme(s string) bool {
++	if len(s) == 0 {
++		return false
++	}
++	for i := 0; i < len(s); i++ {
++		c := s[i]
++		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
++		isDigit := c >= '0' && c <= '9'
++		if i == 0 {
++			if !isAlpha {
++				return false
++			}
++			continue
++		}
++		if !isAlpha && !isDigit && c != '+' && c != '-' && c != '.' {
++			return false
++		}
++	}
++	return true
++}
++
 +func ParseConfigStrict(connString string) (*Config, error) {
-+	if separator := strings.Index(connString, "://"); separator >= 0 {
-+		scheme := strings.ToLower(strings.TrimSpace(connString[:separator]))
-+		if scheme != "postgres" && scheme != "postgresql" && scheme != "opengauss" {
-+			return nil, &parseConfigError{
-+				connString: connString,
-+				msg:        fmt.Sprintf("connection protocol %s is not permitted by strict configuration", scheme),
++	trimmed := strings.TrimSpace(connString)
++	if separator := strings.Index(trimmed, "://"); separator > 0 {
++		candidateScheme := trimmed[:separator]
++		if isRFC3986Scheme(candidateScheme) {
++			scheme := strings.ToLower(candidateScheme)
++			if scheme != "postgres" && scheme != "postgresql" && scheme != "opengauss" {
++				return nil, &parseConfigError{
++					connString: connString,
++					msg:        fmt.Sprintf("connection protocol %s is not permitted by strict configuration", scheme),
++				}
 +			}
 +		}
 +	}
@@ -815,7 +872,7 @@ index 0911176..38e66fc 100644
  	minReadBufferSize, err := strconv.ParseInt(settings[paramMinReadBufferSize], 10, 32)
  	if err != nil {
  		return nil, &parseConfigError{connString: connString, msg: "cannot parse min_read_buffer_size", err: err}
-@@ -361,7 +486,11 @@ func ParseConfig(connString string) (*Config, error) {
+@@ -361,7 +511,11 @@ func ParseConfig(connString string) (*Config, error) {
  			tlsConfigs = append(tlsConfigs, nil)
  		} else {
  			var err error
@@ -828,7 +885,7 @@ index 0911176..38e66fc 100644
  			if err != nil {
  				return nil, &parseConfigError{connString: connString, msg: "failed to configure TLS", err: err}
  			}
-@@ -383,14 +512,16 @@ func ParseConfig(connString string) (*Config, error) {
+@@ -383,14 +537,16 @@ func ParseConfig(connString string) (*Config, error) {
  	config.TLSConfig = fallbacks[0].TLSConfig
  	config.Fallbacks = fallbacks[1:]
  
@@ -852,7 +909,7 @@ index 0911176..38e66fc 100644
  		}
  	}
  
-@@ -586,6 +717,12 @@ func parseDSNSettings(s string) (map[string]string, error) {
+@@ -586,6 +742,12 @@ func parseDSNSettings(s string) (map[string]string, error) {
  				}
  				if s[end] == '\\' {
  					end++
@@ -1099,7 +1156,7 @@ index 7185409..54e6e18 100644
  	return rowsHeader{
  		colNames: colNames,
 diff --git a/conn_go18.go b/conn_go18.go
-index d6d7798..0e636b4 100644
+index d6d7798..5b0b270 100644
 --- a/conn_go18.go
 +++ b/conn_go18.go
 @@ -81,11 +81,15 @@ func (cn *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx,
@@ -1157,7 +1214,7 @@ index d6d7798..0e636b4 100644
  	// Create a new values map (copy). This makes sure the connection created
  	// in this method cannot write to the same underlying data, which could
  	// cause a concurrent map write panic. This is necessary because cancel
-@@ -153,14 +177,20 @@ func (cn *conn) cancel(ctx context.Context) error {
+@@ -153,16 +177,24 @@ func (cn *conn) cancel(ctx context.Context) error {
  		return err
  	}
  	defer c.Close()
@@ -1168,6 +1225,7 @@ index d6d7798..0e636b4 100644
 +	}
 +	stopContextWatch := context.AfterFunc(ctx, func() { _ = c.Close() })
 +	defer stopContextWatch()
++	drainConn := c
  	{
  		can := conn{
  			c: c,
@@ -1179,17 +1237,24 @@ index d6d7798..0e636b4 100644
 +			if err := can.startTLS(cn.fallbackConfig.TLSConfig); err != nil {
  				return err
  			}
++			drainConn = can.c
  		}
-@@ -176,7 +206,7 @@ func (cn *conn) cancel(ctx context.Context) error {
+ 		w := can.writeBuf(0)
+ 		w.int32(80877102) // cancel request code
+@@ -174,9 +206,10 @@ func (cn *conn) cancel(ctx context.Context) error {
+ 	}
+ 
  	// Read until EOF to ensure that the server received the cancel.
++	// Drain through drainConn so TLS-wrapped cancel sockets drain cleanly.
  	{
- 		_, err := io.Copy(ioutil.Discard, c)
+-		_, err := io.Copy(ioutil.Discard, c)
 -		return err
++		_, err := io.Copy(ioutil.Discard, drainConn)
 +		return normalizeConnectionContextError(ctx, err)
  	}
  }
  
-@@ -226,7 +256,7 @@ func (st *stmt) watchCancel(ctx context.Context) func() {
+@@ -226,7 +259,7 @@ func (st *stmt) watchCancel(ctx context.Context) func() {
  				ctxCancel, cancel := context.WithTimeout(context.Background(), watchCancelDialContextTimeout)
  				defer cancel()
  
@@ -1302,7 +1367,7 @@ index c169097..7cc26b0 100644
  }
  
 diff --git a/error.go b/error.go
-index 42a2687..d573bf0 100644
+index 42a2687..92b4502 100644
 --- a/error.go
 +++ b/error.go
 @@ -2,6 +2,7 @@ package pq
@@ -1331,7 +1396,7 @@ index 42a2687..d573bf0 100644
  	}
  
  	// Any time we return ErrBadConn, we need to remember it since *Tx doesn't
-@@ -563,30 +564,51 @@ type parseConfigError struct {
+@@ -563,30 +564,53 @@ type parseConfigError struct {
  	err        error
  }
  
@@ -1340,19 +1405,21 @@ index 42a2687..d573bf0 100644
 +	redactDoubleQuotedDSNRe    = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*"(?:\\.|[^"])*"`)
 +	redactUnterminatedSingleRe = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*'(?:\\.|[^'])*$`)
 +	redactUnterminatedDoubleRe = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*"(?:\\.|[^"])*$`)
-+	redactPlainDSNRe           = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*\S+`)
++	redactPlainDSNRe           = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*(?:\\.|[^\s'"])+`)
 +	redactBrokenURLRe          = regexp.MustCompile(`:[^:@/\s]+?@`)
-+	redactQueryParamRe         = regexp.MustCompile(`(?i)([?&](?:ssl)?password=)[^&\s#]*`)
++	redactQueryParamRe         = regexp.MustCompile(`(?i)([?&;](?:ssl)?password=)[^&;\s#]*`)
 +)
 +
  func (e *parseConfigError) Error() string {
  	connString := redactPW(e.connString)
++	msg := redactPW(e.msg)
  	if e.err == nil {
- 		return fmt.Sprintf("cannot parse `%s`: %s", connString, e.msg)
+-		return fmt.Sprintf("cannot parse `%s`: %s", connString, e.msg)
++		return fmt.Sprintf("cannot parse `%s`: %s", connString, msg)
  	}
 -	return fmt.Sprintf("cannot parse `%s`: %s (%s)", connString, e.msg, e.err.Error())
 +	errMsg := redactErrorMessage(e.err)
-+	return fmt.Sprintf("cannot parse `%s`: %s (%s)", connString, e.msg, errMsg)
++	return fmt.Sprintf("cannot parse `%s`: %s (%s)", connString, msg, errMsg)
  }
  
  func (e *parseConfigError) Unwrap() error {
@@ -1370,7 +1437,8 @@ index 42a2687..d573bf0 100644
  func redactPW(connString string) string {
 -	if strings.HasPrefix(connString, "postgres://") || strings.HasPrefix(connString, "postgresql://") {
 +	lower := strings.ToLower(connString)
-+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") || strings.HasPrefix(lower, "opengauss://") {
++	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") ||
++		strings.HasPrefix(lower, "opengauss://") || strings.HasPrefix(lower, "mogdb://") {
  		if u, err := url.Parse(connString); err == nil {
  			return redactURL(u)
  		}
@@ -1391,21 +1459,27 @@ index 42a2687..d573bf0 100644
  	return connString
  }
  
-@@ -597,5 +619,18 @@ func redactURL(u *url.URL) string {
+@@ -597,5 +621,24 @@ func redactURL(u *url.URL) string {
  	if _, pwSet := u.User.Password(); pwSet {
  		u.User = url.UserPassword(u.User.Username(), "xxxxx")
  	}
 +	if u.RawQuery != "" {
-+		q := u.Query()
-+		changed := false
-+		for key := range q {
-+			if strings.EqualFold(key, "password") || strings.EqualFold(key, "sslpassword") {
-+				q.Set(key, "xxxxx")
-+				changed = true
++		// Handle both '&' and ';' query separators cleanly.
++		normalized := strings.ReplaceAll(u.RawQuery, ";", "&")
++		q, err := url.ParseQuery(normalized)
++		if err == nil {
++			changed := false
++			for key := range q {
++				if strings.EqualFold(key, "password") || strings.EqualFold(key, "sslpassword") {
++					q.Set(key, "xxxxx")
++					changed = true
++				}
 +			}
-+		}
-+		if changed {
-+			u.RawQuery = q.Encode()
++			if changed {
++				u.RawQuery = q.Encode()
++			}
++		} else {
++			u.RawQuery = redactQueryParamRe.ReplaceAllString("?"+u.RawQuery, "${1}xxxxx")[1:]
 +		}
 +	}
  	return u.String()

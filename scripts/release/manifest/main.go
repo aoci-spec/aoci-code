@@ -102,6 +102,7 @@ func run(args []string) error {
 	toolsListSHA := flags.String("tools-list-sha256", "", "SHA-256 of the reviewed MCP tools/list protocol")
 	allowDirty := flags.Bool("allow-dirty", false, "allow a non-release rehearsal from a dirty source tree")
 	signedRelease := flags.Bool("signed-release", false, "generate the signed release v4 asset contract")
+	requireSigned := flags.Bool("require-signed", false, "refuse non-v4 unsigned manifests during --verify")
 	publisherRepository := flags.String("publisher-repository", "", "HTTPS repository identity for signed provenance")
 	publisherWorkflow := flags.String("publisher-workflow", "", "repository-relative release workflow path")
 	publisherRef := flags.String("publisher-ref", "", "exact Git ref used by the release workflow")
@@ -109,7 +110,7 @@ func run(args []string) error {
 		return err
 	}
 	if *verify != "" {
-		if err := verifyExisting(*verify); err != nil {
+		if err := verifyExistingWithOptions(*verify, *requireSigned); err != nil {
 			return err
 		}
 		writeStatus(os.Stdout, "ok", "release_manifest_verified", *verify)
@@ -241,6 +242,10 @@ func collectArtifacts(dist, output string) ([]artifact, error) {
 }
 
 func verifyExisting(path string) error {
+	return verifyExistingWithOptions(path, false)
+}
+
+func verifyExistingWithOptions(path string, requireSigned bool) error {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return err
@@ -276,14 +281,21 @@ func verifyExisting(path string) error {
 	if manifest.Schema == releaseManifestSchema {
 		return verifySignedReleaseFiles(manifest, path)
 	}
+	if requireSigned {
+		return fmt.Errorf("refusing unsigned legacy schema %q under --require-signed", manifest.Schema)
+	}
 	if manifest.SourceDirty {
 		return errors.New("manifest declares dirty source tree")
 	}
 	dist := filepath.Dir(path)
-	// Refuse silent schema downgrade from v4 to v2/v3 when signed-release
-	// evidence (such as SHA256SUMS.sigstore.json) is present in the release dir.
-	if _, statErr := os.Stat(filepath.Join(dist, "SHA256SUMS.sigstore.json")); statErr == nil {
-		return fmt.Errorf("refusing legacy schema %q in directory containing signed-release bundles", manifest.Schema)
+	// Refuse silent schema downgrade from v4 to v2/v3 when any signed-release
+	// bundle (*.sigstore.json) is present in the release directory.
+	if entries, readErr := os.ReadDir(dist); readErr == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".sigstore.json") {
+				return fmt.Errorf("refusing legacy schema %q in directory containing signed-release bundle %s", manifest.Schema, entry.Name())
+			}
+		}
 	}
 	actual, err := collectArtifacts(dist, path)
 	if err != nil {

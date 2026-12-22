@@ -1194,7 +1194,7 @@ func assertRealAcceptanceGolden(t *testing.T, engine string, snapshot dbevidence
 		if candidate.ObjectRef != objectRef || candidate.TableEvidenceSHA256 != record.TableEvidenceSHA256 || candidate.SourceSnapshotSHA256 != snapshot.SourceSnapshotSHA256 || candidate.TableCount != len(snapshot.Tables) || candidate.Drift != drift.Summary {
 			t.Fatalf("real %s acceptance identity drifted: snapshot=%s table=%s count=%d drift=%+v", engine, snapshot.SourceSnapshotSHA256, record.TableEvidenceSHA256, len(snapshot.Tables), drift.Summary)
 		}
-		expected, err := os.ReadFile(candidate.CanonicalEvidenceRef)
+		expected, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(candidate.CanonicalEvidenceRef)))
 		if err != nil {
 			t.Fatal(err)
 		}

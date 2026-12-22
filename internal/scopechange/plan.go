@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1581,22 +1582,33 @@ func activeBudgetIdentity(value *baseline.Baseline) string {
 	return ""
 }
 
+func readSafeGitFile(path string) ([]byte, error) {
+	file, _, err := afs.OpenRegularFileNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(io.LimitReader(file, 4<<20))
+}
+
 func repositoryIdentity(root string) string {
-	head, err := os.ReadFile(filepath.Join(root, ".git", "HEAD"))
+	head, err := readSafeGitFile(filepath.Join(root, ".git", "HEAD"))
 	if err != nil {
 		return digestStrings([]string{"non-git", filepath.Clean(root)})
 	}
 	value := strings.TrimSpace(string(head))
 	if strings.HasPrefix(value, "ref: ") {
 		ref := strings.TrimSpace(strings.TrimPrefix(value, "ref: "))
-		if resolved, readErr := os.ReadFile(filepath.Join(root, ".git", filepath.FromSlash(ref))); readErr == nil {
-			value = strings.TrimSpace(string(resolved))
-		} else if packed, packedErr := os.ReadFile(filepath.Join(root, ".git", "packed-refs")); packedErr == nil {
-			for _, line := range strings.Split(string(packed), "\n") {
-				fields := strings.Fields(line)
-				if len(fields) == 2 && fields[1] == ref {
-					value = fields[0]
-					break
+		if normRef, normErr := afs.NormalizeRelPath(ref); normErr == nil {
+			if resolved, readErr := readSafeGitFile(filepath.Join(root, ".git", filepath.FromSlash(normRef))); readErr == nil {
+				value = strings.TrimSpace(string(resolved))
+			} else if packed, packedErr := readSafeGitFile(filepath.Join(root, ".git", "packed-refs")); packedErr == nil {
+				for _, line := range strings.Split(string(packed), "\n") {
+					fields := strings.Fields(line)
+					if len(fields) == 2 && fields[1] == ref {
+						value = fields[0]
+						break
+					}
 				}
 			}
 		}

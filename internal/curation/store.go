@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -40,11 +41,20 @@ func HashBytes(data []byte) string {
 func Load(root string) (*Document, bool, string, error) {
 	targetPath := FilePath(root)
 
-	data, err := os.ReadFile(targetPath)
+	file, _, err := afs.OpenRegularFileNoFollow(targetPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return NewDocument(), false, HashBytes(nil), nil
 		}
+		return nil, false, "", fmt.Errorf(
+			"读取策展资产失败 %s: %w",
+			targetPath,
+			err,
+		)
+	}
+	data, err := io.ReadAll(file)
+	_ = file.Close()
+	if err != nil {
 		return nil, false, "", fmt.Errorf(
 			"读取策展资产失败 %s: %w",
 			targetPath,

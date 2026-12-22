@@ -65,11 +65,13 @@ type cognitionRefreshSession struct {
 	// chain IDs the Ledger carries (overview_capacity.go). Consumed stops for
 	// overflow hosts live directly on ownerReceipts so they share the exact
 	// per-session lifetime without a separate FIFO cap.
-	capacityStates   map[volumeDeliveryOwner]*hostCapacityState
-	capacityOrder    []volumeDeliveryOwner
-	compactionEvents map[compactionEventKey]bool
-	chains           map[deliveryChainKey]string
-	chainOrder       []deliveryChainKey
+	capacityStates       map[volumeDeliveryOwner]*hostCapacityState
+	capacityOrder        []volumeDeliveryOwner
+	compactionEvents     map[compactionEventKey]bool
+	compactionEventOrder []compactionEventKey
+	consumedEventOrder   []string
+	chains               map[deliveryChainKey]string
+	chainOrder           []deliveryChainKey
 	// authoringContracts remembers, by contract digest, the refresh
 	// generation in which this process last sent the complete authoring
 	// contract on a Maintain response (maintain_contract.go).
@@ -652,10 +654,19 @@ func (session *cognitionRefreshSession) consumeEvent(eventID string) {
 	if eventID == "" {
 		return
 	}
-	if len(session.consumedEvents) >= 256 {
+	if session.consumedEvents == nil {
 		session.consumedEvents = map[string]bool{}
 	}
+	if session.consumedEvents[eventID] {
+		return
+	}
+	for len(session.consumedEventOrder) >= 256 {
+		oldest := session.consumedEventOrder[0]
+		session.consumedEventOrder = session.consumedEventOrder[1:]
+		delete(session.consumedEvents, oldest)
+	}
 	session.consumedEvents[eventID] = true
+	session.consumedEventOrder = append(session.consumedEventOrder, eventID)
 }
 
 func (session *cognitionRefreshSession) evaluate(

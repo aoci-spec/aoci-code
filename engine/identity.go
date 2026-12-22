@@ -66,6 +66,8 @@ func (r *Repository) Identity() (*Identity, error) {
 	if data, err := os.ReadFile(paths.BaselinePath); err == nil {
 		digest := sha256.Sum256(data)
 		identity.BaselineSHA256 = hex.EncodeToString(digest[:])
+	} else if !os.IsNotExist(err) {
+		return nil, err
 	}
 	return identity, nil
 }

@@ -13,11 +13,11 @@ func exchangeAtomicPaths(_, _ string) error {
 	return fmt.Errorf("当前平台不支持原子路径交换")
 }
 
-func normalizeAtomicExchangeArtifacts(target string) error {
-	// T2-10: Refuse stray cross-platform exchange artifacts synced from another OS.
-	for _, artifact := range []string{target + ".aoci-cas.capture", target + ".aoci-cas.exchange-backup"} {
+func normalizeAtomicExchangeArtifacts(swapPath string) error {
+	// Refuse stray cross-platform exchange artifacts synced from another OS.
+	for _, artifact := range []string{swapPath + ".capture", swapPath + ".exchange-backup"} {
 		if _, err := os.Lstat(artifact); err == nil {
-			return fmt.Errorf("未决原子交换残留文件存在: %s", artifact)
+			return fmt.Errorf("%w: 未决原子交换残留文件存在: %s", ErrAtomicCASRecovery, artifact)
 		} else if !os.IsNotExist(err) {
 			return err
 		}
@@ -25,4 +25,9 @@ func normalizeAtomicExchangeArtifacts(target string) error {
 	return nil
 }
 
-func effectiveAtomicExchangeSwap(swapPath string) (string, error) { return swapPath, nil }
+func effectiveAtomicExchangeSwap(swapPath string) (string, error) {
+	if err := normalizeAtomicExchangeArtifacts(swapPath); err != nil {
+		return "", err
+	}
+	return swapPath, nil
+}

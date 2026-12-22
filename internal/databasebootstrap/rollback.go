@@ -163,20 +163,35 @@ func Rollback(root, transactionID string) (*Result, error) {
 
 func rootPreimage(preview *Preview) []byte {
 	post := []byte(preview.RootPostimage)
-	descriptor := []byte(databaseDescriptor + "\n")
-	if index := bytes.Index(post, descriptor); index >= 0 {
-		return append(append([]byte{}, post[:index]...), post[index+len(descriptor):]...)
-	}
-	descriptor = []byte(databaseDescriptor + "\r\n")
-	if index := bytes.Index(post, descriptor); index >= 0 {
-		return append(append([]byte{}, post[:index]...), post[index+len(descriptor):]...)
+	// Try CRLF before LF and check against the exact RootPreimageSHA256 so a
+	// mixed LF/CRLF aoci.txt restores its exact original bytes.
+	var fallback []byte
+	for _, descriptor := range [][]byte{
+		[]byte(databaseDescriptor + "\r\n"),
+		[]byte(databaseDescriptor + "\n"),
+	} {
+		if index := bytes.Index(post, descriptor); index >= 0 {
+			candidate := append(append([]byte{}, post[:index]...), post[index+len(descriptor):]...)
+			if preview.RootPreimageSHA256 == "" || cognitiontxn.SHA256(candidate) == preview.RootPreimageSHA256 {
+				return candidate
+			}
+			if fallback == nil {
+				fallback = candidate
+			}
+		}
 	}
 	// A Root without a final line break got the descriptor as its new last
 	// line, after the separator addDatabaseDescriptor inserted.
 	for _, separator := range []string{"\r\n", "\n"} {
 		if tail := []byte(separator + databaseDescriptor); bytes.HasSuffix(post, tail) {
-			return append([]byte{}, post[:len(post)-len(tail)]...)
+			candidate := append([]byte{}, post[:len(post)-len(tail)]...)
+			if preview.RootPreimageSHA256 == "" || cognitiontxn.SHA256(candidate) == preview.RootPreimageSHA256 {
+				return candidate
+			}
+			if fallback == nil {
+				fallback = candidate
+			}
 		}
 	}
-	return nil
+	return fallback
 }

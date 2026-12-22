@@ -358,7 +358,7 @@ func newServer(root, version string, isolatedLocale bool) (*mcp.Server, error) {
 			return nil, err
 		}
 	} else {
-		if err := textassets.SetActiveLocale(cfg.Locale); err != nil {
+		if err := mcpLocaleLease.setBaseLocale(cfg.Locale); err != nil {
 			return nil, err
 		}
 	}

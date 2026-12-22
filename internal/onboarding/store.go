@@ -106,7 +106,12 @@ func readArtifact(root, relative string) ([]byte, error) {
 	if err != nil || rel == ".." || len(rel) >= 3 && rel[:3] == ".."+string(filepath.Separator) {
 		return nil, fmt.Errorf("onboarding_artifact_path_invalid")
 	}
-	return os.ReadFile(abs)
+	file, _, err := afs.OpenRegularFileNoFollow(abs)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(file)
 }
 
 // decodeStrict refuses duplicate keys under encoding/json's case-insensitive

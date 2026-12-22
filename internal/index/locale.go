@@ -13,7 +13,7 @@ const localeMarkerPrefix = "#Locale:"
 // DetectLocale returns the explicit machine-readable index locale. An index
 // created before rc9 has no marker and deterministically remains zh-CN.
 func DetectLocale(indexText string) (string, bool, error) {
-	indexText = strings.TrimPrefix(indexText, "\ufeff")
+	indexText = strings.TrimLeft(indexText, "\ufeff")
 	locale := ""
 	explicit := false
 	for _, line := range strings.Split(indexText, "\n") {
@@ -64,8 +64,8 @@ func ReplaceLocaleMarker(raw []byte, locale string) ([]byte, error) {
 	}
 	bom := []byte{0xef, 0xbb, 0xbf}
 	prefix := 0
-	if bytes.HasPrefix(raw, bom) {
-		prefix = len(bom)
+	for bytes.HasPrefix(raw[prefix:], bom) {
+		prefix += len(bom)
 	}
 	for start := prefix; start <= len(raw); {
 		end := bytes.IndexByte(raw[start:], '\n')

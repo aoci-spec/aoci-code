@@ -569,18 +569,19 @@ var (
 	redactDoubleQuotedDSNRe    = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*"(?:\\.|[^"])*"`)
 	redactUnterminatedSingleRe = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*'(?:\\.|[^'])*$`)
 	redactUnterminatedDoubleRe = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*"(?:\\.|[^"])*$`)
-	redactPlainDSNRe           = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*\S+`)
+	redactPlainDSNRe           = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*(?:\\.|[^\s'"])+`)
 	redactBrokenURLRe          = regexp.MustCompile(`:[^:@/\s]+?@`)
-	redactQueryParamRe         = regexp.MustCompile(`(?i)([?&](?:ssl)?password=)[^&\s#]*`)
+	redactQueryParamRe         = regexp.MustCompile(`(?i)([?&;](?:ssl)?password=)[^&;\s#]*`)
 )
 
 func (e *parseConfigError) Error() string {
 	connString := redactPW(e.connString)
+	msg := redactPW(e.msg)
 	if e.err == nil {
-		return fmt.Sprintf("cannot parse `%s`: %s", connString, e.msg)
+		return fmt.Sprintf("cannot parse `%s`: %s", connString, msg)
 	}
 	errMsg := redactErrorMessage(e.err)
-	return fmt.Sprintf("cannot parse `%s`: %s (%s)", connString, e.msg, errMsg)
+	return fmt.Sprintf("cannot parse `%s`: %s (%s)", connString, msg, errMsg)
 }
 
 func (e *parseConfigError) Unwrap() error {
@@ -597,7 +598,8 @@ func redactErrorMessage(err error) string {
 
 func redactPW(connString string) string {
 	lower := strings.ToLower(connString)
-	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") || strings.HasPrefix(lower, "opengauss://") {
+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") ||
+		strings.HasPrefix(lower, "opengauss://") || strings.HasPrefix(lower, "mogdb://") {
 		if u, err := url.Parse(connString); err == nil {
 			return redactURL(u)
 		}
@@ -620,16 +622,22 @@ func redactURL(u *url.URL) string {
 		u.User = url.UserPassword(u.User.Username(), "xxxxx")
 	}
 	if u.RawQuery != "" {
-		q := u.Query()
-		changed := false
-		for key := range q {
-			if strings.EqualFold(key, "password") || strings.EqualFold(key, "sslpassword") {
-				q.Set(key, "xxxxx")
-				changed = true
+		// Handle both '&' and ';' query separators cleanly.
+		normalized := strings.ReplaceAll(u.RawQuery, ";", "&")
+		q, err := url.ParseQuery(normalized)
+		if err == nil {
+			changed := false
+			for key := range q {
+				if strings.EqualFold(key, "password") || strings.EqualFold(key, "sslpassword") {
+					q.Set(key, "xxxxx")
+					changed = true
+				}
 			}
-		}
-		if changed {
-			u.RawQuery = q.Encode()
+			if changed {
+				u.RawQuery = q.Encode()
+			}
+		} else {
+			u.RawQuery = redactQueryParamRe.ReplaceAllString("?"+u.RawQuery, "${1}xxxxx")[1:]
 		}
 	}
 	return u.String()

@@ -347,6 +347,7 @@ func executeCLIWithInput(
 	// at a directory a finished test already deleted must not leak into the
 	// next direct command execution.
 	defer resetRootFlags()
+	defer clearReadOnlyGenerationGuard()
 	previousLocale := textassets.ActiveLocale()
 	defer func() { _ = textassets.SetActiveLocale(previousLocale) }()
 	if err := activateInvocationLocale(args); err != nil {

@@ -31,7 +31,7 @@ func TestLinuxProcessIdentityProductionReclaimParity(t *testing.T) {
 		}
 	})
 
-	t.Run("eperm_with_missing_proc_stat_matches_b87c207_reclaimable", func(t *testing.T) {
+	t.Run("eperm_with_missing_proc_stat_stays_conservative_under_hidepid", func(t *testing.T) {
 		prevSig := signalZero
 		prevPath := procStatPath
 		signalZero = func(int) error { return syscall.EPERM }
@@ -42,12 +42,12 @@ func TestLinuxProcessIdentityProductionReclaimParity(t *testing.T) {
 		})
 
 		_, alive, known := processIdentity(1)
-		if !known || alive {
-			t.Fatalf("EPERM + ENOENT /proc/<pid>/stat (hidepid) must match b87c207 (alive=false, known=true), got alive=%v known=%v", alive, known)
+		if known || !alive {
+			t.Fatalf("EPERM + ENOENT /proc/<pid>/stat (hidepid) must return (alive=true, known=false), got alive=%v known=%v", alive, known)
 		}
 	})
 
-	t.Run("live_kill_with_missing_proc_stat_matches_b87c207_reclaimable", func(t *testing.T) {
+	t.Run("live_kill_with_missing_proc_stat_stays_conservative_when_still_alive", func(t *testing.T) {
 		prevSig := signalZero
 		prevPath := procStatPath
 		signalZero = func(int) error { return nil }
@@ -58,8 +58,31 @@ func TestLinuxProcessIdentityProductionReclaimParity(t *testing.T) {
 		})
 
 		_, alive, known := processIdentity(12345)
+		if known || !alive {
+			t.Fatalf("nil kill + ENOENT /proc/<pid>/stat while still alive must return (alive=true, known=false), got alive=%v known=%v", alive, known)
+		}
+	})
+
+	t.Run("race_exit_between_kill_and_proc_stat_returns_not_alive_known", func(t *testing.T) {
+		prevSig := signalZero
+		prevPath := procStatPath
+		calls := 0
+		signalZero = func(int) error {
+			calls++
+			if calls == 1 {
+				return nil
+			}
+			return syscall.ESRCH
+		}
+		procStatPath = func(int) string { return filepath.Join(t.TempDir(), "nonexistent-stat") }
+		t.Cleanup(func() {
+			signalZero = prevSig
+			procStatPath = prevPath
+		})
+
+		_, alive, known := processIdentity(12345)
 		if !known || alive {
-			t.Fatalf("nil kill + ENOENT /proc/<pid>/stat (no /proc or hidepid) must match b87c207 (alive=false, known=true), got alive=%v known=%v", alive, known)
+			t.Fatalf("race exit (nil then ESRCH on ENOENT) must return (alive=false, known=true), got alive=%v known=%v", alive, known)
 		}
 	})
 

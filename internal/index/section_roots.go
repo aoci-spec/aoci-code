@@ -17,8 +17,8 @@ import (
 // already neutral and is returned unchanged.
 func RelocateSectionRoots(text, repoRoot string) (string, int, error) {
 	bom := ""
-	if strings.HasPrefix(text, "\ufeff") {
-		bom = "\ufeff"
+	for strings.HasPrefix(text, "\ufeff") {
+		bom += "\ufeff"
 		text = strings.TrimPrefix(text, "\ufeff")
 	}
 	lines, eol, trailingNL := splitPreserve(text)

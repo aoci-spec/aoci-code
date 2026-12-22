@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aoci-spec/aoci-code/internal/dbevidence/mongocatalog/extjson"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -113,24 +114,8 @@ func encodeIndexes(indexes []bson.Raw) (bson.A, error) {
 	return records, nil
 }
 
-// orderedDocument sorts independent fields at this level only. A RawValue is
-// emitted with its original bytes, preserving BSON types and nested order.
 func orderedDocument(document bson.Raw) (bson.D, error) {
-	elements, err := document.Elements()
-	if err != nil {
-		return nil, errors.New("MongoDB Evidence contains an invalid BSON document")
-	}
-	fields := make(bson.D, 0, len(elements))
-	for _, element := range elements {
-		fields = append(fields, bson.E{Key: element.Key(), Value: element.Value()})
-	}
-	slices.SortFunc(fields, func(left, right bson.E) int { return strings.Compare(left.Key, right.Key) })
-	for i := 1; i < len(fields); i++ {
-		if fields[i-1].Key == fields[i].Key {
-			return nil, errors.New("MongoDB Evidence contains duplicate BSON field names")
-		}
-	}
-	return fields, nil
+	return extjson.OrderedDocument(document)
 }
 
 func projectCollections(catalog []observation) ([]Collection, error) {
@@ -282,161 +267,44 @@ func projectCollection(collection observation) (Collection, error) {
 // ValidCollectionName reports whether name is an admissible logical MongoDB
 // collection or view name for Evidence identity and storage.
 func ValidCollectionName(name string) bool {
-	return name != "" && name != "." && name != ".." && utf8.ValidString(name) &&
-		strings.TrimSpace(name) == name && strings.IndexFunc(name, unicode.IsControl) < 0 &&
-		!strings.HasPrefix(name, "system.")
+	return extjson.ValidCollectionName(name)
 }
 
 // CanonicalizeOptionsJSON parses and re-encodes a MongoDB collection options
 // document as strict Canonical Extended JSON with sorted top-level keys and
 // preserved nested BSON types and order.
 func CanonicalizeOptionsJSON(raw json.RawMessage) (json.RawMessage, error) {
-	doc, err := unmarshalExtJSONDoc(raw)
-	if err != nil {
-		return nil, err
-	}
-	fields, err := orderedDocument(doc)
-	if err != nil {
-		return nil, err
-	}
-	for _, field := range fields {
-		switch field.Key {
-		case "storageEngine", "validator", "validationLevel", "validationAction", "viewOn", "pipeline":
-			return nil, errors.New("MongoDB Evidence options contains disallowed field " + field.Key)
-		}
-	}
-	return marshalExtJSONDoc(fields)
+	return extjson.CanonicalizeOptionsJSON(raw)
 }
 
 // CanonicalizeValidatorJSON parses and re-encodes a MongoDB validator object
 // (validator, validationLevel, validationAction) as strict Canonical Extended JSON.
 func CanonicalizeValidatorJSON(raw json.RawMessage) (json.RawMessage, error) {
-	doc, err := unmarshalExtJSONDoc(raw)
-	if err != nil {
-		return nil, err
-	}
-	fields, err := orderedDocument(doc)
-	if err != nil {
-		return nil, err
-	}
-	if len(fields) == 0 {
-		return nil, errors.New("MongoDB Evidence validator must be omitted when empty")
-	}
-	for _, field := range fields {
-		switch field.Key {
-		case "validator", "validationLevel", "validationAction":
-		default:
-			return nil, errors.New("MongoDB Evidence validator contains unexpected field " + field.Key)
-		}
-	}
-	return marshalExtJSONDoc(fields)
+	return extjson.CanonicalizeValidatorJSON(raw)
 }
 
 // CanonicalizePipelineJSON parses and re-encodes a MongoDB view pipeline array
 // as strict Canonical Extended JSON, preserving stage and expression order.
 func CanonicalizePipelineJSON(raw json.RawMessage) (json.RawMessage, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) < 2 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {
-		return nil, errors.New("MongoDB Evidence view pipeline must be a JSON array")
-	}
-	wrapped := make([]byte, 0, len(trimmed)+6)
-	wrapped = append(wrapped, `{"p":`...)
-	wrapped = append(wrapped, trimmed...)
-	wrapped = append(wrapped, '}')
-	var doc bson.Raw
-	if err := bson.UnmarshalExtJSON(wrapped, true, &doc); err != nil {
-		return nil, errors.New("MongoDB Evidence view pipeline is not valid Canonical Extended JSON")
-	}
-	if err := doc.Validate(); err != nil {
-		return nil, errors.New("MongoDB Evidence view pipeline contains invalid BSON")
-	}
-	arr, ok := doc.Lookup("p").ArrayOK()
-	if !ok {
-		return nil, errors.New("MongoDB Evidence view pipeline must decode to a BSON array")
-	}
-	if err := validatePipelineArray(arr); err != nil {
-		return nil, err
-	}
-	return marshalExtJSONArray(arr, marshalExtJSONDoc)
+	return extjson.CanonicalizePipelineJSON(raw)
 }
 
 // CanonicalizeIndexJSON parses and re-encodes one MongoDB index definition as
 // strict Canonical Extended JSON and returns its canonical index name.
 func CanonicalizeIndexJSON(raw json.RawMessage) (string, json.RawMessage, error) {
-	doc, err := unmarshalExtJSONDoc(raw)
-	if err != nil {
-		return "", nil, err
-	}
-	name, ok := doc.Lookup("name").StringValueOK()
-	if !ok || name == "" {
-		return "", nil, errors.New("MongoDB Evidence index has no name")
-	}
-	if _, ok := doc.Lookup("key").DocumentOK(); !ok {
-		return "", nil, errors.New("MongoDB Evidence index has no key document")
-	}
-	if doc.Lookup("buildUUID").Type != 0 {
-		return "", nil, errors.New("MongoDB Evidence cannot encode an unfinished index build")
-	}
-	fields, err := orderedDocument(doc)
-	if err != nil {
-		return "", nil, err
-	}
-	for _, field := range fields {
-		if field.Key == "ns" || field.Key == "storageEngine" {
-			return "", nil, errors.New("MongoDB Evidence index contains disallowed field " + field.Key)
-		}
-	}
-	encoded, err := marshalExtJSONDoc(fields)
-	if err != nil {
-		return "", nil, err
-	}
-	return name, encoded, nil
+	return extjson.CanonicalizeIndexJSON(raw)
 }
 
 func validatePipelineArray(arr bson.RawArray) error {
-	if err := arr.Validate(); err != nil {
-		return errors.New("MongoDB Evidence view pipeline contains invalid BSON")
-	}
-	values, err := arr.Values()
-	if err != nil {
-		return errors.New("MongoDB Evidence view pipeline stages are unreadable")
-	}
-	for _, value := range values {
-		stage, ok := value.DocumentOK()
-		if !ok {
-			return errors.New("MongoDB Evidence view pipeline stage must be a document")
-		}
-		if err := stage.Validate(); err != nil {
-			return errors.New("MongoDB Evidence view pipeline stage contains invalid BSON")
-		}
-	}
-	return nil
+	return extjson.ValidatePipelineArray(arr)
 }
 
 func unmarshalExtJSONDoc(raw json.RawMessage) (bson.Raw, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
-		return nil, errors.New("MongoDB Evidence expects a JSON object")
-	}
-	var doc bson.Raw
-	if err := bson.UnmarshalExtJSON(trimmed, true, &doc); err != nil {
-		return nil, errors.New("MongoDB Evidence is not valid Canonical Extended JSON")
-	}
-	if err := doc.Validate(); err != nil {
-		return nil, errors.New("MongoDB Evidence contains invalid BSON")
-	}
-	return doc, nil
+	return extjson.UnmarshalDoc(raw)
 }
 
 func marshalExtJSONDoc(doc bson.D) (json.RawMessage, error) {
-	if doc == nil {
-		doc = bson.D{}
-	}
-	encoded, err := bson.MarshalExtJSON(doc, true, false)
-	if err != nil {
-		return nil, err
-	}
-	return json.RawMessage(encoded), nil
+	return extjson.MarshalDoc(doc)
 }
 
 // A literal document such as {"$numberLong":"42"} encodes exactly like
@@ -495,15 +363,5 @@ func sameBSONTypes(a, b bson.Raw) bool {
 }
 
 func marshalExtJSONArray(arr any, encode func(bson.D) (json.RawMessage, error)) (json.RawMessage, error) {
-	if rawArr, ok := arr.(bson.RawArray); ok {
-		arr = bson.RawValue{Type: bson.TypeArray, Value: rawArr}
-	}
-	encoded, err := encode(bson.D{{Key: "p", Value: arr}})
-	if err != nil {
-		return nil, err
-	}
-	if !bytes.HasPrefix(encoded, []byte(`{"p":`)) || !bytes.HasSuffix(encoded, []byte("}")) {
-		return nil, errors.New("unexpected Extended JSON array wrapper")
-	}
-	return json.RawMessage(encoded[5 : len(encoded)-1]), nil
+	return extjson.MarshalArray(arr, encode)
 }

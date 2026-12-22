@@ -45,11 +45,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -207,10 +208,24 @@ func ledgerPath(root string) string {
 	return filepath.Join(root, ".aoci", "ledger.jsonl")
 }
 
+var ledgerWritesDisabled atomic.Int32
+
+// DisableWrites suppresses Ledger appends until the returned restore function
+// runs. Calls are re-entrant and safe to invoke multiple times.
+func DisableWrites() func() {
+	ledgerWritesDisabled.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			ledgerWritesDisabled.Add(-1)
+		})
+	}
+}
+
 // Append appends one event.
 // With enabled=false it skips silently; any failure only warns on stderr and never blocks the main flow.
 func Append(root string, enabled bool, ev Event) {
-	if !enabled {
+	if !enabled || ledgerWritesDisabled.Load() > 0 {
 		return
 	}
 
@@ -227,32 +242,12 @@ func Append(root string, enabled bool, ev Event) {
 		return
 	}
 	target := ledgerPath(root)
-	info, statErr := os.Lstat(target)
-	if statErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			writeDiagnostic("ledger.open_failed", errors.New("refusing symlink or non-regular ledger file"))
-			return
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		writeDiagnostic("ledger.open_failed", statErr)
-		return
-	}
-
-	file, err := os.OpenFile(
-		target,
-		os.O_APPEND|os.O_CREATE|os.O_WRONLY,
-		0o644,
-	)
+	file, err := afs.OpenAppendRegularFileNoFollow(target, 0o644)
 	if err != nil {
 		writeDiagnostic("ledger.open_failed", err)
 		return
 	}
 	defer file.Close()
-	opened, fstatErr := file.Stat()
-	if fstatErr != nil || !opened.Mode().IsRegular() || (statErr == nil && !os.SameFile(info, opened)) {
-		writeDiagnostic("ledger.open_failed", errors.New("ledger file changed or is not a regular file"))
-		return
-	}
 
 	// One event lands through one Write, so this process never splits a JSONL line into several writes on its own.
 	if _, err := file.Write(append(line, '\n')); err != nil {
@@ -368,21 +363,13 @@ func newEventID() string {
 // It returns (event list, corrupt line count); a missing file returns an empty list with zero corruption.
 // A positive n bounds retained events while still counting corruption across the whole file; n <= 0 reads all events.
 func Recent(root string, n int) ([]Event, int) {
-	// T6-10: Refuse symlinks and non-regular files (e.g. FIFOs) before opening.
+	// Refuse symlinks and non-regular files (e.g. FIFOs) atomically via no-follow non-blocking open.
 	target := ledgerPath(root)
-	info, statErr := os.Lstat(target)
-	if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return []Event{}, 0
-	}
-	file, err := os.Open(target)
+	file, _, err := afs.OpenRegularFileNoFollow(target)
 	if err != nil {
 		return []Event{}, 0
 	}
 	defer file.Close()
-	opened, fstatErr := file.Stat()
-	if fstatErr != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
-		return []Event{}, 0
-	}
 
 	var all []Event
 	next := 0

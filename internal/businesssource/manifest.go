@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -266,6 +267,9 @@ func aggregate(manifest *Manifest) string {
 func gitHead(root string) string {
 	if head, ok := afs.GitHeadFast(root); ok {
 		return head
+	}
+	if _, err := os.Lstat(filepath.Join(root, ".git")); err != nil {
+		return ""
 	}
 	command := afs.UntrustedRepositoryGitCommand(root, "rev-parse", "HEAD")
 	data, err := command.Output()

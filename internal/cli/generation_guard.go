@@ -3,9 +3,11 @@ package cli
 import (
 	"strings"
 
+	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/buildinfo"
 	"github.com/aoci-spec/aoci-code/internal/config"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
+	"github.com/aoci-spec/aoci-code/internal/ledger"
 	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 	"github.com/spf13/cobra"
 )
@@ -137,18 +139,38 @@ func commandMutatesRepository(commandPath string) bool {
 	return true
 }
 
+var readOnlyGenerationRestore func()
+
+func clearReadOnlyGenerationGuard() {
+	if readOnlyGenerationRestore != nil {
+		restore := readOnlyGenerationRestore
+		readOnlyGenerationRestore = nil
+		restore()
+	}
+}
+
 // enforceGenerationGuard is the single shared CLI checkpoint for
 // min_aoci_version. It runs in root PersistentPreRunE before any subcommand
 // RunE or recovery gate, reads .aoci/config.json strictly read-only, and stops
 // mutating/recovery commands with zero filesystem writes when blocked.
+// For allowed read-only commands (except long-lived `aoci mcp`), it suppresses
+// Ledger and fingerprint-cache writes whenever min_aoci_version is unmet.
 func enforceGenerationGuard(command *cobra.Command, _ []string) error {
-	if command == nil || !commandMutatesRepository(command.CommandPath()) {
+	if command == nil {
+		return nil
+	}
+	cmdPath := command.CommandPath()
+	mutates := commandMutatesRepository(cmdPath)
+	if !mutates && cmdPath == "aoci mcp" {
 		return nil
 	}
 	root := strings.TrimSpace(flagRepo)
 	if root == "" {
 		resolved, err := resolveRepoRoot()
 		if err != nil {
+			if !mutates {
+				return nil
+			}
 			// Fresh init in an uninitialized directory: check cwd directly.
 			root = "."
 		} else {
@@ -162,7 +184,16 @@ func enforceGenerationGuard(command *cobra.Command, _ []string) error {
 		return nil
 	}
 	if check.Blocked() {
-		return generationGuardExitError(check)
+		if mutates {
+			return generationGuardExitError(check)
+		}
+		clearReadOnlyGenerationGuard()
+		restoreCache := baseline.DisableFingerprintCacheWrites()
+		restoreLedger := ledger.DisableWrites()
+		readOnlyGenerationRestore = func() {
+			restoreLedger()
+			restoreCache()
+		}
 	}
 	return nil
 }

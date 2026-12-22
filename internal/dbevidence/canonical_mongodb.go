@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"sort"
 
-	"github.com/aoci-spec/aoci-code/internal/dbevidence/mongocatalog"
+	"github.com/aoci-spec/aoci-code/internal/dbevidence/mongocatalog/extjson"
 )
 
 // CanonicalCollection validates and canonicalizes one MongoDB CollectionEvidence
@@ -28,7 +28,7 @@ func CanonicalCollection(collection CollectionEvidence) (CollectionEvidence, []b
 	if collection.Database == "" || collection.Namespace != collection.Database {
 		return CollectionEvidence{}, nil, "", ComponentHashes{}, fmt.Errorf("collection namespace must equal database")
 	}
-	if !mongocatalog.ValidCollectionName(collection.Name) {
+	if !extjson.ValidCollectionName(collection.Name) {
 		return CollectionEvidence{}, nil, "", ComponentHashes{}, fmt.Errorf("collection name %q is invalid", collection.Name)
 	}
 	wantRef, err := CanonicalObjectRef(collection.SourceID, collection.Namespace, collection.Name)
@@ -61,14 +61,14 @@ func CanonicalCollection(collection CollectionEvidence) (CollectionEvidence, []b
 		return CollectionEvidence{}, nil, "", ComponentHashes{}, fmt.Errorf("unsupported collection kind %q", collection.Kind)
 	}
 
-	canonOpts, err := mongocatalog.CanonicalizeOptionsJSON(collection.Options)
+	canonOpts, err := extjson.CanonicalizeOptionsJSON(collection.Options)
 	if err != nil {
 		return CollectionEvidence{}, nil, "", ComponentHashes{}, fmt.Errorf("collection %s options: %w", collection.ObjectRef, err)
 	}
 	collection.Options = canonOpts
 
 	if len(collection.Validator) > 0 {
-		canonValidator, err := mongocatalog.CanonicalizeValidatorJSON(collection.Validator)
+		canonValidator, err := extjson.CanonicalizeValidatorJSON(collection.Validator)
 		if err != nil {
 			return CollectionEvidence{}, nil, "", ComponentHashes{}, fmt.Errorf("collection %s validator: %w", collection.ObjectRef, err)
 		}
@@ -78,10 +78,10 @@ func CanonicalCollection(collection CollectionEvidence) (CollectionEvidence, []b
 	}
 
 	if collection.View != nil {
-		if !mongocatalog.ValidCollectionName(collection.View.ViewOn) {
+		if !extjson.ValidCollectionName(collection.View.ViewOn) {
 			return CollectionEvidence{}, nil, "", ComponentHashes{}, fmt.Errorf("view %s has invalid view_on %q", collection.ObjectRef, collection.View.ViewOn)
 		}
-		canonPipeline, err := mongocatalog.CanonicalizePipelineJSON(collection.View.Pipeline)
+		canonPipeline, err := extjson.CanonicalizePipelineJSON(collection.View.Pipeline)
 		if err != nil {
 			return CollectionEvidence{}, nil, "", ComponentHashes{}, fmt.Errorf("view %s pipeline: %w", collection.ObjectRef, err)
 		}
@@ -94,7 +94,7 @@ func CanonicalCollection(collection CollectionEvidence) (CollectionEvidence, []b
 	}
 	namedIndexes := make([]namedIndex, 0, len(collection.Indexes))
 	for _, rawIdx := range collection.Indexes {
-		name, canonIdx, err := mongocatalog.CanonicalizeIndexJSON(rawIdx)
+		name, canonIdx, err := extjson.CanonicalizeIndexJSON(rawIdx)
 		if err != nil {
 			return CollectionEvidence{}, nil, "", ComponentHashes{}, fmt.Errorf("collection %s index: %w", collection.ObjectRef, err)
 		}

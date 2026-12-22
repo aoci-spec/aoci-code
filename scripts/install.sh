@@ -89,10 +89,27 @@ detect_arch() {
 fetch_to() {
   local url="$1"
   local dest="$2"
+  case "$url" in
+    file://*)
+      local src="${url#file://}"
+      if [ ! -f "$src" ]; then
+        echo "install.sh: local file not found: ${src}" >&2
+        exit 1
+      fi
+      cp "$src" "$dest"
+      return 0
+      ;;
+    https://*)
+      ;;
+    *)
+      echo "install.sh: refusing unsupported URL scheme (only https:// and file:// are allowed): ${url}" >&2
+      exit 1
+      ;;
+  esac
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --proto '=https,file' --tlsv1.2 -o "$dest" "$url"
+    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$dest" "$url"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q -O "$dest" "$url"
+    wget -q --https-only --secure-protocol=TLSv1_2 -O "$dest" "$url"
   else
     echo "install.sh: neither curl nor wget is installed" >&2
     exit 1
@@ -113,8 +130,7 @@ compute_sha256() {
 
 resolve_latest_tag() {
   local api_url="https://api.github.com/repos/${REPOSITORY}/releases/latest"
-  local meta
-  meta="$(mktemp)"
+  local meta="${STAGE_DIR}/latest-release.json"
   fetch_to "$api_url" "$meta"
   local tag
   tag="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$meta" | head -n 1)"
@@ -128,6 +144,16 @@ resolve_latest_tag() {
 
 OS="$(detect_os)"
 ARCH="$(detect_arch)"
+
+STAGE_DIR="$(mktemp -d)"
+TMP_DEST=""
+cleanup() {
+  rm -rf "$STAGE_DIR"
+  if [ -n "$TMP_DEST" ] && [ -e "$TMP_DEST" ]; then
+    rm -f "$TMP_DEST"
+  fi
+}
+trap cleanup EXIT
 
 if [ -z "$VERSION" ]; then
   if [ -n "$BASE_URL" ]; then
@@ -149,13 +175,18 @@ fi
 
 ARCHIVE="aoci_${NUM_VERSION}_${OS}_${ARCH}.tar.gz"
 if [ -n "$BASE_URL" ]; then
-  DOWNLOAD_BASE="${BASE_URL%/}"
+  case "$BASE_URL" in
+    https://*|file://*)
+      DOWNLOAD_BASE="${BASE_URL%/}"
+      ;;
+    *)
+      echo "install.sh: --base-url must use https:// or file://: ${BASE_URL}" >&2
+      exit 2
+      ;;
+  esac
 else
   DOWNLOAD_BASE="https://github.com/${REPOSITORY}/releases/download/${TAG}"
 fi
-
-STAGE_DIR="$(mktemp -d)"
-trap 'rm -rf "$STAGE_DIR"' EXIT
 
 echo "Downloading ${ARCHIVE} and SHA256SUMS (${TAG})..."
 fetch_to "${DOWNLOAD_BASE}/SHA256SUMS" "${STAGE_DIR}/SHA256SUMS"
@@ -201,11 +232,17 @@ if [ ! -f "$EXTRACTED_BIN" ] || [ -L "$EXTRACTED_BIN" ]; then
 fi
 
 mkdir -p "$INSTALL_DIR"
-TMP_DEST="${INSTALL_DIR}/.aoci.install.$$"
+INSTALL_DIR="$(cd "$INSTALL_DIR" && pwd)"
+INSTALLED_BIN="${INSTALL_DIR}/aoci"
+if [ -d "$INSTALLED_BIN" ]; then
+  echo "install.sh: destination path is a directory: ${INSTALLED_BIN}" >&2
+  exit 1
+fi
+TMP_DEST="$(mktemp "${INSTALL_DIR}/.aoci.install.XXXXXX")"
 cp "$EXTRACTED_BIN" "$TMP_DEST"
 chmod 0755 "$TMP_DEST"
-mv -f "$TMP_DEST" "${INSTALL_DIR}/aoci"
+mv -f "$TMP_DEST" "$INSTALLED_BIN"
+TMP_DEST=""
 
-INSTALLED_BIN="${INSTALL_DIR}/aoci"
 echo "Installed: ${INSTALLED_BIN}"
 "$INSTALLED_BIN" --version

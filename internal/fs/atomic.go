@@ -814,6 +814,16 @@ func isSafeUserLockDir(dir string) bool {
 	return info.Mode()&os.ModeSymlink == 0 && info.IsDir() && ownedByCurrentUser(info) && info.Mode().Perm()&0o022 == 0
 }
 
+// IsSafePrivateDir reports whether dir exists as a real non-symlink directory
+// owned by the current user without group/other write bits.
+func IsSafePrivateDir(dir string) bool {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeSymlink == 0 && info.IsDir() && ownedByCurrentUser(info) && info.Mode().Perm()&0o022 == 0
+}
+
 // atomicCASLockDir is the shared temporary lock directory while it belongs to
 // this user. Another user's directory there (a multi-user host, audit G1-06)
 // cannot take this user's lock files, so this user gets its own; if the
@@ -821,11 +831,7 @@ func isSafeUserLockDir(dir string) bool {
 // private cache directory.
 func atomicCASLockDir() string {
 	shared := filepath.Join(os.TempDir(), "aoci-cas-locks")
-	if info, err := os.Lstat(shared); err == nil {
-		if info.Mode()&os.ModeSymlink == 0 && info.IsDir() && ownedByCurrentUser(info) {
-			return shared
-		}
-	} else if errors.Is(err, os.ErrNotExist) {
+	if isSafeUserLockDir(shared) {
 		return shared
 	}
 	perUser := shared + "-" + currentUserTag()

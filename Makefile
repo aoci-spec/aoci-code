@@ -235,7 +235,7 @@ fuzz-smoke:
 # The integration tests require the explicit temporary database environment.
 # An unconfigured local run reports skips; remote Full Confidence supplies both engines.
 database-integration:
-	$(GO_BIN) test -tags=integration -count=1 ./internal/dbevidence/...
+	$(GO_BIN) test -tags=integration -count=1 ./internal/dbevidence ./internal/dbevidence/collect
 
 clean-room-smoke:
 	bash scripts/release/clean-room-smoke.sh

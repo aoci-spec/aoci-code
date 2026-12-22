@@ -50,3 +50,34 @@ func openRegularFileNoFollow(path string) (*os.File, os.FileInfo, error) {
 	}
 	return f, finfo, nil
 }
+
+// OpenAppendRegularFileNoFollow opens path for append-only writing without
+// following symlinks or blocking on FIFOs/devices.
+func OpenAppendRegularFileNoFollow(path string, perm os.FileMode) (*os.File, error) {
+	linfo, statErr := os.Lstat(path)
+	if statErr == nil {
+		if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, path)
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return nil, statErr
+	}
+	fd, err := unix.Open(path, unix.O_APPEND|unix.O_CREAT|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, uint32(perm))
+	if err != nil {
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EISDIR) || errors.Is(err, unix.ENXIO) {
+			return nil, fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, path)
+		}
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	finfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !finfo.Mode().IsRegular() || (statErr == nil && !os.SameFile(linfo, finfo)) {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, path)
+	}
+	return f, nil
+}

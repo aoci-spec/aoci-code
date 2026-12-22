@@ -112,10 +112,14 @@ func IsSectionCommentLine(line string) bool {
 // after it, so nothing that was decidable before becomes undecidable.
 // nameEnd is the offset of the "[" that opens the tag.
 func EntryTagSpan(line string) (nameEnd, tagStart, tagEnd int, ok bool) {
-	for _, re := range []*regexp.Regexp{consistencyEntryRe, extendedEntryRe} {
-		if m := re.FindStringSubmatchIndex(line); m != nil {
-			return m[4] - 1, m[4], m[5], true
-		}
+	if m := consistencyEntryRe.FindStringSubmatchIndex(line); m != nil &&
+		strings.TrimSpace(line[m[2]:m[3]]) != "" &&
+		strings.HasPrefix(strings.TrimSpace(line[m[6]:m[7]]), "F:") {
+		return m[4] - 1, m[4], m[5], true
+	}
+	if m := extendedEntryRe.FindStringSubmatchIndex(line); m != nil &&
+		strings.TrimSpace(line[m[2]:m[3]]) != "" {
+		return m[4] - 1, m[4], m[5], true
 	}
 	open := strings.Index(line, "[")
 	if open < 0 {

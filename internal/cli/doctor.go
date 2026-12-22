@@ -418,7 +418,7 @@ func checkVolumesIntegrationDrift(rep *doctorReport, root string, bindings []hoo
 			continue
 		}
 		// Escape terminal control and bidi overrides in untrusted configured commands while keeping benign Unicode (ZWNJ/ZWJ/SHY/BOM) intact.
-		versionProbe := quoteShellArg(safeConfigured) + " --version"
+		versionProbe := formatAbsoluteVersionCommand(safeConfigured)
 		rep.line(stateWarn, cliMessage("doctor.label.host_binary_mismatch", safeConfigRel),
 			cliMessage("doctor.host_binary_mismatch", safeConfigured, safeCurrent, versionProbe, safeConfigRel, safeCurrent))
 	}

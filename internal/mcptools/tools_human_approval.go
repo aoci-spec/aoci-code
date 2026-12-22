@@ -257,11 +257,18 @@ func decideHumanApproval(ctx context.Context, request *mcp.CallToolRequest, cfg 
 func humanApprovalAsk(ctx context.Context, request *mcp.CallToolRequest, session *mcp.ServerSession, pending *pendingApproval) (*mcp.ElicitResult, *mcp.CallToolResult, bool) {
 	form := &mcp.ElicitParams{Mode: "form", Message: pending.dialog, RequestedSchema: humanApprovalFormSchema()}
 	if !asksThroughInputRequests(session) || request == nil || request.Params == nil {
-		answer, err := session.Elicit(ctx, form)
-		if err != nil {
+		type elicitOut struct {
+			answer *mcp.ElicitResult
+			err    error
+		}
+		out := runWithoutLocaleLease(ctx, func() elicitOut {
+			a, e := session.Elicit(ctx, form)
+			return elicitOut{answer: a, err: e}
+		})
+		if out.err != nil {
 			return nil, nil, false
 		}
-		return answer, nil, false
+		return out.answer, nil, false
 	}
 	sessionKey := humanApprovalSessionKey(session)
 	response, answered := request.Params.InputResponses[humanApprovalInputKey]

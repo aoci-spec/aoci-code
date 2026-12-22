@@ -292,6 +292,23 @@ func verifyBundleCertificate(material bundleVerificationMaterial, expectedIdenti
 	if issuer != expectedIssuer {
 		return nil, fmt.Errorf("OIDC issuer does not match %q", expectedIssuer)
 	}
+	trust := activeFulcioTrust()
+	intermediates := x509.NewCertPool()
+	if trust.intermediates != nil {
+		intermediates = trust.intermediates.Clone()
+	}
+	for _, parent := range parsed[1:] {
+		intermediates.AddCert(parent)
+	}
+	verifyOpts := x509.VerifyOptions{
+		Roots:         trust.roots,
+		Intermediates: intermediates,
+		CurrentTime:   certificate.NotBefore,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+	}
+	if _, err := certificate.Verify(verifyOpts); err != nil {
+		return nil, fmt.Errorf("certificate chain verification failed: %w", err)
+	}
 	return certificate, nil
 }
 

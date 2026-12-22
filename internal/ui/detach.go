@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 )
 
 // DetachResult is what a detached start reports back.
@@ -32,7 +34,7 @@ func Detach(executable string, args []string, logPath string, wait time.Duration
 		if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 			return DetachResult{}, fmt.Errorf("create panel log directory: %w", err)
 		}
-		log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		log, err := afs.OpenAppendRegularFileNoFollow(logPath, 0o600)
 		if err != nil {
 			return DetachResult{}, fmt.Errorf("open panel log: %w", err)
 		}

@@ -88,7 +88,7 @@ func NormalizeSource(source *SourceConfig) error {
 		}
 		if looksCredentialLike(source.Path) || strings.HasPrefix(strings.ToLower(source.Path), "file:") ||
 			strings.EqualFold(source.Path, ":memory:") ||
-			strings.HasPrefix(source.Path, "\\\\") || strings.HasPrefix(source.Path, "//") ||
+			IsUnsafeSQLitePath(source.Path) ||
 			filepath.Clean(source.Path) == "." {
 			return fmt.Errorf("sqlite path must name one database file, not a URI, UNC path, or credential")
 		}
@@ -295,6 +295,14 @@ func supportedEngine(engine Engine) bool {
 	default:
 		return false
 	}
+}
+
+// IsUnsafeSQLitePath reports whether rawPath uses a UNC/network share prefix
+// (including mixed slashes such as \/ or /\) or a Windows Root Local Device
+// prefix (\??\ or /??/).
+func IsUnsafeSQLitePath(rawPath string) bool {
+	slashed := strings.ReplaceAll(rawPath, "\\", "/")
+	return strings.HasPrefix(slashed, "//") || strings.HasPrefix(slashed, "/??/")
 }
 
 func containsExact(values []string, value string) bool {

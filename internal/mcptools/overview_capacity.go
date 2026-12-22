@@ -377,10 +377,20 @@ func (session *cognitionRefreshSession) rememberCompactionEvent(owner volumeDeli
 	if eventID == "" {
 		return
 	}
-	if len(session.compactionEvents) >= 256 || session.compactionEvents == nil {
+	if session.compactionEvents == nil {
 		session.compactionEvents = map[compactionEventKey]bool{}
 	}
-	session.compactionEvents[compactionEventKey{owner, eventID}] = true
+	key := compactionEventKey{owner, eventID}
+	if session.compactionEvents[key] {
+		return
+	}
+	for len(session.compactionEventOrder) >= 256 {
+		oldest := session.compactionEventOrder[0]
+		session.compactionEventOrder = session.compactionEventOrder[1:]
+		delete(session.compactionEvents, oldest)
+	}
+	session.compactionEvents[key] = true
+	session.compactionEventOrder = append(session.compactionEventOrder, key)
 }
 
 // hostCapacityInterruption reports, to the handler that holds the Ledger, the
@@ -911,9 +921,13 @@ func renderOverviewCapacityStop(view capacityStopView) string {
 	if view.Receipt.Version == 2 {
 		receiptLabel = "cognition_receipt_v2"
 	}
+	capacity := view.Capacity
+	if capacity == nil {
+		capacity = &hostCapacityFacts{}
+	}
 	fallbackReason := machinecontract.OverviewFallbackHostContextCapacityExceeded
-	nextAction := mcpMessage("overview.capacity_stop.next", view.Plan.EstimatedTokens, view.Capacity.FailedEstimatedTokens)
-	if view.Capacity != nil && view.Capacity.CompactionReloadReason == machinecontract.OverviewFallbackCapacityTrackingSaturated {
+	nextAction := mcpMessage("overview.capacity_stop.next", view.Plan.EstimatedTokens, capacity.FailedEstimatedTokens)
+	if capacity.CompactionReloadReason == machinecontract.OverviewFallbackCapacityTrackingSaturated {
 		fallbackReason = machinecontract.OverviewFallbackCapacityTrackingSaturated
 		nextAction = mcpMessage("overview.capacity_stop.tracking_saturated.next", capacityOwnerMax, view.Plan.EstimatedTokens)
 	}
@@ -930,8 +944,8 @@ func renderOverviewCapacityStop(view capacityStopView) string {
 		view.Root, view.MCPServiceVersion, view.LayoutMode, view.RequestedScope, view.EffectiveScope,
 		view.Plan.ScopeIdentity, view.Plan.EntryCount, view.Plan.EstimatedTokens, view.Plan.BodyUTF8Bytes,
 		view.Plan.ChunkTokens, view.Plan.ChunkCount,
-		view.Capacity.FailedEstimatedTokens, view.Capacity.Interruptions, view.Capacity.InterruptedDeliveryChainID,
-		view.Capacity.InterruptedChunksServed, view.Capacity.InterruptedChunkCount,
+		capacity.FailedEstimatedTokens, capacity.Interruptions, capacity.InterruptedDeliveryChainID,
+		capacity.InterruptedChunksServed, capacity.InterruptedChunkCount,
 		view.GovernanceAligned, view.Receipt.RefreshGeneration, machinecontract.RefreshStatusNotRequired,
 		view.Receipt.State, machinecontract.OverviewDeliveryGuidanceSourceBound,
 		receiptLabel, receiptJSON,

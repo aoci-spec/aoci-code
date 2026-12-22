@@ -341,7 +341,11 @@ func pressureBasisPoints(actual, limit int) int64 {
 	if denominator < 1 {
 		denominator = 1
 	}
-	return int64(overage) * 10000 / int64(denominator)
+	bp := int64(overage) * 10000 / int64(denominator)
+	if bp == 0 {
+		return 1
+	}
+	return bp
 }
 
 func validSHA256(value string) bool {

@@ -597,7 +597,7 @@
     if (!snap){ envEl.textContent = "…"; return; }
     const running = snap.running || [], ig = snap.integrations || {};
     const procs = running.length ? running.map(i =>
-        `<tr><td>PID ${i.pid}</td><td class="mono">${esc((i.executable||"").split("/").pop())}${i.executable_replaced_on_disk?` <span class="warn">${esc(t("ui.page.replaced_on_disk"))}</span>`:""}</td></tr>`).join("")
+        `<tr><td>PID ${i.pid}</td><td class="mono">${esc((i.executable||"").split(/[/\\]/).pop())}${i.executable_replaced_on_disk?` <span class="warn">${esc(t("ui.page.replaced_on_disk"))}</span>`:""}</td></tr>`).join("")
       : `<tr><td colspan="2" class="faint">${esc(t("ui.page.no_running_server"))}</td></tr>`;
     const keys = ["claude_mcp","claude_hook","codex_mcp","opencode_mcp","qoder_mcp","pi_mcp","antigravity_mcp","agents_block"];
     envEl.innerHTML = `<table class="env">${procs}` + keys.map((k, i) =>

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
@@ -164,7 +163,7 @@ func newCognitionSystemEvolutionCmd() *cobra.Command {
 }
 
 func readCognitionSnapshot(path string) (*cognition.CognitionSnapshot, error) {
-	data, err := os.ReadFile(path)
+	data, err := readRegularBoundedFile(path, 32<<20)
 	if err != nil {
 		return nil, err
 	}

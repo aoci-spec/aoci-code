@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/aoci-spec/aoci-code/internal/buildinfo"
@@ -24,7 +25,11 @@ func formatAbsoluteVersionCommand(currentBin string) string {
 	if bin == "" {
 		return "aoci --version"
 	}
-	return quoteShellArg(afs.EscapeTerminalDisplay(bin)) + " --version"
+	quoted := quoteShellArg(afs.EscapeTerminalDisplay(bin))
+	if runtime.GOOS == "windows" {
+		return "& " + quoted + " --version"
+	}
+	return quoted + " --version"
 }
 
 // checkGenerationGuard reports min_aoci_version compatibility in aoci doctor.

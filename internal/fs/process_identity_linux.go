@@ -19,8 +19,10 @@ var (
 )
 
 // processIdentity binds the PID to the process start tick from /proc stat, which detects PID reuse.
-// Its reclaim semantics match b87c207: ESRCH or a missing /proc/<pid>/stat entry returns
-// (alive=false, known=true), while unreadable-but-present stat returns (alive=true, known=false).
+// ESRCH returns (alive=false, known=true). When /proc/<pid>/stat is missing (ENOENT),
+// a second signalZero probe distinguishes a race-time exit (ESRCH -> alive=false, known=true)
+// from a live process hidden by /proc hidepid=2 or an unmounted /proc (alive=true, known=false),
+// preventing stale-lock reclamation from stealing an active writer's lock.
 func processIdentity(pid int) (string, bool, bool) {
 	err := signalZero(pid)
 	switch {
@@ -31,7 +33,10 @@ func processIdentity(pid int) (string, bool, bool) {
 	}
 	data, readErr := os.ReadFile(procStatPath(pid))
 	if os.IsNotExist(readErr) {
-		return "", false, true
+		if recheckErr := signalZero(pid); errors.Is(recheckErr, syscall.ESRCH) {
+			return "", false, true
+		}
+		return "", true, false
 	}
 	if readErr != nil {
 		return "", true, false

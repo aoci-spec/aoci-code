@@ -76,12 +76,14 @@ echo
 echo "2. Direct Go modules (go list -m -u; the replaced connector is section 3)"
 # Captured before printing: piped into sed, a failed go list reported sed's
 # status and the review passed with section 2 empty.
-if modules="$("${GO_BIN}" list -m -u -f '{{if and (not .Indirect) (not .Main) (not .Replace)}}  {{.Path}} {{.Version}}{{with .Update}}  ->  {{.Version}} available{{else}}  (current){{end}}{{end}}' all 2>"${TMPDIR:-/tmp}/dependency-review.$$")"; then
+err_tmp="$(mktemp)"
+trap 'rm -f "${err_tmp}"' EXIT
+if modules="$("${GO_BIN}" list -m -u -f '{{if and (not .Indirect) (not .Main) (not .Replace)}}  {{.Path}} {{.Version}}{{with .Update}}  ->  {{.Version}} available{{else}}  (current){{end}}{{end}}' all 2>"${err_tmp}")"; then
   printf '%s\n' "${modules}" | sed '/^$/d'
 else
-  fail "go list -m -u failed: $(tr '\n' ' ' <"${TMPDIR:-/tmp}/dependency-review.$$")"
+  fail "go list -m -u failed: $(tr '\n' ' ' <"${err_tmp}")"
 fi
-rm -f "${TMPDIR:-/tmp}/dependency-review.$$"
+rm -f "${err_tmp}"
 "${GO_BIN}" list -m -f '{{if and (not .Indirect) (not .Main) .Replace}}  {{.Path}} {{.Version}}  (replaced by {{.Replace.Path}}){{end}}' all 2>/dev/null | sed '/^$/d'
 echo "  a module bump changes the release license inventory: run make licenses with it"
 

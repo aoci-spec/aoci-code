@@ -260,13 +260,38 @@ func ParseConfig(connString string) (*Config, error) {
 // except that disable is accepted for numeric loopback IP addresses. Unix
 // domain sockets must use disable. Only the fixed connection, CA, and
 // application-name parameters used by AOCI are accepted.
+func isRFC3986Scheme(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !isAlpha {
+				return false
+			}
+			continue
+		}
+		if !isAlpha && !isDigit && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
 func ParseConfigStrict(connString string) (*Config, error) {
-	if separator := strings.Index(connString, "://"); separator >= 0 {
-		scheme := strings.ToLower(strings.TrimSpace(connString[:separator]))
-		if scheme != "postgres" && scheme != "postgresql" && scheme != "opengauss" {
-			return nil, &parseConfigError{
-				connString: connString,
-				msg:        fmt.Sprintf("connection protocol %s is not permitted by strict configuration", scheme),
+	trimmed := strings.TrimSpace(connString)
+	if separator := strings.Index(trimmed, "://"); separator > 0 {
+		candidateScheme := trimmed[:separator]
+		if isRFC3986Scheme(candidateScheme) {
+			scheme := strings.ToLower(candidateScheme)
+			if scheme != "postgres" && scheme != "postgresql" && scheme != "opengauss" {
+				return nil, &parseConfigError{
+					connString: connString,
+					msg:        fmt.Sprintf("connection protocol %s is not permitted by strict configuration", scheme),
+				}
 			}
 		}
 	}

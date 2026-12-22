@@ -390,16 +390,16 @@ func normalizeAtomicRecoveryItems(items []AtomicUpdateItem) ([]normalizedAtomicI
 	return normalized, nil
 }
 
-// resolveActiveBatchRecoveryKey checks baseKey first and then scans active
-// entries-<baseKey>-g<n>.json receipts (T2-08) so generation-bumped batches
-// are found by UpdateEntriesAtomicRecoveryPending and CompleteUpdateEntriesAtomicRecovery.
+// resolveActiveBatchRecoveryKey checks baseKey first, then deterministic
+// generation-bumped keys (entries and removal chains), and finally legacy
+// entries-<baseKey>-g<n>.json receipts so generation-bumped batches are found
+// by UpdateEntriesAtomicRecoveryPending and CompleteUpdateEntriesAtomicRecovery.
 func resolveActiveBatchRecoveryKey(root, baseKey string) (string, *atomicBatchRecovery, error) {
 	if recovery, err := loadAtomicBatchRecovery(root, baseKey); err == nil {
 		return baseKey, recovery, nil
 	} else if !os.IsNotExist(err) {
 		return baseKey, nil, err
 	}
-	prefix := "entries-" + baseKey + "-g"
 	entries, err := os.ReadDir(filepath.Join(root, ".aoci", "transactions"))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -407,6 +407,40 @@ func resolveActiveBatchRecoveryKey(root, baseKey string) (string, *atomicBatchRe
 		}
 		return baseKey, nil, err
 	}
+	activeKeys := make(map[string]struct{})
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, "entries-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		key := strings.TrimSuffix(strings.TrimPrefix(name, "entries-"), ".json")
+		if key != "" {
+			activeKeys[key] = struct{}{}
+		}
+	}
+	if len(activeKeys) == 0 {
+		return baseKey, nil, os.ErrNotExist
+	}
+	for _, domain := range []string{
+		"cognition-volume-entries-generation/v1",
+		"cognition-volume-removal-generation/v1",
+	} {
+		for generation := 1; ; generation++ {
+			digest := sha256.Sum256([]byte(domain + "\x00" + baseKey + "\x00" + strconv.Itoa(generation)))
+			genKey := hex.EncodeToString(digest[:])
+			if _, ok := activeKeys[genKey]; ok {
+				recovery, loadErr := loadAtomicBatchRecovery(root, genKey)
+				if loadErr != nil {
+					return genKey, nil, loadErr
+				}
+				return genKey, recovery, nil
+			}
+			if _, statErr := os.Stat(archivedAtomicBatchRecoveryPath(root, genKey)); statErr != nil && generation >= 64 {
+				break
+			}
+		}
+	}
+	prefix := "entries-" + baseKey + "-g"
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") {

@@ -42,6 +42,9 @@ func Rollback(root, transactionID string) (*ApplyResult, error) {
 	if _, resultErr := loadResultAt(resultPath(absRoot, transactionID), transactionID); resultErr == nil {
 		return nil, fmt.Errorf("migration_completed_transaction_rollback_forbidden")
 	}
+	if _, receiptErr := loadReceipt(absRoot, transactionID); receiptErr == nil {
+		return nil, fmt.Errorf("migration_completed_transaction_rollback_forbidden")
+	}
 	if err := cognitiontxn.RejectOtherPending(absRoot, "migration-"+transactionID+".json"); err != nil {
 		return nil, err
 	}

@@ -31,6 +31,7 @@ CORE_PKGS=(
   "${MODULE}/internal/dbevidence"
   "${MODULE}/internal/dbevidence/collect"
   "${MODULE}/internal/dbevidence/mongocatalog"
+  "${MODULE}/internal/dbevidence/mongocatalog/extjson"
   "${MODULE}/engine"
 )
 
@@ -111,8 +112,12 @@ for core in "${CORE_PKGS[@]}"; do
     continue
   fi
 
-  # 获取该核心包的完整依赖闭包，每行一个包路径。
-  deps="$("${go_bin}" list -deps "${core}" 2>/dev/null)"
+  # 获取该核心包的完整依赖闭包，每行一个包路径（失败或为空时 fail-closed）。
+  if ! deps="$("${go_bin}" list -deps "${core}")" || [ -z "${deps}" ]; then
+    echo "[check-deps] 违规: 无法解析核心包 ${core} 的依赖图。"
+    violations=$((violations + 1))
+    continue
+  fi
 
   for ai in "${AI_PKGS[@]}"; do
     # 整行精确匹配，避免相似包名前缀产生误报。
@@ -125,22 +130,30 @@ for core in "${CORE_PKGS[@]}"; do
   done
 done
 
-# 可嵌入包 engine 绝不拉入在线数据库驱动(openGauss/PG/MySQL/SQLite)或 CLI 层，
+# 可嵌入包 engine 绝不拉入在线数据库驱动(openGauss/PG/MySQL/SQLite/MongoDB 客户端)或 CLI 层，
 # 使外部 Go 项目可直接 go get engine 而无需携带本地 openGauss replace。
-engine_deps="$("${go_bin}" list -deps "${MODULE}/engine" 2>/dev/null)"
-for forbidden_engine_dep in \
-  "${MODULE}/internal/dbevidence/collect" \
-  "gitcode.com/opengauss/openGauss-connector-go-pq" \
-  "github.com/go-sql-driver/mysql" \
-  "github.com/jackc/pgx/v5" \
-  "github.com/ncruces/go-sqlite3" \
-  "github.com/spf13/cobra"; do
-  if printf '%s\n' "${engine_deps}" | grep -qxF "${forbidden_engine_dep}"; then
-    echo "[check-deps] 违规: 可嵌入包 ${MODULE}/engine 依赖了 ${forbidden_engine_dep}"
-    echo "             → 在线数据库驱动仅允许由 internal/dbevidence/collect 及其 CLI 调用方引入。"
-    violations=$((violations + 1))
-  fi
-done
+if ! engine_deps="$("${go_bin}" list -deps "${MODULE}/engine")" || [ -z "${engine_deps}" ]; then
+  echo "[check-deps] 违规: 无法解析可嵌入包 ${MODULE}/engine 的依赖图。"
+  violations=$((violations + 1))
+else
+  for forbidden_engine_prefix in \
+    "${MODULE}/internal/dbevidence/collect" \
+    "${MODULE}/internal/cli" \
+    "gitcode.com/opengauss/openGauss-connector-go-pq" \
+    "github.com/go-sql-driver/mysql" \
+    "github.com/jackc/pgx/v5" \
+    "github.com/ncruces/go-sqlite3" \
+    "go.mongodb.org/mongo-driver/v2/mongo" \
+    "go.mongodb.org/mongo-driver/v2/x/mongo" \
+    "github.com/spf13/cobra"; do
+    matched="$(printf '%s\n' "${engine_deps}" | awk -v p="${forbidden_engine_prefix}" '$0 == p || index($0, p "/") == 1 { print; exit }')"
+    if [ -n "${matched}" ]; then
+      echo "[check-deps] 违规: 可嵌入包 ${MODULE}/engine 依赖了 ${matched} (匹配禁入前缀 ${forbidden_engine_prefix})"
+      echo "             → 在线数据库驱动及 CLI 仅允许由 internal/dbevidence/collect 与上层入口引入。"
+      violations=$((violations + 1))
+    fi
+  done
+fi
 
 if [ "${violations}" -gt 0 ]; then
   echo "[check-deps] 失败: 检出 ${violations} 处依赖方向违规。"

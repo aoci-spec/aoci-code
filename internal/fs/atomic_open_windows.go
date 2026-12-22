@@ -51,3 +51,43 @@ func openRegularFileNoFollow(path string) (*os.File, os.FileInfo, error) {
 	}
 	return f, finfo, nil
 }
+
+// OpenAppendRegularFileNoFollow opens path for append-only writing without
+// following symlinks or reparse points.
+func OpenAppendRegularFileNoFollow(path string, perm os.FileMode) (*os.File, error) {
+	linfo, statErr := os.Lstat(path)
+	if statErr == nil {
+		if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, path)
+		}
+	} else if !os.IsNotExist(statErr) {
+		return nil, statErr
+	}
+	ptr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(
+		ptr,
+		windows.FILE_APPEND_DATA,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_ALWAYS,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		0,
+	)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(handle), path)
+	finfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !finfo.Mode().IsRegular() || (statErr == nil && !os.SameFile(linfo, finfo)) {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: %s", errAtomicCASNonRegularFile, path)
+	}
+	return f, nil
+}

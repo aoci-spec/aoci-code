@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/config"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/ui"
 	"github.com/aoci-spec/aoci-code/textassets"
 )
@@ -143,9 +145,11 @@ func stopUI(cmd *cobra.Command, registry, root string) error {
 // two agents asking for a panel should share one, not spawn one each — and
 // otherwise starts the same command as a detached child.
 func detachUI(cmd *cobra.Command, registry, root string, port int, host string, discover bool, also []string, open bool) error {
-	if lock, lockErr := ui.AcquireDetachLock(registry, root, 25*time.Second); lockErr == nil {
-		defer lock.Release()
+	lock, lockErr := ui.AcquireDetachLock(registry, root, 25*time.Second)
+	if lockErr != nil {
+		return &ExitError{Code: ExitConfig, Msg: cliMessage("ui.error.detach_failed", lockErr.Error())}
 	}
+	defer lock.Release()
 	if reg, ok := ui.Registered(registry, root); ok && ui.Live(reg, time.Second) {
 		if err := refuseLiveLegacyPage(reg, true); err != nil {
 			return err
@@ -195,14 +199,27 @@ func reportDetached(cmd *cobra.Command, url string, pid, repositories int, reuse
 }
 
 // logTail returns the end of a detached page's log so a start failure names
-// its cause instead of only the fact.
+// its cause instead of only the fact, without reading unbounded files or
+// following symlinks.
 func logTail(path string, limit int) string {
-	data, err := os.ReadFile(path)
-	if err != nil || len(data) == 0 {
+	if limit <= 0 {
 		return ""
 	}
-	if len(data) > limit {
-		data = data[len(data)-limit:]
+	file, info, err := afs.OpenRegularFileNoFollow(path)
+	if err != nil || info.Size() == 0 {
+		return ""
+	}
+	defer file.Close()
+	offset := int64(0)
+	if info.Size() > int64(limit) {
+		offset = info.Size() - int64(limit)
+		if _, err := file.Seek(offset, io.SeekStart); err != nil {
+			return ""
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)))
+	if err != nil || len(data) == 0 {
+		return ""
 	}
 	return strings.TrimSpace(string(data))
 }

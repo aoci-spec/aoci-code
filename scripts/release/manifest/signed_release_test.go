@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -615,8 +616,52 @@ func testCertificate(t *testing.T, identity, issuer string) string {
 	return cert
 }
 
+var (
+	testFulcioCAOnce sync.Once
+	testFulcioCACert *x509.Certificate
+	testFulcioCAKey  *ecdsa.PrivateKey
+	testFulcioPool   *fulcioTrustMaterial
+)
+
+func ensureTestFulcioCA(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	testFulcioCAOnce.Do(func() {
+		caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			panic(err)
+		}
+		caTemplate := &x509.Certificate{
+			SerialNumber:          big.NewInt(100),
+			Subject:               pkix.Name{Organization: []string{"test-fulcio"}, CommonName: "test-fulcio-root"},
+			NotBefore:             time.Unix(0, 0),
+			NotAfter:              time.Unix(86400, 0),
+			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+		}
+		caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+		if err != nil {
+			panic(err)
+		}
+		caCert, err := x509.ParseCertificate(caDER)
+		if err != nil {
+			panic(err)
+		}
+		roots := x509.NewCertPool()
+		roots.AddCert(caCert)
+		testFulcioCACert = caCert
+		testFulcioCAKey = caKey
+		testFulcioPool = &fulcioTrustMaterial{roots: roots}
+	})
+	prev := fulcioTrustOverride
+	fulcioTrustOverride = testFulcioPool
+	t.Cleanup(func() { fulcioTrustOverride = prev })
+	return testFulcioCACert, testFulcioCAKey
+}
+
 func testCertificateWithKey(t *testing.T, identity, issuer string, useV2OID bool) (string, *ecdsa.PrivateKey) {
 	t.Helper()
+	caCert, caKey := ensureTestFulcioCA(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -643,11 +688,44 @@ func testCertificateWithKey(t *testing.T, identity, issuer string, useV2OID bool
 		URIs:            []*url.URL{identityURI},
 		ExtraExtensions: []pkix.Extension{ext},
 	}
-	raw, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	raw, err := x509.CreateCertificate(rand.Reader, template, caCert, &key.PublicKey, caKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return base64.StdEncoding.EncodeToString(raw), key
+}
+
+func TestSignedBundleRejectsUntrustedSelfSignedCert(t *testing.T) {
+	// Ensure production Fulcio root trust rejects a self-signed forged leaf cert.
+	prev := fulcioTrustOverride
+	fulcioTrustOverride = nil
+	t.Cleanup(func() { fulcioTrustOverride = prev })
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := "https://github.com/aoci-spec/aoci-code/.github/workflows/release.yml@refs/tags/v0.2.5"
+	identityURI, _ := url.Parse(identity)
+	template := &x509.Certificate{
+		SerialNumber:    big.NewInt(9),
+		NotBefore:       time.Unix(1700000000, 0),
+		NotAfter:        time.Unix(1700003600, 0),
+		KeyUsage:        x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+		URIs:            []*url.URL{identityURI},
+		ExtraExtensions: []pkix.Extension{{Id: fulcioOIDCIssuerOID, Value: []byte(githubOIDCIssuer)}},
+	}
+	raw, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	material := bundleVerificationMaterial{
+		Certificate: &bundleCertificate{RawBytes: base64.StdEncoding.EncodeToString(raw)},
+	}
+	if _, err := verifyBundleCertificate(material, identity, githubOIDCIssuer); err == nil || !strings.Contains(err.Error(), "chain verification failed") {
+		t.Fatalf("forged self-signed cert must fail Fulcio chain verification, got: %v", err)
+	}
 }
 
 func TestSignedBundleRejectsForgedLeafSignatureAndAcceptsFulcioV2OID(t *testing.T) {

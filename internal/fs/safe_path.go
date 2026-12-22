@@ -133,23 +133,29 @@ func LstatRegularFileInRoot(root, rel string) (string, os.FileInfo, error) {
 
 // OpenRegularFileInRoot opens root/rel only when rel normalizes strictly inside
 // root and every path segment is a real directory or, last, a regular file:
-// symlinks, FIFOs, devices, and traversal attempts are refused before opening,
+// symlinks, FIFOs, devices, and traversal attempts are refused before opening
+// (using O_NOFOLLOW|O_NONBLOCK on Unix and reparse-point open on Windows),
 // and fstat must match the lstat identity.
 func OpenRegularFileInRoot(root, rel string) (*os.File, os.FileInfo, error) {
 	current, inspected, err := LstatRegularFileInRoot(root, rel)
 	if err != nil {
 		return nil, nil, err
 	}
-	file, err := os.Open(current)
+	file, opened, err := openRegularFileNoFollow(current)
 	if err != nil {
 		return nil, nil, err
 	}
-	opened, err := file.Stat()
-	if err != nil || !os.SameFile(inspected, opened) || !opened.Mode().IsRegular() {
+	if !os.SameFile(inspected, opened) || !opened.Mode().IsRegular() {
 		_ = file.Close()
 		return nil, nil, fmt.Errorf("file changed while it was opened: %s", rel)
 	}
 	return file, opened, nil
+}
+
+// OpenRegularFileNoFollow opens an already-resolved path read-only without
+// following symlinks or blocking on FIFOs/devices, verifying fstat matches lstat.
+func OpenRegularFileNoFollow(path string) (*os.File, os.FileInfo, error) {
+	return openRegularFileNoFollow(path)
 }
 
 // CountFileLinesInRoot counts lines and returns the regular file size of

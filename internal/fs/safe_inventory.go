@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -418,7 +419,15 @@ func gitInventory(root string, collapsible func(dir string) bool) (tracked, untr
 // --separate-git-dir checkouts while refusing symlinked gitdir indirection.
 func safeGitFileBoundary(root string) bool {
 	dotGitPath := filepath.Join(root, ".git")
-	raw, err := os.ReadFile(dotGitPath)
+	file, info, err := openRegularFileNoFollow(dotGitPath)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	if info.Size() > 4096 {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 4097))
 	if err != nil || len(raw) > 4096 {
 		return false
 	}
@@ -433,8 +442,8 @@ func safeGitFileBoundary(root string) bool {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(root, target)
 	}
-	info, err := os.Lstat(filepath.Clean(target))
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+	targetInfo, statErr := os.Lstat(filepath.Clean(target))
+	if statErr != nil || targetInfo.Mode()&os.ModeSymlink != 0 || !targetInfo.IsDir() {
 		return false
 	}
 	return true

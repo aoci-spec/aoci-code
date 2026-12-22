@@ -184,6 +184,7 @@ func (cn *conn) cancel(ctx context.Context) (err error) {
 	}
 	stopContextWatch := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stopContextWatch()
+	drainConn := c
 	{
 		can := conn{
 			c: c,
@@ -193,6 +194,7 @@ func (cn *conn) cancel(ctx context.Context) (err error) {
 			if err := can.startTLS(cn.fallbackConfig.TLSConfig); err != nil {
 				return err
 			}
+			drainConn = can.c
 		}
 		w := can.writeBuf(0)
 		w.int32(80877102) // cancel request code
@@ -204,8 +206,9 @@ func (cn *conn) cancel(ctx context.Context) (err error) {
 	}
 
 	// Read until EOF to ensure that the server received the cancel.
+	// Drain through drainConn so TLS-wrapped cancel sockets drain cleanly.
 	{
-		_, err := io.Copy(ioutil.Discard, c)
+		_, err := io.Copy(ioutil.Discard, drainConn)
 		return normalizeConnectionContextError(ctx, err)
 	}
 }

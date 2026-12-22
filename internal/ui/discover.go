@@ -2,6 +2,7 @@ package ui
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/aoci-spec/aoci-code/internal/mcptools"
@@ -35,6 +36,7 @@ func parseServerCommandLine(pid int, args []string) (Instance, bool) {
 	}
 	instance := Instance{PID: pid, Args: append([]string{}, args...)}
 	isServer := false
+	seenSubcommand := false
 	for index := 1; index < len(args); index++ {
 		arg := args[index]
 		switch {
@@ -49,16 +51,20 @@ func parseServerCommandLine(pid int, args []string) (Instance, bool) {
 			instance.Root = strings.TrimPrefix(arg, "--repo=")
 		case strings.HasPrefix(arg, "-"):
 			// Skip value for known value-taking global flags so a flag value
-			// named "mcp" is never mistaken for the mcp subcommand (T4-15).
+			// named "mcp" is never mistaken for the mcp subcommand.
 			if !strings.Contains(arg, "=") && (arg == "--locale" || arg == "--log-level" || arg == "--config") && index+1 < len(args) {
 				index++
 			}
 		default:
-			// First positional argument is the Cobra subcommand.
-			if arg == "mcp" {
-				isServer = true
+			// Only the first positional argument is the Cobra subcommand.
+			if !seenSubcommand {
+				seenSubcommand = true
+				if arg == "mcp" {
+					isServer = true
+				} else {
+					return Instance{}, false
+				}
 			}
-			// Continue scanning remaining args in case --repo follows `mcp`.
 		}
 	}
 	if !isServer {
@@ -85,6 +91,9 @@ func mergeDiscoveredServers(osInstances []Instance, registryDir string) []Instan
 			if _, ok := seenPID[registered.PID]; ok {
 				continue
 			}
+		}
+		if !filepath.IsAbs(registered.Root) {
+			continue
 		}
 		root := canonicalRootPath(registered.Root)
 		if root == "" {

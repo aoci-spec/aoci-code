@@ -6,7 +6,6 @@ package curation
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
@@ -82,20 +81,9 @@ func profilePath(
 		return Profile{}, err
 	}
 
-	absolutePath := filepath.Join(
-		root,
-		filepath.FromSlash(rel),
-	)
-
-	info, err := os.Stat(absolutePath)
+	absolutePath, info, err := afs.LstatRegularFileInRoot(root, rel)
 	if err != nil {
 		return Profile{}, err
-	}
-	if info.IsDir() {
-		return Profile{}, fmt.Errorf(
-			"目标是目录而非文件: %s",
-			rel,
-		)
 	}
 
 	fingerprint, err := cache.HashFile(

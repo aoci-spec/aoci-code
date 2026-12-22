@@ -17,7 +17,7 @@ import (
 
 func sqliteDataSource(root string, source dbevidence.SourceConfig) (string, error) {
 	rawPath := source.Path
-	if strings.HasPrefix(rawPath, "\\\\") || strings.HasPrefix(rawPath, "//") {
+	if dbevidence.IsUnsafeSQLitePath(rawPath) {
 		return "", &dbevidence.SourceError{Code: "configuration_invalid", SourceID: source.SourceID, Op: "file_path"}
 	}
 	path := rawPath

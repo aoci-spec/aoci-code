@@ -156,6 +156,7 @@ func (store *volumeDeliveryStore) completed(entry *volumeDelivery) {
 func (store *volumeDeliveryStore) proofFits(entry *volumeDelivery, report *overviewModelAttestation) bool {
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	store.prune(store.now())
 	if store.entries[entry.id] != entry {
 		return false
 	}
@@ -237,6 +238,7 @@ func (store *volumeDeliveryStore) supersede(owner volumeDeliveryOwner, requested
 func (store *volumeDeliveryStore) holds(entry *volumeDelivery) bool {
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	store.prune(store.now())
 	return store.entries[entry.id] == entry
 }
 
@@ -476,9 +478,7 @@ func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx
 		return errResult(errBadArgs, "overview_session_unavailable_restart_required", "")
 	}
 	ctx := entry.ctx
-	body := ctx.Prepared.body.Receipt.BodySHA256
-	if !refresh.deliveryBeforeCompaction(entry.owner, ctx.RequestedScope, body, entry.id) &&
-		!refresh.deliveries.proofFits(entry, input.ModelAttestation) {
+	if !refresh.deliveries.proofFits(entry, input.ModelAttestation) {
 		// The live path takes over, with the halves this delivery already
 		// accepted: they move to the Host session's own memory.
 		for key, evidence := range entry.ctx.Session.deliveryEvidence {
@@ -515,10 +515,21 @@ func serveVolumeDelivery(root string, input overviewIn, loaded *cognitionRepoCtx
 		refresh.deliveries.completed(entry)
 	}
 	// The response stands. Only now is room made for its proof (which may
-	// evict another delivery) and its proof memory written.
+	// evict another delivery) and its proof memory written. If the delivery
+	// store cannot expand to hold the proof, move proof evidence into the Host
+	// session's own deliveryEvidence map so split-proof halves and v2
+	// checkpoint proofs are never silently dropped on a committed response.
 	proofRetained := delivery.evidence != nil && refresh.deliveries.reserveProof(entry, input.ModelAttestation) == nil
 	if proofRetained {
 		delivery.evidence.commit()
+	} else if delivery.evidence != nil {
+		delivery.evidence.commit()
+		for key, evidence := range entry.ctx.Session.deliveryEvidence {
+			kept := *evidence
+			refresh.deliveryEvidence[key] = &kept
+		}
+		refresh.deliveries.remove(entry)
+		proofRetained = true
 	}
 	transportAdvanced := refresh.commitTransport(entry.owner, ctx.RequestedScope, entry.id, input, delivery.Facts)
 	if proofRetained {

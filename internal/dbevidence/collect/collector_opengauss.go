@@ -472,11 +472,31 @@ func positionInCatalogVector(vector []int, ordinal int) (int, bool) {
 }
 
 // openGaussPartitionLocality finds the LOCAL or GLOBAL clause openGauss
-// appends after an index's column list. A plain substring test matched any
-// name that starts with those words, so a table named locale or
-// global_settings refused the whole source (audit G6-01).
+// appends after an index's column list. Strip single-quoted SQL literals first
+// so a partial-index WHERE literal containing ") LOCAL" or ") GLOBAL" never
+// falsely classifies an ordinary index as partitioned.
 var openGaussPartitionLocality = regexp.MustCompile(`(?i)\)\s+(TABLESPACE\s+\S+\s+)?(LOCAL|GLOBAL)\b`)
 
+func stripSQLSingleQuotedLiterals(definition string) string {
+	var b strings.Builder
+	b.Grow(len(definition))
+	inSingle := false
+	for i := 0; i < len(definition); i++ {
+		if definition[i] == '\'' {
+			if inSingle && i+1 < len(definition) && definition[i+1] == '\'' {
+				i++
+				continue
+			}
+			inSingle = !inSingle
+			continue
+		}
+		if !inSingle {
+			b.WriteByte(definition[i])
+		}
+	}
+	return b.String()
+}
+
 func openGaussPartitionIndexDefinition(definition string) bool {
-	return openGaussPartitionLocality.MatchString(definition)
+	return openGaussPartitionLocality.MatchString(stripSQLSingleQuotedLiterals(definition))
 }

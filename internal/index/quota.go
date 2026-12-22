@@ -139,9 +139,10 @@ func ExtractSQuotaThresholds(headerText string) *SQuotaThresholds {
 	for _, line := range strings.Split(headerText, "\n") {
 		dim, content, ok := parseDictLine(line)
 		if !ok || dim != "S配额" {
-			if !ok {
+			if !ok && len(t.quotas) == 0 {
 				// State two, not state one: the declaration is present and the
-				// machine cannot read it. Values are untouched.
+				// machine cannot read it. Values are untouched; a later near-miss
+				// never overrides an already-parsed valid #S quota declaration.
 				if canonical, written, near := DimensionNameNearMiss(line); near && canonical == "S配额" {
 					t.sawLine = true
 					if t.unrecognizedName == "" {

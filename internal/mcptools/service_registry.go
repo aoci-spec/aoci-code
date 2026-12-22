@@ -110,8 +110,7 @@ func DiscoverRegisteredServers(overrideDir string) []RegisteredServer {
 	if err != nil || strings.TrimSpace(dir) == "" {
 		return nil
 	}
-	dirInfo, err := os.Lstat(dir)
-	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
+	if !afs.IsSafePrivateDir(dir) {
 		return nil
 	}
 	entries, err := os.ReadDir(dir)
@@ -133,9 +132,6 @@ func DiscoverRegisteredServers(overrideDir string) []RegisteredServer {
 		if !ok {
 			continue
 		}
-		if record.PID == selfPID {
-			continue
-		}
 		identity, alive, known := afs.ProcessIdentity(record.PID)
 		if !alive {
 			if known {
@@ -147,6 +143,9 @@ func DiscoverRegisteredServers(overrideDir string) []RegisteredServer {
 			afs.ProcessIdentityComparable(record.ProcessIdentity, identity) &&
 			record.ProcessIdentity != identity {
 			_ = os.Remove(fullPath)
+			continue
+		}
+		if record.PID == selfPID {
 			continue
 		}
 		live = append(live, record)
@@ -164,30 +163,31 @@ func DiscoverRegisteredServers(overrideDir string) []RegisteredServer {
 }
 
 func ensureSafeRegistryDir(dir string) bool {
-	if info, err := os.Lstat(dir); err == nil {
-		return info.IsDir() && info.Mode()&os.ModeSymlink == 0
+	if _, err := os.Lstat(dir); err == nil {
+		return afs.IsSafePrivateDir(dir)
 	} else if !os.IsNotExist(err) {
 		return false
+	}
+	// Refuse to create under a symlinked parent directory we own/control.
+	parent := filepath.Dir(dir)
+	if parentInfo, err := os.Lstat(parent); err == nil {
+		if parentInfo.Mode()&os.ModeSymlink != 0 || !parentInfo.IsDir() {
+			return false
+		}
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false
 	}
-	info, err := os.Lstat(dir)
-	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
+	return afs.IsSafePrivateDir(dir)
 }
 
 func readRegisteredServerFile(path string) (RegisteredServer, bool) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > mcpRegistryMaxReadSize {
-		return RegisteredServer{}, false
-	}
-	file, err := os.Open(path)
+	file, stat, err := afs.OpenRegularFileNoFollow(path)
 	if err != nil {
 		return RegisteredServer{}, false
 	}
 	defer file.Close()
-	stat, err := file.Stat()
-	if err != nil || !os.SameFile(info, stat) {
+	if stat.Size() > mcpRegistryMaxReadSize {
 		return RegisteredServer{}, false
 	}
 	data, err := io.ReadAll(io.LimitReader(file, mcpRegistryMaxReadSize+1))

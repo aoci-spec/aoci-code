@@ -622,3 +622,31 @@ func TestAOCICloseTxnClearsTxnFinish(t *testing.T) {
 		t.Fatalf("closeTxn must invoke txnFinish once and clear it: calls=%d nil=%t", calls, cn.txnFinish == nil)
 	}
 }
+
+func TestAOCIParseConfigStrictKeyValuePasswordWithSchemeDelimiterAndRedaction(t *testing.T) {
+	dsn := "host=127.0.0.1 port=5432 dbname=app user=reader password='Secret://Password99' sslmode=disable"
+	cfg, err := ParseConfigStrict(dsn)
+	if err != nil {
+		t.Fatalf("ParseConfigStrict rejected valid key=value password containing ://: %v", err)
+	}
+	if cfg.Password != "Secret://Password99" {
+		t.Fatalf("Password=%q, want Secret://Password99", cfg.Password)
+	}
+	for _, tc := range []struct {
+		in     string
+		secret string
+	}{
+		{"mogdb://u:MogSecret123@127.0.0.1:5432/db?sslmode=disable", "MogSecret123"},
+		{"postgresql://u@127.0.0.1:5432/db?sslmode=disable;password=SemiSecret456", "SemiSecret456"},
+		{"host=127.0.0.1 password=Esc\\ SpaceSecret789 user=u", "Esc\\ SpaceSecret789"},
+	} {
+		got := redactPW(tc.in)
+		if strings.Contains(got, tc.secret) {
+			t.Fatalf("redactPW(%q) leaked %q: %q", tc.in, tc.secret, got)
+		}
+	}
+	msgErr := &parseConfigError{connString: "host=127.0.0.1", msg: "bad password=LeakedMsgSecret001"}
+	if strings.Contains(msgErr.Error(), "LeakedMsgSecret001") {
+		t.Fatalf("parseConfigError.Error() leaked secret from e.msg: %q", msgErr.Error())
+	}
+}

@@ -153,6 +153,9 @@ func parseEScaleSpec(rest string) (escaleRange, bool) {
 		if eq {
 			return escaleRange{min: n, max: math.MaxInt}, true
 		}
+		if n == math.MaxInt {
+			return escaleRange{}, false
+		}
 		return escaleRange{min: n + 1, max: math.MaxInt}, true
 	case '<':
 		j := i + 1

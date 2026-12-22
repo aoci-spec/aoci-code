@@ -322,7 +322,14 @@ func ensureRuntimeBoundary(root string, envelope *ApplyEnvelope) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err := afs.AtomicCreateCAS(path, []byte(envelope.RuntimeBoundary.Content)); err != nil && !errors.Is(err, afs.ErrAtomicCreateConflict) {
+	if err := afs.AtomicCreateCAS(path, []byte(envelope.RuntimeBoundary.Content)); err != nil {
+		if errors.Is(err, afs.ErrAtomicCreateConflict) {
+			data, readErr := os.ReadFile(path)
+			if readErr == nil && sha256Hex(data) == envelope.RuntimeBoundary.PostSHA256 {
+				return nil
+			}
+			return fmt.Errorf("bootstrap_runtime_gitignore_conflict")
+		}
 		return err
 	}
 	return nil

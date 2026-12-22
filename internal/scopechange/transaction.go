@@ -621,7 +621,11 @@ func Rollback(repositoryRoot, transactionID string) (*Result, error) {
 		return nil, err
 	}
 	intentBytes, _ := Encode(intent)
-	if err := cognitiontxn.ArchiveImmutable(intentPath(root, transactionID), rolledBackArchivePath(root, transactionID), intentBytes); err != nil {
+	rbArchive := rolledBackArchivePath(root, transactionID)
+	if existingArchive, readErr := os.ReadFile(rbArchive); readErr == nil && !bytes.Equal(existingArchive, intentBytes) {
+		rbArchive = filepath.Join(root, ".aoci", "archive", fmt.Sprintf("scope-%s-rolled-back-%s.json", transactionID, digestBytes(intentBytes)[:8]))
+	}
+	if err := cognitiontxn.ArchiveImmutable(intentPath(root, transactionID), rbArchive, intentBytes); err != nil {
 		return nil, err
 	}
 	return result, nil
