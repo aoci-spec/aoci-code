@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -340,6 +341,38 @@ func TestCollectionIdentity(t *testing.T) {
 	raw := evidenceBytes(t, []observation{item("a-b"), item("a/b")})
 	if raw.Lookup("collections", "0", "name").StringValue() != "a/b" {
 		t.Fatal("expected canonical path order")
+	}
+}
+
+func TestProjectCollectionsRejectsAmbiguousExtendedJSON(t *testing.T) {
+	for _, name := range []string{"orders", "orders_view"} {
+		t.Run(name, func(t *testing.T) {
+			catalog := readEvidenceFixture(t, fixtureVersions[0]).Collections
+			item := evidenceCollection(t, catalog, name)
+			project := func(value any) ([]Collection, error) {
+				literal := bson.D{{Key: "$literal", Value: value}}
+				if item.Kind == "view" {
+					stage := bson.D{{Key: "$project", Value: bson.D{{Key: "price", Value: literal}}}}
+					item.Metadata = replaceField(t, item.Metadata, bson.A{stage}, "options", "pipeline")
+				} else {
+					eq := bson.D{{Key: "$eq", Value: bson.A{"$price", literal}}}
+					item.Metadata = replaceField(t, item.Metadata, bson.D{{Key: "$expr", Value: eq}}, "options", "validator")
+				}
+				return projectCollections(catalog)
+			}
+			// Canonical Extended JSON normalizes NaN payload bits without changing type.
+			if _, err := project(math.Float64frombits(0x7ff8000000000000)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := project(int64(42)); err != nil {
+				t.Fatal(err)
+			}
+			// This literal document has the same Extended JSON as the int64 above.
+			got, err := project(bson.D{{Key: "$numberLong", Value: "42"}})
+			if e, ok := err.(*Error); !ok || e.Code != "unsupported_catalog_feature" || e.Object != name || got != nil {
+				t.Fatalf("ambiguous literal returned %d collections and error %+v", len(got), err)
+			}
+		})
 	}
 }
 
