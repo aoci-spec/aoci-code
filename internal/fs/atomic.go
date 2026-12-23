@@ -811,17 +811,17 @@ func isSafeUserLockDir(dir string) bool {
 	if err != nil {
 		return errors.Is(err, os.ErrNotExist)
 	}
-	return info.Mode()&os.ModeSymlink == 0 && info.IsDir() && ownedByCurrentUser(info) && info.Mode().Perm()&0o022 == 0
+	return info.Mode().Type() == os.ModeDir && ownedByCurrentUser(info) && privateDirModeSafe(info)
 }
 
 // IsSafePrivateDir reports whether dir exists as a real non-symlink directory
-// owned by the current user without group/other write bits.
+// owned by the current user, without group/other write bits on POSIX systems.
 func IsSafePrivateDir(dir string) bool {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return false
 	}
-	return info.Mode()&os.ModeSymlink == 0 && info.IsDir() && ownedByCurrentUser(info) && info.Mode().Perm()&0o022 == 0
+	return info.Mode().Type() == os.ModeDir && ownedByCurrentUser(info) && privateDirModeSafe(info)
 }
 
 // atomicCASLockDir is the shared temporary lock directory while it belongs to

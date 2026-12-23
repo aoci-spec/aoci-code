@@ -13,4 +13,8 @@ func ownedByCurrentUser(info os.FileInfo) bool {
 	return !ok || int(stat.Uid) == os.Getuid()
 }
 
+func privateDirModeSafe(info os.FileInfo) bool {
+	return info.Mode().Perm()&0o022 == 0
+}
+
 func currentUserTag() string { return strconv.Itoa(os.Getuid()) }
