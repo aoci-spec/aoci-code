@@ -31,9 +31,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.5",
-    "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-025/make-verify.log: make verify BUILD_BIN=build/aoci-v025 passed all deterministic gates (21/21 coverage-floors)"
+    "version": "v0.2.6",
+    "date": "2026-12-23",
+    "evidence": ".aoci/dev-tools/gates-026/make-verify.log: make verify BUILD_BIN=build/aoci-v026 passed all deterministic gates (22/22 coverage-floors)"
    }
   },
   {
@@ -50,9 +50,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.5",
-    "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-025/make-verify.log: mcp_conformance.py passed against build/aoci-v025"
+    "version": "v0.2.6",
+    "date": "2026-12-23",
+    "evidence": ".aoci/dev-tools/gates-026/make-verify.log: mcp_conformance.py passed against build/aoci-v026"
    }
   },
   {
@@ -70,9 +70,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.5",
-    "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-025/make-verify.log: mcp_scenarios.py passed 124 PASS, 0 FAIL against build/aoci-v025"
+    "version": "v0.2.6",
+    "date": "2026-12-23",
+    "evidence": ".aoci/dev-tools/gates-026/make-verify.log: mcp_scenarios.py passed 124 PASS, 0 FAIL against build/aoci-v026"
    }
   },
   {
@@ -86,9 +86,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.5",
-    "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-025/make-verify.log: mcp_lifecycle.py passed 99 PASS, 2 CHAR against build/aoci-v025"
+    "version": "v0.2.6",
+    "date": "2026-12-23",
+    "evidence": ".aoci/dev-tools/gates-026/make-verify.log: mcp_lifecycle.py passed 99 PASS, 2 CHAR against build/aoci-v026"
    }
   },
   {
@@ -104,9 +104,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": ".aoci/dev-tools/gates-020/make-verify.log: database suite inside the 98 PASS (Docker MySQL)"
+    "version": "v0.2.6",
+    "date": "2026-12-23",
+    "evidence": ".aoci/dev-tools/gates-026/make-verify.log: database suite inside 99 PASS (Docker MySQL) against build/aoci-v026"
    }
   },
   {
@@ -173,9 +173,9 @@
     "release-rehearsal.yml"
    ],
    "last_verified": {
-    "version": "v0.2.5",
-    "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-025/make-verify.log: mcp_upgrade.py --self RESULT 80 passed, 0 failed (as v0.2.5)"
+    "version": "v0.2.6",
+    "date": "2026-12-23",
+    "evidence": ".aoci/dev-tools/gates-026/make-verify.log: mcp_upgrade.py --self RESULT 80 passed, 0 failed (as v0.2.6)"
    }
   },
   {
@@ -190,9 +190,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.5",
-    "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-025/realrepo/summary.json (six legs pass, 0 regressions against gates-024/realrepo, both MySQL legs ran)"
+    "version": "v0.2.6",
+    "date": "2026-12-23",
+    "evidence": ".aoci/dev-tools/gates-026/realrepo/summary.json (six legs pass, 0 regressions against gates-025/realrepo, both MySQL legs ran)"
    }
   },
   {
@@ -205,9 +205,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.5",
+    "version": "v0.2.6",
     "date": "2026-12-23",
-    "evidence": "perf_calls.py RuoYi excalidraw umami hoppscotch deepseek-harness on build/aoci-waveab passed"
+    "evidence": ".aoci/dev-tools/gates-026/perf-track.log: perf_calls.py RuoYi excalidraw umami hoppscotch deepseek-harness passed on build/aoci-v026"
    }
   },
   {
@@ -222,9 +222,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.5",
+    "version": "v0.2.6",
     "date": "2026-12-23",
-    "evidence": "perf_scale.py --files=6000 --repos=1,10,50 --count-git on build/aoci-waveab passed"
+    "evidence": ".aoci/dev-tools/gates-026/perf-scale.log: perf_scale.py --files=6000 --repos=1,10,50 --count-git passed on build/aoci-v026"
    }
   },
   {
@@ -271,9 +271,9 @@
     "make verify"
    ],
    "last_verified": {
-    "version": "v0.2.5",
+    "version": "v0.2.6",
     "date": "2026-12-23",
-    "evidence": "make coverage-floors: 22/22 packages at or above floors (internal/dbevidence 77.1% >= 76.5%, internal/dbevidence/collect 77.0% >= 75.0%)"
+    "evidence": ".aoci/dev-tools/gates-026/make-verify.log: 22/22 packages at or above floors on build/aoci-v026"
    }
   },
   {
@@ -337,9 +337,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.5",
-    "date": "2026-12-21",
-    "evidence": ".aoci/dev-tools/gates-025/make-verify.log: clean-room-smoke passed on build/aoci-v025"
+    "version": "v0.2.6",
+    "date": "2026-12-23",
+    "evidence": ".aoci/dev-tools/gates-026/make-verify.log: clean-room-smoke passed on build/aoci-v026"
    }
   },
   {
@@ -370,9 +370,9 @@
     "ci.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0",
-    "date": "2026-12-14",
-    "evidence": "bash scripts/check-public-text.sh on the 0.2.0 cut tree with the review fixes: rc=0, 366 files clean"
+    "version": "v0.2.6",
+    "date": "2026-12-23",
+    "evidence": ".aoci/dev-tools/gates-026/make-verify.log: safety 379 files clean"
    }
   },
   {

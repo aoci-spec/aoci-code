@@ -2,6 +2,21 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## v0.2.6
+
+- Decoupled the embeddable `engine` library from online database drivers and process-wide Locale mutation:
+  - Moved live PostgreSQL, MySQL, openGauss, SQLite, and MongoDB catalog collectors and `database/sql` driver registrations into the CLI-only `internal/dbevidence/collect` package, and extracted pure BSON Canonical Extended JSON helpers into `internal/dbevidence/mongocatalog/extjson` so external callers importing `github.com/aoci-spec/aoci-code/engine` (including `examples/engine-embed`) require neither online database drivers nor the local openGauss `replace` directive; enforced via `scripts/check-deps.sh`.
+  - Added read-only `textassets.ValidateLocale` and FIFO per-call `mcpLocaleLease` coordination (`mcptools.NewServerIsolated`), allowing one process to open and serve concurrent repositories with different Locales safely without mutating global `ActiveLocale`.
+- Added operational retention, performance, onboarding, cross-platform UI discovery, and verified installer improvements:
+  - Added symlink-safe `.aoci/verify_history` retention pruning (`internal/fs/retention.go`, keeping recent 30 days / max 200 `.txt` reports without touching `.aoci/ledger.jsonl`), fingerprint-cache line-count reuse in `internal/volumegovernance/escale.go`, and 5-engine database onboarding proposals (including MongoDB and SQLite) in `internal/onboarding/workflow.go`.
+  - Added a private per-user MCP server registry (`internal/mcptools/service_registry.go`) merged into `aoci ui` discovery across Linux, macOS, and Windows with PID-reuse pruning.
+  - Added verified official release installers (`scripts/install.sh` for Linux/macOS and `scripts/install.ps1` for Windows) enforcing TLS 1.2+, HTTPS-only no-downgrade redirects, fail-closed `SHA256SUMS` verification before extraction, Zip Slip protection, and optional Cosign bundle verification.
+  - Merged community improvements: rejected MongoDB catalog values that collapse BSON types in Canonical Extended JSON (#280), dropped duplicate unframed body retention for full Overview deliveries (#281), and accounted for retained full Overview memory by component (#282).
+- Hardened security, concurrency, recovery, database collector, and supply-chain boundaries across the repository:
+  - Added component-level `O_NOFOLLOW|O_NONBLOCK` / Windows reparse-point regular-file opens across `safe_path`, `ledger`, `curation`, `scopechange`, `onboarding`, and `ui`; fixed stale `.claim` reclaim deadlocks, Linux `hidepid=2` liveness fallback, platform-aware Windows private directory mode checks (`privateDirModeSafe`), cross-platform atomic exchange artifact checks, `cognition_optimization` hashed recovery-generation lookup, `overview_session_v2` proof retention on overflow, and read-only side-effect suppression under unmet `min_aoci_version`.
+  - Closed MongoDB URI `#`/`?` TLS-policy parser discrepancies, rejected mixed-slash UNC and `/??/` SQLite paths, hardened the vendored `openGauss-connector-go-pq` v1.0.8 patch set (RFC 3986 scheme detection, expanded password redaction, TLS cancel socket draining), and embedded Sigstore Public Good Fulcio root and intermediate CA certificates in `scripts/release/manifest` for offline X.509 chain verification with `--require-signed`.
+  - Added an optional deterministic MongoDB lifecycle black-box suite (`scripts/blackbox/mcp_lifecycle.py --suites mongodb`), aligned `scripts/blackbox/hosttest.py` with native `aoci init --agent antigravity`, and upgraded this repository's cognition index to the expanded Meta dictionary and `cognition-budget-policy/v2`.
+
 ## v0.2.5
 
 - Added end-to-end read-only MongoDB Collection Evidence and Database Cognition support (`database-collection-evidence/v1`, #135, #222):

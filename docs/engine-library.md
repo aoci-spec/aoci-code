@@ -79,7 +79,7 @@ can import `github.com/aoci-spec/aoci-code/engine` without carrying a local
 `replace` directive for the patched openGauss connector:
 
 ```
-require github.com/aoci-spec/aoci-code v0.2.5
+require github.com/aoci-spec/aoci-code v0.2.6
 ```
 
 [`examples/engine-embed`](../examples/engine-embed) is a complete program pinned

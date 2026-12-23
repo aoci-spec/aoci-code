@@ -15,17 +15,17 @@ make build
 
 The build produces `build/aoci` on POSIX hosts and `build/aoci.exe` on Windows. Copy it to a stable absolute path owned by the current user or administrator, then configure hosts to call that exact path.
 
-The signed Release binary reports `aoci version 0.2.5`. A source build
+The signed Release binary reports `aoci version 0.2.6`. A source build
 reports the version derived from its exact Git checkout, such as
-`v0.2.5-1-g<short-commit>` after the Release tag, and reports that Git
+`v0.2.6-1-g<short-commit>` after the Release tag, and reports that Git
 commit separately. These are distinct build identities, not conflicting
 versions.
 
 ## Signed GitHub Release packages
 
 Published release packages are available from the
-[v0.2.5 GitHub Release](https://github.com/aoci-spec/aoci-code/releases/tag/v0.2.5). The
-`v0.2.5` release has exactly 16 uploaded assets:
+[v0.2.6 GitHub Release](https://github.com/aoci-spec/aoci-code/releases/tag/v0.2.6). The
+`v0.2.6` release has exactly 16 uploaded assets:
 
 - six archives: Linux, macOS, and Windows, each for amd64 and arm64;
 - six SPDX JSON SBOMs, one named after each archive with `.sbom.json`
@@ -33,7 +33,7 @@ Published release packages are available from the
 - `SHA256SUMS` and `RELEASE-MANIFEST.json`;
 - `SHA256SUMS.sigstore.json`, the keyless Cosign signature bundle for the
   original `SHA256SUMS` bytes; and
-- `AOCI-CODE_v0.2.5.provenance.sigstore.json`, the GitHub build-provenance
+- `AOCI-CODE_v0.2.6.provenance.sigstore.json`, the GitHub build-provenance
   bundle.
 
 The 12 archives and SBOMs are the checksum subjects. The 14 provenance subjects
@@ -70,14 +70,14 @@ run `aoci --version`.
 For a downloaded POSIX archive:
 
 ```bash
-ARCHIVE=aoci_0.2.5_linux_amd64.tar.gz # choose the actual platform asset
+ARCHIVE=aoci_0.2.6_linux_amd64.tar.gz # choose the actual platform asset
 grep "  ${ARCHIVE}$" SHA256SUMS | sha256sum -c -
 ```
 
 For a downloaded Windows archive, compare the matching `SHA256SUMS` value with:
 
 ```powershell
-$Archive = "aoci_0.2.5_windows_amd64.zip" # choose the actual architecture
+$Archive = "aoci_0.2.6_windows_amd64.zip" # choose the actual architecture
 $Expected = ((Select-String -Path .\SHA256SUMS -Pattern "  $([regex]::Escape($Archive))$").Line -split '\s+')[0]
 $Actual = (Get-FileHash -Algorithm SHA256 $Archive).Hash.ToLowerInvariant()
 if ($Actual -ne $Expected) { throw "archive checksum mismatch" }
@@ -96,17 +96,17 @@ mismatch before extracting `aoci`:
 Linux and macOS (`bash scripts/install.sh`):
 
 ```bash
-bash scripts/install.sh --version v0.2.5 --dir "$HOME/.local/bin"
+bash scripts/install.sh --version v0.2.6 --dir "$HOME/.local/bin"
 # Add --verify-cosign to authenticate SHA256SUMS.sigstore.json via Cosign first:
-bash scripts/install.sh --version v0.2.5 --dir "$HOME/.local/bin" --verify-cosign
+bash scripts/install.sh --version v0.2.6 --dir "$HOME/.local/bin" --verify-cosign
 ```
 
 Windows PowerShell (`scripts/install.ps1`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Version v0.2.5 -InstallDir "$env:LOCALAPPDATA\aoci\bin"
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Version v0.2.6 -InstallDir "$env:LOCALAPPDATA\aoci\bin"
 # Add -VerifyCosign to authenticate SHA256SUMS.sigstore.json via Cosign first:
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Version v0.2.5 -InstallDir "$env:LOCALAPPDATA\aoci\bin" -VerifyCosign
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Version v0.2.6 -InstallDir "$env:LOCALAPPDATA\aoci\bin" -VerifyCosign
 ```
 
 Both scripts omit shell-profile edits and print the absolute installed binary
@@ -122,7 +122,7 @@ Also download `SHA256SUMS.sigstore.json` and use Cosign to verify that the exact
 Actions OIDC issuer. This does not require GitHub CLI:
 
 ```bash
-TAG=v0.2.5
+TAG=v0.2.6
 REPOSITORY=aoci-spec/aoci-code
 CERTIFICATE_IDENTITY="https://github.com/$REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG"
 OIDC_ISSUER=https://token.actions.githubusercontent.com
@@ -161,7 +161,7 @@ remains a separate, explicitly lower assurance level.
 
 ```bash
 REPOSITORY=aoci-spec/aoci-code
-TAG=v0.2.5
+TAG=v0.2.6
 VERSION=${TAG#v}
 RELEASE_DIR="$PWD/aoci-code-$VERSION-release"
 CERTIFICATE_IDENTITY="https://github.com/$REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG"
