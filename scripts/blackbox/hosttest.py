@@ -61,7 +61,7 @@ RESULT_VERSION = "hosttest-result/v1"
 SUMMARY_VERSION = "hosttest-summary/v1"
 LEDGER_BASELINE_VERSION = "hosttest-ledger-baseline/v1"
 OWNER_MANIFEST_VERSION = "hosttest-owner/v1"
-SUPPORTED_HOSTS = ("claude", "agy")
+SUPPORTED_HOSTS = ("claude", "agy", "qoder")
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 120
 STALE_REPORT_TOLERANCE_SECONDS = 2.0
 
@@ -1463,6 +1463,22 @@ def rebind_day2_host_configs(
                 f"day2 host config rebind failed running {' '.join(cmd)} (exit {rc}): {detail}"
             )
         rebound.append("init:claude+hooks" if source_had_claude_hooks else "init:claude")
+    elif host == "qoder":
+        cmd = [
+            os.path.abspath(kit_binary),
+            "--repo",
+            os.path.abspath(repo_dir),
+            "init",
+            "--agent",
+            "qoder",
+        ]
+        rc, stdout, stderr = _run_cmd(runner, cmd, timeout=timeout)
+        if rc != 0:
+            detail = (stderr or stdout or "").strip()[:400]
+            raise RuntimeError(
+                f"day2 host config rebind failed running {' '.join(cmd)} (exit {rc}): {detail}"
+            )
+        rebound.append("init:qoder")
     elif host == "agy":
         if prestage_agy:
             agy_plugin = stage_agy_workspace_plugin(repo_dir, kit_binary, label)
@@ -1506,7 +1522,7 @@ def _verify_positive_host_binding(repo_dir, kit_binary, host, expect_claude_hook
     real_repo = os.path.realpath(repo_dir)
     real_bin = os.path.realpath(kit_binary)
 
-    if host == "claude":
+    if host in ("claude", "qoder"):
         mcp_path = os.path.join(repo_dir, ".mcp.json")
         if not os.path.isfile(mcp_path) or os.path.islink(mcp_path):
             raise RuntimeError(f"positive self-check failed: missing .mcp.json in {repo_dir}")
@@ -1520,7 +1536,7 @@ def _verify_positive_host_binding(repo_dir, kit_binary, host, expect_claude_hook
             raise RuntimeError("positive self-check failed: .mcp.json missing mcpServers.aoci")
         _assert_server_binding(srv, real_repo, real_bin, ".mcp.json mcpServers.aoci")
 
-        if expect_claude_hooks:
+        if host == "claude" and expect_claude_hooks:
             settings_path = os.path.join(repo_dir, ".claude", "settings.json")
             hook_script = os.path.join(repo_dir, ".aoci", "hooks", "claude-pretool.sh")
             if not os.path.isfile(hook_script):
@@ -1551,7 +1567,9 @@ def _verify_positive_host_binding(repo_dir, kit_binary, host, expect_claude_hook
                                         bound_hook = True
             if not bound_hook:
                 raise RuntimeError("positive self-check failed: Claude AOCI hook does not point inside isolated copy")
-        return ".mcp.json" + ("+.claude/settings.json" if expect_claude_hooks else "")
+        if host == "claude" and expect_claude_hooks:
+            return ".mcp.json+.claude/settings.json"
+        return ".mcp.json"
 
     if host == "agy":
         assert_agy_tool_names_fit(agy_server_name)
@@ -3598,8 +3616,9 @@ def build_parser():
         default="claude",
         choices=SUPPORTED_HOSTS,
         help=(
-            "Target host type (default: claude; agy uses `aoci init --agent antigravity` in day2 "
-            "and leaves plugin setup to the tested session in first-build)."
+            "Target host type (default: claude; qoder uses `aoci init --agent qoder` in day2 "
+            "to bind project .mcp.json without Claude hooks; agy uses `aoci init --agent antigravity` "
+            "in day2 and leaves plugin setup to the tested session in first-build)."
         ),
     )
     prep.add_argument(

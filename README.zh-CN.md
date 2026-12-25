@@ -244,7 +244,7 @@ Agent 会用 `aoci ui --detach --json` 在后台启动面板并把链接交给�
 
 宿主应读取项目内的 AOCI Rules 和实时 Guide，调查源码、测试、配置及相关证据，然后为 `index` 角色的受管对象创作 FRAS 候选。普通用户无需手工编排 Plan、Stage、Check、Diff、CAS 或 Apply。
 
-最后一个批次返回 `terminal_proof.aligned=true` 就是首建完成。此时 `cognition_receipt` 里的 `cognition_state=uncertain` 只表示本会话还没读过完整索引，不是出错。若要在同一会话接着开发（尤其有子代理参与首建），再调用一次完整 `aoci_overview`；若随后新开会话，新会话会在开工时自行加载。
+最后一个批次返回 `terminal_proof.aligned=true` 即表示首建（或后续日常维护）已完成。此时 `cognition_receipt` 里的 `cognition_state=uncertain` 只表示本会话先前的认知回执尚未绑定到刚写入的新索引，不是出错，也不需要再次调用 `aoci_maintain`。若要在同一会话接着开发（尤其有子代理参与首建），再调用一次完整 `aoci_overview`；若随后新开会话，新会话会在开工时自行加载。
 
 首次建立完成后，用户可以像平常一样直接提出开发需求，例如：
 
@@ -263,7 +263,7 @@ Agent 会用 `aoci ui --detach --json` 在后台启动面板并把链接交给�
 "$AOCI" --repo . check
 ```
 
-预期结果是正式认知与当前受管源码重新收敛到 `aligned`。如果未对齐，请先查看实时 Guide，不要在包装脚本中复制内部状态机：
+预期结果是正式认知与当前受管源码重新收敛到 `aligned`。`verify` / `check` 中报告的 `e_scale` 偏差属于行数规模字母的建议性观测事实，不阻断 `governance_aligned=true` 或 `check` 返回退出码 `0`。如果未对齐，请先查看实时 Guide，不要在包装脚本中复制内部状态机：
 
 ```bash
 "$AOCI" --repo . index agent guide --agent codex --json

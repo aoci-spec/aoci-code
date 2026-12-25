@@ -195,15 +195,17 @@ before treating task closing as finished to inspect the database read-only
 aoci database verify --source <id>
 ```
 
-If `verify` reports schema drift, capture and accept the fresh snapshot, then
-run no-argument `aoci_maintain` to update Database Cognition:
+If `verify` reports schema drift (exits `1` with non-zero `new`, `changed`, or
+`removed` counts—a normal drift signal rather than a tool failure), capture and
+accept the fresh snapshot, then run no-argument `aoci_maintain` to update
+Database Cognition:
 
 ```bash
 aoci database snapshot --source <id>
 aoci database baseline accept --source <id> --snapshot-sha <sha>
 ```
 
-If `verify` reports no drift, task closing is complete. If `verify` cannot run
+If `verify` exits `0` with no drift, task closing is complete. If `verify` cannot run
 (for example because the credential environment variable is missing),
 `terminal_proof` proves alignment only for code and previously accepted
 database Evidence; stop, tell the user that the database part was not verified,

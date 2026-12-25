@@ -222,17 +222,28 @@ Qoder reads the same project-level `.mcp.json` that Claude Code reads, so
 `init --agent qoder` writes that one file and the managed `AGENTS.md` block,
 records the host, and installs no hook (`--hooks` is reported as ignored).
 Qoder also reads a repository-root `AGENTS.md` on its own. The transport
-settings stay at the Codex-sized defaults because Qoder's tool-result window
-has not been measured.
+settings stay at the conservative defaults (`chunk_tokens=7000`, `24 KiB`
+Maintain budget) so existing repositories keep a stable identity; larger
+repositories configured with `chunk_tokens=12000` also deliver cleanly.
 
 Validated: Qoder CLI (`@qoder-ai/qodercli` 1.1.64, Linux) lists the server
 from that file with `qoder mcp list` as `aoci ... (stdio) - Connected` and
 `qoder mcp get aoci` names `.mcp.json` as its project-scope source; project
-servers ask for a one-time approval in Qoder. An agent run that calls the tools
-needs a signed-in Qoder account and was not exercised here. Qoder IDE: the
-desktop product takes the same `mcpServers` block through Settings > MCP; the
-reference below is the block to paste, and whether the IDE also reads the
-project `.mcp.json` is not documented by Qoder, so paste it rather than assume.
+servers ask for a one-time approval in Qoder. Qoder CLI CN (`1.1.70`, Linux/WSL)
+has additionally been exercised end to end through full first-build (512
+Entries, `chunk_tokens=7000`, 13 Chunks) and day-2 Code + Database maintenance
+(1,060 Entries / ~146K tokens, `chunk_tokens=12000`, 13 Chunks) with zero
+truncation and passing `10/10` Challenge attestations.
+
+Qoder Desktop / IDE: when connected to a WSL workspace, starting a new task
+after `init --agent qoder` automatically loads the project `.mcp.json` (when
+`enableAllProjectMcpServers` is enabled in WSL Qoder settings). Do **not**
+paste a Linux `/home/...` path directly into the Windows-side custom Connector
+UI—that UI spawns the process on Windows, where a Linux path exits immediately
+during discovery; if you must register a WSL server from the Windows side,
+wrap it with `wsl.exe` as documented under [WSL](#wsl) below. For native
+desktop workspaces that do not auto-load project `.mcp.json`, paste the
+`mcpServers` block below in Settings > MCP:
 
 ```json
 {

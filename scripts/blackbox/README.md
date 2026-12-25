@@ -622,9 +622,10 @@ python3 scripts/blackbox/hosttest.py prepare \
   git-tracked host configs (`.mcp.json`, `.pi/mcp.json`, `opencode.json`,
   `.cursor/mcp.json`, `.vscode/mcp.json`, `.claude/settings.json`,
   `.codex/config.toml`, preserving unrelated user hooks and MCP servers),
-  `prepare` rebinds ONLY the requested `--host` (`init --agent claude [--hooks]`
-  or `init --agent antigravity`, with automatic legacy fallback for pre-`v0.2.1`
-  binaries), prints the list of files added/modified/removed by rebinding,
+  `prepare` rebinds ONLY the requested `--host` (`init --agent claude [--hooks]`,
+  `init --agent qoder`, or `init --agent antigravity` with automatic legacy
+  fallback for pre-`v0.2.1` binaries), prints the list of files
+  added/modified/removed by rebinding,
   removes `*.backup.*` files, runs structured positive and negative path-leak
   self-checks across all known host config locations, and writes
   `<work>/<label>-kit/ledger-baseline.json` (with `byte_offset`, `line_count`,

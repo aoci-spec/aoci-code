@@ -127,7 +127,7 @@ def _make_day2_init_runner(
     create_backup=False,
     legacy_no_antigravity=False,
 ):
-    """Fake runner that delegates git to real git and simulates `aoci --repo X init --agent <claude|antigravity> [--hooks]`."""
+    """Fake runner that delegates git to real git and simulates `aoci --repo X init --agent <claude|qoder|antigravity> [--hooks]`."""
     def runner(cmd, cwd=None, timeout=hosttest.DEFAULT_COMMAND_TIMEOUT_SECONDS):
         if recorded_cmds is not None:
             recorded_cmds.append((list(cmd), timeout))
@@ -142,7 +142,7 @@ def _make_day2_init_runner(
             with_hooks = "--hooks" in cmd
             bound_repo = str(leak_source) if leak_source else str(repo_dir)
 
-            if agent == "claude":
+            if agent in ("claude", "qoder"):
                 mcp_path = repo_dir / ".mcp.json"
                 doc = json.loads(mcp_path.read_text(encoding="utf-8")) if mcp_path.is_file() else {}
                 doc.setdefault("mcpServers", {})["aoci"] = {
@@ -152,7 +152,7 @@ def _make_day2_init_runner(
                 mcp_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
                 if create_backup:
                     (repo_dir / ".mcp.json.backup.20261203.deadbeef").write_text("backup\n", encoding="utf-8")
-                if with_hooks:
+                if agent == "claude" and with_hooks:
                     hook_dir = repo_dir / ".aoci" / "hooks"
                     hook_dir.mkdir(parents=True, exist_ok=True)
                     hook_script = hook_dir / "claude-pretool.sh"
@@ -312,7 +312,7 @@ class HosttestTemplateTests(unittest.TestCase):
         )
         for locale, heading in (("en-US", "## Scenario Steps"), ("zh-CN", "## 场景步骤")):
             for scenario in ("first-build", "day2"):
-                for host in ("claude", "agy"):
+                for host in ("claude", "agy", "qoder"):
                     for db_note in (None, "MySQL at 127.0.0.1:13306."):
                         for task_text in (None, "Update widget parser."):
                             with self.subTest(
@@ -617,6 +617,55 @@ class HosttestPrepareScenariosTests(unittest.TestCase):
                 )
             self.assertFalse((work / "d2-fail").exists())
             self.assertFalse((work / "d2-fail-kit").exists())
+
+    def test_day2_qoder_rebinds_mcp_json_without_claude_hooks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src"
+            work = root / "work"
+            fake_bin = root / "aoci"
+            fake_readme = root / "README.zh-CN.md"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(fake_bin, 0o755)
+            fake_readme.write_text("# README\n", encoding="utf-8")
+            _init_sample_repo(source, commit_host_configs=True)
+
+            cmds = []
+            d2 = hosttest.prepare_hosttest(
+                source=str(source),
+                label="d2-qoder",
+                binary=str(fake_bin),
+                readme=str(fake_readme),
+                scenario="day2",
+                work=str(work),
+                locale="zh-CN",
+                host="qoder",
+                runner=_make_day2_init_runner(recorded_cmds=cmds, create_backup=True),
+            )
+            d2_repo = pathlib.Path(d2["repo_dir"])
+            kit_bin = os.path.realpath(d2["kit_binary"])
+
+            init_cmds = [c for c, _ in cmds if "init" in c]
+            self.assertEqual(len(init_cmds), 1)
+            self.assertIn("qoder", init_cmds[0])
+            self.assertNotIn("--hooks", init_cmds[0])
+            self.assertIn("init:qoder", d2["rebound_host_configs"])
+            self.assertEqual(d2["self_check"]["positive"], ".mcp.json")
+
+            mcp_after = json.loads((d2_repo / ".mcp.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                os.path.normcase(os.path.realpath(mcp_after["mcpServers"]["aoci"]["command"])),
+                os.path.normcase(kit_bin),
+            )
+            self.assertEqual(
+                os.path.normcase(os.path.realpath(mcp_after["mcpServers"]["aoci"]["args"][1])),
+                os.path.normcase(os.path.realpath(str(d2_repo))),
+            )
+            # Source's Claude AOCI hook was stripped and never reinstalled for qoder.
+            settings_path = d2_repo / ".claude" / "settings.json"
+            if settings_path.is_file():
+                self.assertFalse(hosttest._file_has_aoci_claude_hook(str(settings_path)))
+            self.assertEqual(list(d2_repo.glob("*.backup.*")), [])
 
     def test_structured_self_check_handles_prefix_extension_aliases_escapes_and_positive_check(self):
         with tempfile.TemporaryDirectory() as tmp:
