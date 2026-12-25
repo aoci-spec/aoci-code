@@ -1578,6 +1578,50 @@ class HosttestCollectTests(unittest.TestCase):
             self.assertEqual(diff_map["verify.high_importance_s_absent_percent"]["delta"], -7)
             self.assertEqual(diff_map["verify.e_scale_mismatched"]["delta"], -1)
 
+    def test_collect_overview_chunks_prefers_full_chain_over_later_delta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo = root / "tested-repo"
+            _init_sample_repo(repo)
+            ledger_path = repo / ".aoci" / "ledger.jsonl"
+            ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            rows = [
+                {"ts": "2026-12-01T10:00:00Z", "op": "overview", "delivery_mode": "chunked_full", "delivery_chain_id": "full-1", "chunk_count": 13, "source": "agent"},
+                {"ts": "2026-12-01T10:01:00Z", "op": "overview", "delivery_mode": "attestation", "result": "pass", "source": "agent"},
+                {"ts": "2026-12-01T10:10:00Z", "op": "overview", "delivery_mode": "delta", "delivery_chain_id": "delta-1", "chunk_count": 1, "source": "agent"},
+                {"ts": "2026-12-01T10:11:00Z", "op": "overview_attestation_scored", "result": "pass", "source": "agent"},
+            ]
+            ledger_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            report = root / "report.md"
+            report.write_text(
+                "# Report\n\n```json\n" + json.dumps(_make_valid_reported(chunks=13)) + "\n```\n",
+                encoding="utf-8",
+            )
+            summary = hosttest.collect_hosttest(
+                repo=str(repo), report=str(report), binary="/fake/aoci",
+                no_baseline=True,
+                runner=self._fake_runner(self._sample_verify(True), self._sample_check(True)),
+            )
+            ov = summary["measured"]["ledger"]["overview"]
+            self.assertEqual(ov["last_full_chain_id"], "full-1")
+            self.assertEqual(ov["last_full_chain_chunks"], 13)
+            self.assertEqual(ov["last_chain_id"], "delta-1")
+            self.assertEqual(ov["last_chain_chunks"], 1)
+            self.assertEqual(ov["delta_events"], 1)
+            self.assertEqual(summary["mismatches"], [])
+
+            # Delta-only sessions still fall back to last_chain_chunks when no full chain exists.
+            delta_only_mismatches = hosttest.compute_mismatches(
+                {"ledger": {"overview": {"last_full_chain_chunks": None, "last_chain_chunks": 2}}},
+                {"overview": {"chunks": 2}},
+            )
+            self.assertEqual(delta_only_mismatches, [])
+            delta_only_conflict = hosttest.compute_mismatches(
+                {"ledger": {"overview": {"last_full_chain_chunks": None, "last_chain_chunks": 2}}},
+                {"overview": {"chunks": 5}},
+            )
+            self.assertEqual([m["field"] for m in delta_only_conflict], ["overview.chunks"])
+
     def test_collect_refuses_aoci_symlinks_and_preserves_regular_symlinks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

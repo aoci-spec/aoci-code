@@ -2772,6 +2772,8 @@ def summarize_ledger(repo_dir, baseline_doc=None, baseline_path=None, no_baselin
     overview_max_chunk_count = None
     last_chain_id = None
     last_chain_chunks = None
+    last_full_chain_id = None
+    last_full_chain_chunks = None
     chain_chunk_counts = {}
     attestation_result = None
 
@@ -2842,23 +2844,32 @@ def summarize_ledger(repo_dir, baseline_doc=None, baseline_path=None, no_baselin
         elif op == "overview":
             mode = event.get("delivery_mode")
             if mode in ("chunked_full", "full", "chunked_delta", "delta"):
-                if mode in ("chunked_delta", "delta"):
+                is_delta = mode in ("chunked_delta", "delta")
+                if is_delta:
                     overview_delta_events += 1
                 else:
                     overview_chunk_events += 1
                 chain_id = event.get("delivery_chain_id")
                 chunk_count = event.get("chunk_count")
+                chain_chunks = None
                 if isinstance(chain_id, str) and chain_id:
                     last_chain_id = chain_id
                     chain_chunk_counts[chain_id] = chain_chunk_counts.get(chain_id, 0) + 1
                     if type(chunk_count) is int and chunk_count > 0:
-                        last_chain_chunks = chunk_count
+                        chain_chunks = chunk_count
                     else:
-                        last_chain_chunks = chain_chunk_counts[chain_id]
+                        chain_chunks = chain_chunk_counts[chain_id]
                 elif type(chunk_count) is int and chunk_count > 0:
-                    last_chain_chunks = chunk_count
+                    chain_chunks = chunk_count
                 elif mode in ("full", "delta"):
-                    last_chain_chunks = 1
+                    chain_chunks = 1
+                if chain_chunks is not None:
+                    last_chain_chunks = chain_chunks
+                if not is_delta:
+                    if isinstance(chain_id, str) and chain_id:
+                        last_full_chain_id = chain_id
+                    if chain_chunks is not None:
+                        last_full_chain_chunks = chain_chunks
                 if type(chunk_count) is int and chunk_count > 0:
                     if overview_max_chunk_count is None or chunk_count > overview_max_chunk_count:
                         overview_max_chunk_count = chunk_count
@@ -2912,6 +2923,8 @@ def summarize_ledger(repo_dir, baseline_doc=None, baseline_path=None, no_baselin
             "delta_events": overview_delta_events,
             "last_chain_id": last_chain_id,
             "last_chain_chunks": last_chain_chunks,
+            "last_full_chain_id": last_full_chain_id,
+            "last_full_chain_chunks": last_full_chain_chunks,
             "max_chunk_count": overview_max_chunk_count,
             "attestation_result": attestation_result,
             "challenge_passed": challenge_passed,
@@ -3313,7 +3326,9 @@ def compute_mismatches(measured, reported):
             "detail": "aoci check --json ok disagrees with reported final.check_passed",
         })
 
-    measured_chunks = ledger_overview.get("last_chain_chunks")
+    measured_chunks = ledger_overview.get("last_full_chain_chunks")
+    if measured_chunks is None:
+        measured_chunks = ledger_overview.get("last_chain_chunks")
     if measured_chunks is None:
         measured_chunks = ledger_overview.get("max_chunk_count")
     if measured_chunks is None and ledger_overview.get("chunk_events"):
@@ -3327,7 +3342,7 @@ def compute_mismatches(measured, reported):
             "field": "overview.chunks",
             "measured": measured_chunks,
             "reported": rep_overview["chunks"],
-            "detail": "ledger last overview chain chunk count disagrees with reported overview.chunks",
+            "detail": "ledger overview chain chunk count disagrees with reported overview.chunks",
         })
 
     if (

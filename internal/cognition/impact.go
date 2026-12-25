@@ -340,8 +340,17 @@ func parseImpactCandidateObject(set *Set, budget *cognitionbudget.Policy, candid
 	ref := strings.TrimSpace(candidate.ObjectRef)
 	if strings.HasPrefix(ref, "code:") {
 		rel, err := afs.NormalizeRelPath(strings.TrimPrefix(ref, "code:"))
-		if err != nil || ref != "code:"+rel || path.Base(rel) != entry.Filename {
+		if err != nil || ref != "code:"+rel {
 			return Object{}, []ImpactFinding{{Code: "impact_object_identity_invalid", ObjectRef: ref, Message: "code object_ref must exactly match code:<normalized-path> and the candidate filename"}}
+		}
+		if path.Base(rel) != entry.Filename {
+			return Object{}, []ImpactFinding{{
+				Code:      "impact_object_identity_invalid",
+				ObjectRef: ref,
+				Expected:  "entry_filename=" + path.Base(rel),
+				Actual:    "entry_filename=" + entry.Filename,
+				Message:   "code entry filename must be the bare filename (basename) without directory prefix",
+			}}
 		}
 		if set.LayoutMode == LayoutVolumesV1 && set.Volumes["code"] == nil {
 			return Object{}, []ImpactFinding{{Code: "impact_volume_absent", ObjectRef: ref, Message: "code Volume is not declared"}}

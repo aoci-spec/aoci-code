@@ -131,14 +131,10 @@ func initAgentGuideCommand(
 	agent string,
 ) string {
 	switch agent {
-	case "claude", "codex", "cursor", "opencode", "antigravity":
+	case "claude", "codex", "cursor", "opencode", "qoder", "pi", "antigravity":
 		return "aoci index agent guide --agent " +
 			agent +
 			" --json"
-	case "qoder", "pi":
-		// The Guide has no Qoder- or Pi-specific text; both read an mcpServers
-		// file and the same AGENTS.md block as Claude Code.
-		return "aoci index agent guide --agent claude --json"
 	default:
 		return "aoci index agent guide --agent " +
 			"<codex|claude|cursor|opencode> --json"

@@ -36,6 +36,21 @@ func TestInitAgentGuideCommand(
 				"opencode --json",
 		},
 		{
+			agent: "qoder",
+			want: "aoci index agent guide --agent " +
+				"qoder --json",
+		},
+		{
+			agent: "pi",
+			want: "aoci index agent guide --agent " +
+				"pi --json",
+		},
+		{
+			agent: "antigravity",
+			want: "aoci index agent guide --agent " +
+				"antigravity --json",
+		},
+		{
 			agent: "",
 			want: "aoci index agent guide --agent " +
 				"<codex|claude|cursor|opencode> --json",

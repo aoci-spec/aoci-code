@@ -425,7 +425,10 @@ func executeCLIWithInput(
 		&stderrBuffer,
 	)
 
-	err := root.Execute()
+	err := unknownGroupSubcommandError(root, args)
+	if err == nil {
+		err = root.Execute()
+	}
 	if helpErr := cliHelpExecutionError(root); helpErr != nil {
 		err = helpErr
 	}
@@ -817,6 +820,11 @@ func localizedCLIErrorMessage(err error, code int) string {
 	if exit, ok := err.(*ExitError); ok && exit.Msg != "" && exit.renderedLocale == textassets.ActiveLocale() {
 		return message
 	}
+	if _, isExit := err.(*ExitError); !isExit {
+		if parsed, ok := localizedCobraParseError(message); ok {
+			return parsed
+		}
+	}
 	if localeDiagnosticMatchesActiveLocale(message) {
 		return message
 	}
@@ -914,6 +922,87 @@ func localizedCLIDiagnostics(data []byte) []byte {
 		message += " " + cliMessage("cli.localized_error.preserved_facts", facts)
 	}
 	return []byte(message + "\n")
+}
+
+// unknownGroupSubcommandError catches an unknown positional subcommand passed
+// to a non-runnable command group (such as `aoci database source check ...`).
+// Cobra otherwise stops walking at the group command, either failing later with
+// a misleading `unknown flag` on the intended leaf's flags or printing help and
+// exiting 0 when no extra flags are present.
+func unknownGroupSubcommandError(root *cobra.Command, args []string) error {
+	if root == nil || len(args) == 0 {
+		return nil
+	}
+	cmd, remaining, err := root.Find(args)
+	if err != nil || cmd == nil || cmd == root || cmd.Runnable() || !cmd.HasSubCommands() {
+		return nil
+	}
+	for _, token := range remaining {
+		if token == "-h" || token == "--help" {
+			return nil
+		}
+	}
+	for i := 0; i < len(remaining); i++ {
+		token := remaining[i]
+		if token == "--" {
+			if i+1 < len(remaining) && strings.TrimSpace(remaining[i+1]) != "" {
+				return fmt.Errorf("unknown command %q for %q", remaining[i+1], cmd.CommandPath())
+			}
+			return nil
+		}
+		if token == "--repo" {
+			if i+1 < len(remaining) {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(token, "--repo=") ||
+			token == "--json" || strings.HasPrefix(token, "--json=") ||
+			token == "--quiet" || strings.HasPrefix(token, "--quiet=") {
+			continue
+		}
+		if strings.HasPrefix(token, "-") {
+			return nil
+		}
+		if strings.TrimSpace(token) != "" {
+			return fmt.Errorf("unknown command %q for %q", token, cmd.CommandPath())
+		}
+	}
+	return nil
+}
+
+func localizedCobraParseError(message string) (string, bool) {
+	firstLine := strings.TrimSpace(strings.SplitN(message, "\n", 2)[0])
+	if rest, ok := strings.CutPrefix(firstLine, `unknown command "`); ok {
+		if idx := strings.Index(rest, `" for "`); idx >= 0 && strings.HasSuffix(rest, `"`) {
+			cmdName := rest[:idx]
+			parent := rest[idx+len(`" for "`) : len(rest)-1]
+			if cmdName != "" && parent != "" {
+				return cliMessage("cli.parse_error.unknown_command", cmdName, parent, parent), true
+			}
+		}
+	}
+	if rest, ok := strings.CutPrefix(firstLine, "unknown flag: "); ok {
+		if flagName := strings.TrimSpace(rest); flagName != "" {
+			return cliMessage("cli.parse_error.unknown_flag", flagName), true
+		}
+	}
+	if rest, ok := strings.CutPrefix(firstLine, "unknown shorthand flag: "); ok {
+		if detail := strings.TrimSpace(rest); detail != "" {
+			return cliMessage("cli.parse_error.unknown_shorthand_flag", detail), true
+		}
+	}
+	if rest, ok := strings.CutPrefix(firstLine, "flag needs an argument: "); ok {
+		if flagName := strings.TrimSpace(rest); flagName != "" {
+			return cliMessage("cli.parse_error.flag_needs_argument", flagName), true
+		}
+	}
+	if rest, ok := strings.CutPrefix(firstLine, "required flag(s) "); ok && strings.HasSuffix(rest, " not set") {
+		if flags := strings.TrimSpace(strings.TrimSuffix(rest, " not set")); flags != "" {
+			return cliMessage("cli.parse_error.required_flags", flags), true
+		}
+	}
+	return "", false
 }
 
 func containsHanText(value string) bool {

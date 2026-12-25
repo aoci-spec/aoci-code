@@ -74,7 +74,7 @@ func TestInitQoderWritesSharedMCPJSONAndNoHooks(t *testing.T) {
 		t.Fatalf("qoder keeps the conservative transport defaults until its window is measured: budget=%d chunk=%d",
 			cfg.MaintainTransportBudgetBytes, cfg.OverviewDelivery.ChunkTokens)
 	}
-	if guide := initAgentGuideCommand("qoder"); !strings.Contains(guide, "--agent claude") {
-		t.Fatalf("the Guide for qoder is the Claude Code guide, which reads the same files: %q", guide)
+	if guide := initAgentGuideCommand("qoder"); !strings.Contains(guide, "--agent qoder") {
+		t.Fatalf("init --agent qoder should echo --agent qoder in the Guide hint: %q", guide)
 	}
 }

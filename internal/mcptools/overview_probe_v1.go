@@ -27,7 +27,7 @@ const (
 	probeGuidancePass    = "cognition retained; keep reusing it and do not re-request the Whole-Index"
 	probeGuidanceFail    = "cognition loss measured; declare context_compaction: call aoci_overview with refresh_reasons=[\"context_compaction\"] and a refresh_event_id, then follow next_cursor until completed=true"
 	probeGuidanceStale   = "the index changed since this probe was issued; request a fresh probe with check_only=true and probe=true"
-	probeAnswerFromMemo  = "answer each ordinal from memory with its exact repository-relative path or canonical object identity, tag, and core F; consulting Search or Get Entries between probe and answer defeats the measurement"
+	probeAnswerFromMemo  = `answer each ordinal from memory with its exact repository-relative path or canonical object identity, tag, and core F; submit via aoci_overview with check_only=true and probe_answers={"version":"cognition-probe/v1","digest":"<probe.digest>","answers":[{"ordinal":<n>,"object_identity":"<path or canonical ref>","tag":"<TAG>","core_f":"<F>"}]}; consulting Search or Get Entries between probe and answer defeats the measurement`
 	probeOrdinalDomainV1 = "cognition-probe-ordinals/v1"
 )
 

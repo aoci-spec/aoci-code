@@ -83,7 +83,12 @@ func localizeFRASCause(finding *cognition.RepairFinding) {
 	case finding.RuleCode == "impact_candidate_relation_not_canonical":
 		finding.Cause = writeMessage("entry.repair.cause.relation_canonical", finding.Actual)
 	case finding.RuleCode == "impact_object_identity_invalid":
-		finding.Cause = writeMessage("entry.repair.cause.identity")
+		if expectedName, ok := strings.CutPrefix(finding.Expected, "entry_filename="); ok && expectedName != "" {
+			actualName := strings.TrimPrefix(finding.Actual, "entry_filename=")
+			finding.Cause = writeMessage("entry.repair.cause.identity_code_filename", expectedName, actualName)
+		} else {
+			finding.Cause = writeMessage("entry.repair.cause.identity")
+		}
 	case finding.RuleCode == "code_directory_unspellable":
 		finding.Cause = writeMessage("entry.repair.cause.directory_unspellable", unquotedDirectoryFact(finding.Actual))
 	case finding.RuleCode == "code_root_unspellable":
@@ -136,6 +141,9 @@ func safeRepairAction(finding cognition.RepairFinding) string {
 		}
 		return writeMessage("entry.repair.action.field_budget", finding.Field, repairMachineValue(finding.Expected))
 	case "impact_object_identity_invalid":
+		if expectedName, ok := strings.CutPrefix(finding.Expected, "entry_filename="); ok && expectedName != "" {
+			return writeMessage("entry.repair.action.identity_code_filename", expectedName)
+		}
 		return writeMessage("entry.repair.action.identity")
 	case "impact_candidate_volume_mismatch":
 		return writeMessage("entry.repair.action.volume")
