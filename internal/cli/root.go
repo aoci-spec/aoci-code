@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -973,11 +974,14 @@ func unknownGroupSubcommandError(root *cobra.Command, args []string) error {
 
 func localizedCobraParseError(message string) (string, bool) {
 	firstLine := strings.TrimSpace(strings.SplitN(message, "\n", 2)[0])
-	if rest, ok := strings.CutPrefix(firstLine, `unknown command "`); ok {
-		if idx := strings.Index(rest, `" for "`); idx >= 0 && strings.HasSuffix(rest, `"`) {
-			cmdName := rest[:idx]
-			parent := rest[idx+len(`" for "`) : len(rest)-1]
-			if cmdName != "" && parent != "" {
+	if rest, ok := strings.CutPrefix(firstLine, "unknown command "); ok {
+		// Cobra and the group preflight already use %q. Decode both names
+		// before the localized message quotes them again.
+		quoted, err := strconv.QuotedPrefix(rest)
+		if parentText, found := strings.CutPrefix(rest[len(quoted):], " for "); err == nil && found {
+			cmdName, cmdErr := strconv.Unquote(quoted)
+			parent, parentErr := strconv.Unquote(parentText)
+			if cmdErr == nil && parentErr == nil && cmdName != "" && parent != "" {
 				return cliMessage("cli.parse_error.unknown_command", cmdName, parent, parent), true
 			}
 		}

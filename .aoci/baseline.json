@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-21T20:00:33Z",
-  "updated_at": "2026-12-25T19:14:59Z",
+  "updated_at": "2026-12-26T07:01:20Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "6997648e100fb2f10b5f376eefed2566feb4847fb7c7621aced08129a3b7756a",
-      "size": 248507,
-      "normalized_sha256": "6997648e100fb2f10b5f376eefed2566feb4847fb7c7621aced08129a3b7756a"
+      "sha256": "e284db36d754b2fd56d0b01b2caaaf7796d7089ef3b254e7f20fbcf6dac7d5e8",
+      "size": 248516,
+      "normalized_sha256": "e284db36d754b2fd56d0b01b2caaaf7796d7089ef3b254e7f20fbcf6dac7d5e8"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -953,10 +953,10 @@
     },
     "internal/cli/cli_parse_error_test.go": {
       "role": "observe",
-      "sha256": "96d831e223fa6d8733cbfcbbf92e486b9c67b9ba49dd7ff14ff1fbe26a935520",
-      "size": 3782,
-      "normalized_sha256": "96d831e223fa6d8733cbfcbbf92e486b9c67b9ba49dd7ff14ff1fbe26a935520",
-      "format_sha256": "96d831e223fa6d8733cbfcbbf92e486b9c67b9ba49dd7ff14ff1fbe26a935520",
+      "sha256": "7b41015acf18ec0853220d8e649dcbe8928dc6ac2ddb3fc0437376f01b7f03f7",
+      "size": 4513,
+      "normalized_sha256": "7b41015acf18ec0853220d8e649dcbe8928dc6ac2ddb3fc0437376f01b7f03f7",
+      "format_sha256": "7b41015acf18ec0853220d8e649dcbe8928dc6ac2ddb3fc0437376f01b7f03f7",
       "format_kind": "gofmt"
     },
     "internal/cli/clitest_test.go": {
@@ -1889,10 +1889,10 @@
     },
     "internal/cli/root.go": {
       "role": "index",
-      "sha256": "94c70d2ef63db841cb8e8600cfc4e3023fa3e32f55bbd76e05cb11239201194d",
-      "size": 32705,
-      "normalized_sha256": "94c70d2ef63db841cb8e8600cfc4e3023fa3e32f55bbd76e05cb11239201194d",
-      "format_sha256": "94c70d2ef63db841cb8e8600cfc4e3023fa3e32f55bbd76e05cb11239201194d",
+      "sha256": "1151bb6a71d53c12f9c3481c56fdddda0f8447b714519729959b99989c12a30c",
+      "size": 32948,
+      "normalized_sha256": "1151bb6a71d53c12f9c3481c56fdddda0f8447b714519729959b99989c12a30c",
+      "format_sha256": "1151bb6a71d53c12f9c3481c56fdddda0f8447b714519729959b99989c12a30c",
       "format_kind": "gofmt"
     },
     "internal/cli/scan.go": {
