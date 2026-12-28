@@ -73,7 +73,7 @@ Database Evidence support uses five reviewed pure-Go direct dependencies:
 | `github.com/go-sql-driver/mysql` | `v1.11.0` | MPL-2.0 | MySQL `database/sql` driver |
 | `github.com/ncruces/go-sqlite3` | `v0.39.0` | MIT | SQLite read-only catalog collector |
 | `gitcode.com/opengauss/openGauss-connector-go-pq` | `v1.0.8` + reviewed AOCI patch | MIT | openGauss `database/sql` driver; the complete patched module is carried under `third_party/` |
-| `go.mongodb.org/mongo-driver/v2` | `v2.10.1` | Apache-2.0 | MongoDB read-only catalog collector |
+| `go.mongodb.org/mongo-driver/v2` | `v2.11.0` | Apache-2.0 | MongoDB read-only catalog collector |
 
 `go-sql-driver/mysql` v1.11.0 names MySQL 8.0 as the oldest server it supports
 upstream. AOCI still supports MySQL 5.7.6 and later; the MySQL 5.7 leg of the
@@ -88,19 +88,19 @@ union to match `THIRD-PARTY-NOTICES`. Local AOCI packages can be reported as
 `Unknown` because dependency scanners do not classify the main module; those
 rows are not interpreted as third-party dependency licenses.
 
-The current release-binary union contains 31 modules. The authoritative pinned
+The current release-binary union contains 32 modules. The authoritative pinned
 inventory, license-file hashes, retained license texts, and the MCP Go SDK's
 Apache-2.0 transition with residual MIT contributions and CC-BY-4.0
 documentation classification are recorded in `THIRD-PARTY-NOTICES`. All five
 database-driver paths build with `CGO_ENABLED=0`.
 
-The MongoDB catalog collector pins `go.mongodb.org/mongo-driver/v2 v2.10.1`
-(Apache-2.0) and links four indirect modules into the release-binary union:
+The MongoDB catalog collector pins `go.mongodb.org/mongo-driver/v2 v2.11.0`
+(Apache-2.0) and links five indirect modules into the release-binary union:
 `github.com/klauspost/compress v1.20.3` (BSD-3-Clause / Apache-2.0 / MIT),
 `github.com/xdg-go/scram v1.4.0` (Apache-2.0), `github.com/xdg-go/stringprep
-v1.0.4` (Apache-2.0), and `github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78`
-(MIT). It is exercised against official MongoDB 7.0 and 8.0 servers in CI with
-a catalog-only role.
+v1.0.4` (Apache-2.0), `github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78`
+(MIT), and `golang.org/x/net v0.64.0` (BSD-3-Clause). It is exercised against
+official MongoDB 7.0 and 8.0 servers in CI with a catalog-only role.
 
 The SQLite collector pins `github.com/ncruces/go-sqlite3 v0.39.0` (MIT),
 `github.com/ncruces/julianday v1.0.0` (MIT), and

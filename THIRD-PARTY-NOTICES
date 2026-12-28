@@ -1294,7 +1294,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ----- END PINNED LICENSE TEXT -----
 
-Modules: golang.org/x/crypto v0.60.0; golang.org/x/oauth2 v0.35.0; golang.org/x/sync v0.25.0; golang.org/x/sys v0.51.0; golang.org/x/text v0.44.0; golang.org/x/time v0.15.0
+Modules: golang.org/x/crypto v0.60.0; golang.org/x/net v0.64.0; golang.org/x/oauth2 v0.35.0; golang.org/x/sync v0.25.0; golang.org/x/sys v0.51.0; golang.org/x/text v0.44.0; golang.org/x/time v0.15.0
 Pinned license file: LICENSE
 Pinned license SHA-256: 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
 ----- BEGIN PINNED LICENSE TEXT -----
@@ -1668,7 +1668,7 @@ translated sources. SQLite is in the public domain; its source is available at
 https://sqlite.org/. Optional extension packages are not part of the collector
 binary.
 
-Module: go.mongodb.org/mongo-driver/v2 v2.10.1
+Module: go.mongodb.org/mongo-driver/v2 v2.11.0
 Pinned license file: LICENSE
 Pinned license SHA-256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
 ----- BEGIN PINNED LICENSE TEXT -----
@@ -2398,8 +2398,8 @@ Reachable Go dependency inventory
 
 This technical inventory is the deterministic union of the package closure for
 `./cmd/aoci`, with CGO disabled, across the GoReleaser release matrix:
-Linux, macOS, and Windows on amd64 and arm64. The current union contains 31
-modules. Thirty are reachable on every release target; mousetrap is reached
+Linux, macOS, and Windows on amd64 and arm64. The current union contains 32
+modules. Thirty-one are reachable on every release target; mousetrap is reached
 only by the Windows targets. The inventory records detector output and upstream
 license-file evidence. It is not a final legal attribution or legal conclusion
 and must be regenerated from the final immutable release commit and reconciled
@@ -2445,7 +2445,7 @@ github.com/spf13/cobra v1.10.2
   Reachability: all release targets
   Detected license: Apache-2.0
 
-go.mongodb.org/mongo-driver/v2 v2.10.1
+go.mongodb.org/mongo-driver/v2 v2.11.0
   Reachability: all release targets
   Detected license: Apache-2.0
 
@@ -2453,7 +2453,7 @@ golang.org/x/sys v0.51.0
   Reachability: all release targets
   Detected license: BSD-3-Clause
 
-Indirect dependencies (23)
+Indirect dependencies (24)
 --------------------------
 
 filippo.io/edwards25519 v1.2.0
@@ -2528,6 +2528,10 @@ golang.org/x/crypto v0.60.0
   Reachability: all release targets
   Detected license: BSD-3-Clause
 
+golang.org/x/net v0.64.0
+  Reachability: all release targets
+  Detected license: BSD-3-Clause
+
 golang.org/x/oauth2 v0.35.0
   Reachability: all release targets
   Detected license: BSD-3-Clause
@@ -2555,7 +2559,7 @@ The complete pinned module-root license texts are retained above, but this
 technical preparation does not constitute legal approval. Authorized review
 must still:
 
-- reconcile the 31-module inventory and license hashes with the final immutable
+- reconcile the 32-module inventory and license hashes with the final immutable
   source commit, release SBOM, archive contents, and reachable package set;
 - confirm the corresponding-source delivery method and any additional notice
   needed for the MPL-2.0-covered MySQL driver;
