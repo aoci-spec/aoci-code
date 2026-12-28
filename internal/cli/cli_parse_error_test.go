@@ -35,6 +35,22 @@ func TestCLIUnknownSubcommandAndFlagErrorsAreLocalized(t *testing.T) {
 				t.Fatalf("init failed: code=%d stderr=%s", code, stderr)
 			}
 
+			// Cobra and the group preflight both quote unknown command names.
+			// Check the decoded message, independently of JSON escaping.
+			const path = `C:\work\new folder\test`
+			for _, args := range [][]string{{path}, {"database", "source", path}} {
+				stdout, stderr, code := runCLI(t, root, append(args, "--json")...)
+				var result struct {
+					Message string `json:"message"`
+				}
+				if code != ExitDrift || stderr != "" || json.Unmarshal([]byte(stdout), &result) != nil {
+					t.Fatalf("%q: exit %d, stdout=%s stderr=%s", args, code, stdout, stderr)
+				}
+				if !strings.Contains(result.Message, `"C:\\work\\new folder\\test"`) {
+					t.Errorf("%q: expected path quoted once, got %s", args, result.Message)
+				}
+			}
+
 			// 1. Unknown subcommand followed by leaf-style flags must report the
 			// unknown subcommand cleanly instead of misleading unknown flag or
 			// opaque localized fallback.
