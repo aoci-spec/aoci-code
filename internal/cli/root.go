@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -937,31 +938,29 @@ func unknownGroupSubcommandError(root *cobra.Command, args []string) error {
 	if err != nil || cmd == nil || cmd == root || cmd.Runnable() || !cmd.HasSubCommands() {
 		return nil
 	}
-	for _, token := range remaining {
-		if token == "-h" || token == "--help" {
-			return nil
+	// Inspect flags without setting Cobra's values. Let pflag handle values,
+	// repeated help flags and the -- terminator. Keep positionals parsed
+	// before a bad leaf flag (check --source ...); otherwise Cobra reports it.
+	flags := pflag.NewFlagSet(cmd.Name(), pflag.ContinueOnError)
+	flags.AddFlagSet(cmd.Flags())
+	var help bool
+	_ = flags.ParseAll(remaining, func(flag *pflag.Flag, value string) error {
+		if flag.Name == "help" {
+			var err error
+			help, err = strconv.ParseBool(value)
+			return err
 		}
+		return nil
+	})
+	if help {
+		return nil
 	}
-	for i := 0; i < len(remaining); i++ {
-		token := remaining[i]
-		if token == "--" {
-			if i+1 < len(remaining) && strings.TrimSpace(remaining[i+1]) != "" {
-				return fmt.Errorf("unknown command %q for %q", remaining[i+1], cmd.CommandPath())
-			}
+	dash := flags.ArgsLenAtDash()
+	for i, token := range flags.Args() {
+		if i == dash && strings.TrimSpace(token) == "" {
 			return nil
 		}
-		if token == "--repo" {
-			if i+1 < len(remaining) {
-				i++
-			}
-			continue
-		}
-		if strings.HasPrefix(token, "--repo=") ||
-			token == "--json" || strings.HasPrefix(token, "--json=") ||
-			token == "--quiet" || strings.HasPrefix(token, "--quiet=") {
-			continue
-		}
-		if strings.HasPrefix(token, "-") {
+		if token == "-" && (dash < 0 || i < dash) {
 			return nil
 		}
 		if strings.TrimSpace(token) != "" {

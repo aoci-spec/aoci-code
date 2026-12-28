@@ -42,12 +42,13 @@ func TestCLIUnknownSubcommandAndFlagErrorsAreLocalized(t *testing.T) {
 			if code != ExitDrift {
 				t.Fatalf("expected exit %d, got %d (stdout=%s stderr=%s)", ExitDrift, code, stdout, stderr)
 			}
-			var env struct {
+			type errorEnvelope struct {
 				OK        bool   `json:"ok"`
 				ExitCode  int    `json:"exit_code"`
 				ErrorCode string `json:"error_code"`
 				Message   string `json:"message"`
 			}
+			var env errorEnvelope
 			if err := json.Unmarshal([]byte(stdout), &env); err != nil {
 				t.Fatalf("expected JSON error envelope, got err=%v stdout=%q stderr=%q", err, stdout, stderr)
 			}
@@ -88,6 +89,40 @@ func TestCLIUnknownSubcommandAndFlagErrorsAreLocalized(t *testing.T) {
 			stdout, stderr, code = runCLI(t, root, "database", "source")
 			if code != ExitOK || !strings.Contains(stdout, "access") {
 				t.Fatalf("bare group command should still print help and exit 0: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+			wantHelp := stdout
+			group := []string{"database", "source", "--json"}
+			for _, args := range [][]string{
+				{"check", "--help"},
+				{"check", "--help=true"},
+				{"--help=true", "check"},
+				{"check", "-h=true"},
+				{"--help=false", "check", "--help"},
+			} {
+				got, stderr, code := runCLI(t, root, append(group, args...)...)
+				if code != ExitOK || got != wantHelp || stderr != "" {
+					t.Errorf("%q: expected group help, got exit %d, stderr=%s", args, code, stderr)
+				}
+			}
+
+			// A disabled help flag, a flag value, or an argument after -- must
+			// not turn an unknown subcommand into a successful help request.
+			for _, args := range [][]string{
+				{"--help=false", "check"},
+				{"check", "--help=false"},
+				{"-h=false", "check"},
+				{"check", "--help", "--help=false"},
+				{"--repo", "--help", "check"},
+				{"check", "--", "--help"},
+				{"--", "check", "-h"},
+			} {
+				got, stderr, code := runCLI(t, root, append(group, args...)...)
+				var env errorEnvelope
+				if code != ExitDrift || stderr != "" || json.Unmarshal([]byte(got), &env) != nil ||
+					env.OK || env.ExitCode != ExitDrift || env.ErrorCode != "command_failed" ||
+					!strings.Contains(env.Message, tc.wantSubcmdPrefix) {
+					t.Errorf("%q: expected localized error envelope, got exit %d, stdout=%s stderr=%s", args, code, got, stderr)
+				}
 			}
 		})
 	}
