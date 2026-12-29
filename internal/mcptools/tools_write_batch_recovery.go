@@ -110,8 +110,8 @@ func atomicBatchKey(items []normalizedAtomicItem) string {
 }
 
 // resolveBatchRecovery names the transaction a batch belongs to and loads the
-// receipt it already has. An authored item carries a candidate bound to its
-// preimage, so its key is unique to one decision. A batch of removals alone is
+// receipt it already has. An authored item is bound to its preimage, but
+// restoring that preimage can repeat its key. A batch of removals alone is
 // keyed by its paths, and the same orphan can be removed, recreated, and
 // removed again: the archived receipt of the earlier removal then answered the
 // later one with a postimage conflict and no write, forever (#176). Such a
@@ -133,6 +133,13 @@ func resolveBatchRecovery(root string, set *cognition.Set, ordered []normalizedA
 	}
 	if !removalOnly {
 		recovery, err := loadEntriesRecoveryIncludingArchive(root, base)
+		// A later generation may have written Code but still owe the Baseline.
+		// Its guards take precedence over the older, identical postimage.
+		if err == nil && recovery.archived && recovery.Version == 4 && recovery.CodeBatchID != "" {
+			if key, active, activeErr := resolveActiveBatchRecoveryKey(root, base); !os.IsNotExist(activeErr) {
+				return key, active, activeErr
+			}
+		}
 		return base, recovery, err
 	}
 	key, newestArchived := base, ""

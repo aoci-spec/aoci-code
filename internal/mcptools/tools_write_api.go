@@ -564,10 +564,8 @@ func handleMCPUpdateSingle(
 	}}, &in, refreshSession, owner)
 }
 
-// cognitionOptimizationTransactionComplete recognizes only an archived v4
-// transaction whose exact formal participants remain at the committed
-// postimage. An active transaction still requires the existing recovery path;
-// absence of both active and archived evidence is a fresh Apply.
+// Only an archived, guarded postimage can finish a checkpoint without Apply.
+// A new pass after a revert can repeat both the batch ID and the submitted text.
 func cognitionOptimizationTransactionComplete(
 	root string,
 	items []AtomicUpdateItem,
@@ -577,25 +575,28 @@ func cognitionOptimizationTransactionComplete(
 	if err != nil {
 		return false, err
 	}
-	batchKey := atomicBatchKey(normalized)
-	if _, err = loadAtomicBatchRecovery(root, batchKey); err == nil {
-		return false, nil
-	} else if !os.IsNotExist(err) {
-		return false, fmt.Errorf("cognition_optimization_transaction_invalid: %w", err)
-	}
-	recovery, err := loadEntriesRecoveryIncludingArchive(root, batchKey)
+	_, recovery, err := resolveBatchRecovery(root, nil, normalized)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("cognition_optimization_transaction_invalid: %w", err)
 	}
-	if recovery.Version != 4 || recovery.CodeBatchID != batchID ||
-		inspectVolumeTargetStates(root, recoveryVolumeTargets(recovery)) != "postimage" ||
-		recoveryGuardMismatch(root, recovery) != "" {
+	if !recovery.archived {
+		return false, nil // Resume the active generation through normal Apply.
+	}
+	if recovery.Version != 4 || recovery.CodeBatchID != batchID || recoveryGuardMismatch(root, recovery) != "" {
 		return false, fmt.Errorf("cognition_optimization_transaction_postimage_invalid")
 	}
-	return true, nil
+	switch inspectVolumeTargetStates(root, recoveryVolumeTargets(recovery)) {
+	case "postimage":
+		return true, nil
+	case "preimage":
+		// The planner revalidates the submission and allocates the next generation.
+		return false, nil
+	default:
+		return false, fmt.Errorf("cognition_optimization_transaction_postimage_invalid")
+	}
 }
 
 // fillIssuedBindings completes a batch item that names only its object and

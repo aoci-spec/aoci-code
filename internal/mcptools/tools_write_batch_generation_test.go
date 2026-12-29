@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/dbevidence"
 )
 
 // A batch of removals alone is keyed by its paths, so the receipt archived by
@@ -71,13 +72,79 @@ func TestRemovalOnlyBatchWalksReceiptGenerations(t *testing.T) {
 		}
 	}
 
-	// An authored item is bound to its preimage by its candidate, so its key
-	// never walks generations.
+	// Legacy authored receipts still resolve under the base key.
 	authored := []normalizedAtomicItem{{rel: "pkg/a.go", newEntry: "a.go[CG5T]: F:x | R:- | A:- | S:-", candidateID: "c", batchID: "b"}}
 	authoredBase := atomicBatchKey(authored)
 	archive(authoredBase)
 	key, recovery, err = resolveBatchRecovery(root, present, authored)
 	if key != authoredBase || recovery == nil || err != nil {
-		t.Fatalf("an authored batch keeps its one key: %s %v %v", key, recovery, err)
+		t.Fatalf("a legacy authored batch keeps its one key: %s %v %v", key, recovery, err)
+	}
+}
+
+// A newer attempt can have written its Volumes but not its Baseline. Its guards
+// must still govern the retry even when the base archive matches the bytes.
+func TestAuthoredBatchRecoveryGeneration(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version int
+		mixed   bool
+	}{
+		{"code", 4, false}, {"mixed", 4, true},
+		{"legacy-code", 2, false}, {"legacy-mixed", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			pre, post := indexTextHash("before"), indexTextHash("after")
+			items := []normalizedAtomicItem{{rel: "main.go", candidateID: pre, batchID: post}}
+			rec := atomicBatchRecovery{
+				Version: tc.version, PreIndexSHA256: pre, PostIndexSHA256: post,
+				Assets: []atomicBatchRecoveryAsset{{VolumeID: "code", Path: "aoci.code.txt", PreSHA256: pre, PostSHA256: post}},
+			}
+			if tc.mixed {
+				const ref = "database://primary/public/users"
+				items = append(items, normalizedAtomicItem{objectRef: ref, candidateID: post, batchID: pre})
+				rec.DatabaseBatchID = pre
+				rec.DatabaseBindings = []atomicBatchRecoveryDatabaseBinding{{
+					ObjectRef: ref, SourceID: "primary", EvidenceVersion: dbevidence.EvidenceVersion,
+					TableEvidenceSHA256: pre, EntrySHA256: post,
+				}}
+				rec.Assets = append(rec.Assets, atomicBatchRecoveryAsset{VolumeID: "database", Path: "aoci.database.txt", PreSHA256: pre, PostSHA256: post})
+			}
+			if tc.version == 4 {
+				rec.CodeBatchID, rec.BaselinePreState = post, "absent"
+				rec.Guards = []atomicBatchRecoveryGuard{
+					{VolumeID: "meta", Path: "aoci.meta.txt", SHA256: pre},
+					{VolumeID: "root", Path: "aoci.txt", SHA256: pre},
+				}
+				for i := range rec.Assets {
+					rec.Assets[i].Preimage = []byte("before")
+				}
+			}
+			base := atomicBatchKey(items)
+			rec.BatchKey = base
+			if err := saveValidatedAtomicBatchRecovery(root, rec); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := archiveAtomicBatchRecoveryByKey(root, base); err != nil {
+				t.Fatal(err)
+			}
+			next, _, err := resolveNextEntriesBatchGeneration(root, base, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec.BatchKey = next
+			if err := saveValidatedAtomicBatchRecovery(root, rec); err != nil {
+				t.Fatal(err)
+			}
+			key, got, err := resolveBatchRecovery(root, nil, items)
+			want := base
+			if tc.version == 4 {
+				want = next
+			}
+			if err != nil || key != want || got == nil || got.BatchKey != want || got.archived != (want == base) {
+				t.Fatalf("got key %s receipt %+v err %v, want %s", key, got, err, want)
+			}
+		})
 	}
 }

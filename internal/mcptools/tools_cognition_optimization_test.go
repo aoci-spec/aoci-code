@@ -1633,3 +1633,60 @@ func TestCognitionOptimizationIncompleteBatchReturnsRepairRequiredNamingMissingP
 		assertCodeBatchFormalAssetUnchanged(t, root, "aoci.code.txt", codeBefore)
 	})
 }
+
+func TestCognitionOptimizationReapplyAfterRevert(t *testing.T) {
+	for _, scenario := range []string{"apply", "resume"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := buildManagedScopeCognitionOptimizationRepo(t, 1)
+			session := connectMCPClient(t, root)
+			plan := func() optimizationMaintainPayload {
+				p := callCognitionOptimizationMaintain(t, session, cognitionOptimizationObjectRefs(1))
+				assertOptimizationReviewBatch(t, p, 1, 1, 0)
+				return p
+			}
+			edit := func(p optimizationMaintainPayload, entry string) map[string]any {
+				return optimizationUpdateArguments(p, func(int, optimizationCandidatePayload) string { return entry })
+			}
+			first := plan()
+			a := first.Candidates[0].ExistingEntry
+			b := refinedOptimizationEntry(t, a)
+			if result := callCognitionOptimizationUpdate(t, session, edit(first, b)); !result.Aligned || result.Applied != 1 {
+				t.Fatalf("initial edit: %+v", result)
+			}
+			if undo := callCognitionOptimizationUpdate(t, session, edit(plan(), a)); !undo.Aligned || undo.Applied != 1 {
+				t.Fatalf("undo: %+v", undo)
+			}
+			fresh := plan()
+			if fresh.Candidates[0].ExistingEntry != a || fresh.CodePlan.BatchID != first.CodePlan.BatchID {
+				t.Fatal("revert did not restore the original Entry and batch identity")
+			}
+			args := edit(fresh, b)
+			wantApplied := 1
+			if scenario == "resume" {
+				save := saveAtomicBaseline
+				t.Cleanup(func() { saveAtomicBaseline = save })
+				saveAtomicBaseline = func(string, *baseline.Baseline) error { return errors.New("injected Baseline failure") }
+				stopped := callCognitionOptimizationUpdate(t, session, args)
+				saveAtomicBaseline = save
+				if stopped.Status != autoStatusStopped || !stopped.FormalWritesStarted {
+					t.Fatalf("expected interruption after Code write: %+v", stopped)
+				}
+				assertActiveOptimizationRecovery(t, root)
+				wantApplied = 0
+			}
+			result := callCognitionOptimizationUpdate(t, session, args)
+			if !result.Aligned || !result.FormalWritesStarted || result.Applied != wantApplied ||
+				!strings.Contains(volumeFileText(t, root, "aoci.code.txt"), b) {
+				t.Fatalf("reapply: %+v", result)
+			}
+			assertOptimizationProgress(t, result.Optimization, "complete", 1, 1, 0, 1, 0, false)
+			assertNoActiveOptimizationRecovery(t, root)
+			before := cognitionOptimizationFormalPreimages(t, root, []string{"aoci.code.txt", ".aoci/baseline.json"})
+			retry := callCognitionOptimizationUpdate(t, session, args)
+			if !retry.Aligned || retry.Applied != 0 || retry.FormalWritesStarted {
+				t.Fatalf("lost-reply retry: %+v", retry)
+			}
+			assertCognitionOptimizationFormalPreimages(t, root, before)
+		})
+	}
+}
