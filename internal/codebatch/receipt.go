@@ -442,7 +442,7 @@ func LoadReceipt(root, batchID string) (Receipt, error) {
 }
 
 func savePlan(root, compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256 string, all, selected []Candidate, limit int, logical string) (Plan, error) {
-	plan, publish := preparePlan(compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256, all, selected, limit, logical)
+	plan, publish := preparePlan(compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256, all, selected, limit, logical, "")
 	if err := publish(root); err != nil {
 		return Plan{}, err
 	}
@@ -458,16 +458,30 @@ func PrepareBatch(ids ParallelIdentities, logical string, all, selected []Candid
 	if err := validateCandidates(all); err != nil {
 		return Plan{}, nil, err
 	}
-	plan, publish := preparePlan(ids.CompositeIdentity, ids.ScopePolicyIdentity, ids.CodeVolumePath, ids.CodeVolumeSHA256, all, selected, limit, logical)
+	plan, publish := preparePlan(ids.CompositeIdentity, ids.ScopePolicyIdentity, ids.CodeVolumePath, ids.CodeVolumeSHA256, all, selected, limit, logical, "")
 	plan.TransportBudgetBytes = transportBytes
 	return plan, publish, nil
 }
 
-func preparePlan(compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256 string, all, selected []Candidate, limit int, logical string) (Plan, func(string) error) {
+// PrepareOptimizationBatch binds only the selected, sorted review batch. An
+// ordinary plan on the same bytes must never share this pass's write receipt.
+func PrepareOptimizationBatch(ids ParallelIdentities, pass string, selected []Candidate, limit, transportBytes int) (Plan, func(string) error, error) {
+	if !validSHA256(pass) || limit < 1 || len(selected) == 0 || len(selected) > limit {
+		return Plan{}, nil, fmt.Errorf("code_candidate_optimization_batch_invalid")
+	}
+	if err := validateCandidates(selected); err != nil {
+		return Plan{}, nil, err
+	}
+	plan, publish := preparePlan(ids.CompositeIdentity, ids.ScopePolicyIdentity, ids.CodeVolumePath, ids.CodeVolumeSHA256, selected, selected, limit, "", pass)
+	plan.TransportBudgetBytes = transportBytes
+	return plan, publish, nil
+}
+
+func preparePlan(compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256 string, all, selected []Candidate, limit int, logical, pass string) (Plan, func(string) error) {
 	allTargets := targetsWithoutCandidateIDs(all)
 	planID := receiptHash("code-cognition-plan/v1", compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256, encodeTargets(allTargets, false))
 	selectedTargets := targetsWithoutCandidateIDs(selected)
-	batchID := receiptHash("code-cognition-batch/v1", planID, encodeTargets(selectedTargets, false))
+	batchID := issuedBatchID(planID, pass, selectedTargets)
 	for index := range selectedTargets {
 		selectedTargets[index].CandidateID = receiptHash("code-cognition-object/v1", batchID, encodeTarget(selectedTargets[index], false))
 	}
@@ -482,7 +496,7 @@ func preparePlan(compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVol
 	}
 	receipt := Receipt{Version: Version, PlanID: planID, BatchID: batchID, CompositeIdentity: compositeIdentity,
 		ScopePolicyIdentity: scopePolicyIdentity, CodeVolumePath: codeVolumePath, CodeVolumeSHA256: codeVolumeSHA256,
-		Targets: selectedTargets, LogicalPlan: logical}
+		Targets: selectedTargets, LogicalPlan: logical, OptimizationID: pass}
 	remaining := len(all) - len(selected)
 	return Plan{Version: Version, PlanID: planID, BatchID: batchID, CompositeIdentity: compositeIdentity,
 			ScopePolicyIdentity: scopePolicyIdentity, CodeVolumePath: codeVolumePath, CodeVolumeSHA256: codeVolumeSHA256,
@@ -491,6 +505,15 @@ func preparePlan(compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVol
 			NextAction: "author_complete_current_machine_batch", LogicalPlan: logical}, func(root string) error {
 			return saveReceipt(root, receipt)
 		}
+}
+
+// Plan identity stays content-based. Bind the pass at the batch boundary so
+// even dropping the pass field cannot reinterpret this receipt as ordinary.
+func issuedBatchID(planID, pass string, targets []Target) string {
+	if pass != "" {
+		return receiptHash("code-cognition-optimization-batch/v1", planID, pass, encodeTargets(targets, false))
+	}
+	return receiptHash("code-cognition-batch/v1", planID, encodeTargets(targets, false))
 }
 
 func saveReceipt(root string, receipt Receipt) error {
@@ -552,17 +575,24 @@ func validateReceipt(receipt Receipt) error {
 	if err := validateTargets(receipt.Targets, true); err != nil {
 		return err
 	}
-	// A receipt that still carries its complete plan (written before
-	// v0.2.0-rc4) is checked against it as it always was.
+	// The complete plan is available in old receipts (before v0.2.0-rc4)
+	// and in optimization batches whose ordered targets are their plan.
 	planHeld := len(receipt.AllTargets) > 0
-	if planHeld {
+	planTargets := receipt.AllTargets
+	if receipt.OptimizationID != "" {
+		if !validSHA256(receipt.OptimizationID) || planHeld || receipt.LogicalPlan != "" {
+			return fmt.Errorf("code_candidate_optimization_batch_invalid")
+		}
+		planTargets = receipt.Targets
+	}
+	if len(planTargets) > 0 {
 		wantPlan := receiptHash("code-cognition-plan/v1", receipt.CompositeIdentity, receipt.ScopePolicyIdentity,
-			receipt.CodeVolumePath, receipt.CodeVolumeSHA256, encodeTargets(receipt.AllTargets, false))
+			receipt.CodeVolumePath, receipt.CodeVolumeSHA256, encodeTargets(planTargets, false))
 		if receipt.PlanID != wantPlan {
 			return fmt.Errorf("code_candidate_plan_id_mismatch")
 		}
 	}
-	wantBatch := receiptHash("code-cognition-batch/v1", receipt.PlanID, encodeTargets(receipt.Targets, false))
+	wantBatch := issuedBatchID(receipt.PlanID, receipt.OptimizationID, receipt.Targets)
 	if receipt.BatchID != wantBatch {
 		return fmt.Errorf("code_candidate_batch_id_mismatch")
 	}

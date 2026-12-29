@@ -337,6 +337,11 @@ func planCognitionVolumeUpdatesMode(
 					ObjectRef: "code:" + item.rel, CandidateID: item.candidateID, SourceSHA256: item.sourceSHA256})
 			}
 			issued, loadErr := codebatch.LoadReceipt(root, codeBatchID)
+			if loadErr == nil && (recovery == nil || recovery.archived) {
+				if fail := checkOptimizationPass(root, issued); fail != nil {
+					return nil, fail
+				}
+			}
 			var policy string
 			if loadErr == nil && deferredInventoryAdmissible(issued, dryRun, underLock, recovery != nil, databaseBatchID != "", len(normalized) == len(submissions)) {
 				policy = deferredBatchPolicyIdentity(root, loaded, issued)
@@ -905,8 +910,12 @@ func rejectFreshBatchOverPendingWrite(root string, plan *atomicBatchPlan) *Fail 
 	// lock: a review pass replaced while this batch waited retires its batch,
 	// and that batch writes nothing.
 	if plan.volumePlan != nil && plan.volumePlan.codeReceipt != nil {
-		if _, err := codebatch.LoadReceipt(root, plan.volumePlan.codeReceipt.BatchID); err != nil {
+		issued, err := codebatch.LoadReceipt(root, plan.volumePlan.codeReceipt.BatchID)
+		if err != nil {
 			return &Fail{Code: errWriteConflict, Msg: "code_candidate_receipt_stale", Hint: writeMessage("entry.batch.hint.replan"), ConflictKind: writeConflictPlanStale}
+		}
+		if fail := checkOptimizationPass(root, issued); fail != nil {
+			return fail
 		}
 	}
 	other, err := cognitiontxn.OtherPending(root, filepath.Base(atomicBatchRecoveryPath(root, plan.batchKey)))

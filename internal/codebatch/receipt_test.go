@@ -11,6 +11,51 @@ import (
 	"testing"
 )
 
+func TestOptimizationReceiptBindsTheIssuanceWithoutChangingOrdinaryPlans(t *testing.T) {
+	root := t.TempDir()
+	ids := ParallelIdentities{CompositeIdentity: strings.Repeat("a", 64), ScopePolicyIdentity: strings.Repeat("b", 64), CodeVolumePath: "aoci.code.txt", CodeVolumeSHA256: strings.Repeat("c", 64)}
+	targets := codeCandidates(2)
+	ordinary, publish, err := PrepareBatch(ids, "", targets, targets, 2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publish(root); err != nil {
+		t.Fatal(err)
+	}
+	if ordinary.BatchID != receiptHash("code-cognition-batch/v1", ordinary.PlanID, encodeTargets(targetsWithoutCandidateIDs(targets), false)) {
+		t.Fatal("changed ordinary batch identity")
+	}
+	pass := strings.Repeat("d", 64)
+	plan, publish, err := PrepareOptimizationBatch(ids, pass, targets, 2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.PlanID != ordinary.PlanID || plan.BatchID == ordinary.BatchID || plan.Candidates[0].CandidateID == ordinary.Candidates[0].CandidateID {
+		t.Fatal("wrong separation of plan, batch and candidate identities")
+	}
+	if err := publish(root); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := LoadReceipt(root, plan.BatchID)
+	if err != nil || receipt.OptimizationID != pass {
+		t.Fatalf("lost pass: %v", err)
+	}
+	for _, changed := range []string{"", strings.Repeat("f", 64), "broken"} {
+		mutated := receipt
+		mutated.OptimizationID = changed
+		if validateReceipt(mutated) == nil {
+			t.Fatalf("accepted edited pass %q", changed)
+		}
+	}
+	receipt.LogicalPlan = ids.CompositeIdentity
+	if validateReceipt(receipt) == nil {
+		t.Fatal("accepted a sibling as optimization")
+	}
+	if _, err := LoadReceipt(root, ordinary.BatchID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLargeCodeCandidatePlansUseCompleteBoundedBatches(t *testing.T) {
 	for _, test := range []struct {
 		total int

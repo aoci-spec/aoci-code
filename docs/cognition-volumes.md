@@ -272,6 +272,23 @@ the model looks at where the object's behaviour is decided and either authors
 the constraint or returns the Entry unchanged, and an all-unchanged batch is a
 valid result. `aoci verify` and `aoci check` report S coverage per C band and
 suggest this pass when more than a quarter of the C7+ Entries carry `S:-`.
+
+If an Update response is lost, retry the same batch and entries. An exact
+retry of the last completed batch returns success without writing again.
+To resume an open pass across restarts, use `intent=cognition_optimization`
+without `object_refs`. Once a pass completes, opening another pass issues a
+new batch ID even if a revert restored the original Entry. This lets a
+review apply the same change again (A → B → A → B).
+
+Existing open batches can finish after upgrading. If an older build already
+stopped on that cycle with `cognition_optimization_transaction_postimage_invalid`,
+check for pending Recovery and verify ordinary alignment first. Once aligned
+with no pending write, request the affected `object_refs` explicitly and
+review the newly issued batch. Keep the transaction history intact.
+Older builds reject the new `optimization_id` field when reading a bound
+batch receipt. Finish the pass and any pending Recovery with the writing
+version before downgrading.
+
 If an optimization batch commits its writes and archives its `entries-*.json`
 receipt, but post-commit inspection finds ordinary governance drift outside the
 batch (for example an outside file edited mid-batch, with no snapshot-lock

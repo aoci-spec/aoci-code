@@ -32,6 +32,9 @@ type Receipt struct {
 	// LogicalPlan names the parallel plan this batch is a sibling of; empty
 	// for an ordinary single current batch. It is outside the batch identity.
 	LogicalPlan string `json:"logical_plan,omitempty"`
+	// OptimizationID binds an explicit review pass, including its retries.
+	// Ordinary, parallel and pre-binding receipts leave it absent.
+	OptimizationID string `json:"optimization_id,omitempty"`
 	// LegacyObservedRelations exists only so old receipts stay readable. Receipt loading refuses unknown fields,
 	// and a receipt issued before the upgrade may carry this field; dropping it would deadlock a plan in progress the instant of the
 	// upgrade. The machine no longer derives anything from R, so this data is discarded once decoded: it takes part in no identity derivation,
