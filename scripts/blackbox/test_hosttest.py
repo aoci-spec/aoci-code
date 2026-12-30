@@ -2111,5 +2111,282 @@ class HosttestFinalRoundRegressionsTests(unittest.TestCase):
                 self.assertNotIn("git-visible", text)
 
 
+class HosttestDoraAndABTests(unittest.TestCase):
+    def test_prepare_control_strips_aoci_and_omits_kit_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src-repo"
+            _init_sample_repo(source, commit_host_configs=True)
+            work = root / "work"
+
+            for locale, marker in (("en-US", "Without AOCI"), ("zh-CN", "无 AOCI")):
+                lbl = f"ctrl-{locale.lower()}"
+                info = hosttest.prepare_hosttest(
+                    source=str(source),
+                    label=lbl,
+                    scenario="control",
+                    work=str(work),
+                    locale=locale,
+                    task_file=None,
+                )
+                repo = pathlib.Path(info["repo_dir"])
+                kit = pathlib.Path(info["kit_dir"])
+                self.assertIsNone(info["kit_binary"])
+                self.assertIsNone(info["kit_readme"])
+                self.assertFalse((repo / ".aoci").exists())
+                self.assertFalse((repo / "aoci.txt").exists())
+                self.assertFalse((repo / "aoci.code.txt").exists())
+                self.assertFalse((repo / ".mcp.json").exists())
+                self.assertIn("Keep code clean.", (repo / "AGENTS.md").read_text(encoding="utf-8"))
+                self.assertNotIn("aoci:begin", (repo / "AGENTS.md").read_text(encoding="utf-8"))
+                # Kit contains only owner manifest + baseline, never a binary or README.
+                self.assertEqual(sorted(p.name for p in kit.iterdir()), ["hosttest-owner.json", "ledger-baseline.json"])
+                bl = info["ledger_baseline"]
+                self.assertEqual(bl["scenario"], "control")
+                self.assertFalse(bl["aoci_enabled"])
+                self.assertTrue(isinstance(bl["git_head"], str) and len(bl["git_head"]) == 40)
+                task_text = pathlib.Path(info["task_path"]).read_text(encoding="utf-8")
+                self.assertIn(marker, task_text)
+                blocks = hosttest.extract_fenced_blocks(task_text)
+                parsed = json.loads(blocks[-1][1])
+                self.assertIsNone(parsed["overview"])
+                self.assertIsNone(parsed["final"])
+                self.assertIn("delivery", parsed)
+
+            # Non-control scenarios still require --binary and --readme.
+            with self.assertRaises(ValueError):
+                hosttest.prepare_hosttest(
+                    source=str(source), label="need-bin", scenario="first-build", work=str(work)
+                )
+
+    def test_collect_git_diff_delivery_metrics_and_control_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "src-repo"
+            _init_sample_repo(source)
+            # Pre-existing unstaged modification to .gitignore in source (simulating day2 repo).
+            (source / ".gitignore").write_text("*.log\n", encoding="utf-8")
+            fake_bin = root / "aoci"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_readme = root / "README.md"
+            fake_readme.write_text("# README\n", encoding="utf-8")
+            work = root / "work"
+
+            # 1) Prepare Treatment (day2) and Control (control) from the same source.
+            treat_info = hosttest.prepare_hosttest(
+                source=str(source),
+                label="ab-treat",
+                binary=str(fake_bin),
+                readme=str(fake_readme),
+                scenario="day2",
+                work=str(work),
+                runner=_make_day2_init_runner(),
+            )
+            ctrl_info = hosttest.prepare_hosttest(
+                source=str(source),
+                label="ab-ctrl",
+                scenario="control",
+                work=str(work),
+            )
+
+            # 2) Simulate business edits on Treatment (+ AOCI update + ledger events).
+            t_repo = pathlib.Path(treat_info["repo_dir"])
+            (t_repo / "main.py").write_text("print('hello')\nprint('feature')\n", encoding="utf-8")
+            (t_repo / "service.py").write_text("def run():\n    return 42\n", encoding="utf-8")
+            (t_repo / "aoci.code.txt").write_text("#AOCI-CODE-VOLUME: 1\n# updated\n", encoding="utf-8")
+            with open(t_repo / ".aoci" / "ledger.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"ts": "2026-12-01T10:00:10Z", "op": "overview", "source": "agent", "duration_ms": 600, "delivery_mode": "chunked_full", "delivery_chain_id": "c1", "chunk_count": 2, "chunk_index": 1, "result": "ok"}) + "\n")
+                fh.write(json.dumps({"ts": "2026-12-01T10:00:11Z", "op": "overview", "source": "agent", "duration_ms": 400, "delivery_mode": "chunked_full", "delivery_chain_id": "c1", "chunk_count": 2, "chunk_index": 2, "result": "ok"}) + "\n")
+                fh.write(json.dumps({"ts": "2026-12-01T10:00:12Z", "op": "overview_attestation_scored", "source": "agent", "result": "pass"}) + "\n")
+                fh.write(json.dumps({"ts": "2026-12-01T10:04:00Z", "op": "maintain", "source": "agent", "batch_id": "b1", "duration_ms": 500, "result": "repair_required"}) + "\n")
+                fh.write(json.dumps({"ts": "2026-12-01T10:04:30Z", "op": "update_entries_batch", "source": "agent", "duration_ms": 500, "result": "ok"}) + "\n")
+
+            t_reported = _make_valid_reported(model="same-model", chunks=2, challenge_passed=True)
+            t_reported["started_at"] = "2026-12-01T10:00:00Z"
+            t_reported["ended_at"] = "2026-12-01T10:05:00Z"
+            t_reported["human_interventions"] = []
+            t_reported["delivery"] = {
+                "build_test_attempts": 1,
+                "build_test_failures": 0,
+                "first_pass_succeeded": True,
+                "rework_rounds": 0,
+                "verification_commands": ["pytest -q"],
+            }
+            t_report = pathlib.Path(treat_info["report_path"])
+            t_report.write_text("# Treatment\n\n```json\n" + json.dumps(t_reported) + "\n```\n", encoding="utf-8")
+            _touch_fresh_report(t_report, treat_info["ledger_baseline"]["prepared_at_epoch"])
+
+            t_out = work / "summary-ab-treat.json"
+            t_sum = hosttest.collect_hosttest(
+                repo=str(t_repo),
+                report=str(t_report),
+                binary=str(fake_bin),
+                kit=treat_info["kit_dir"],
+                out=str(t_out),
+                runner=HosttestCollectTests._fake_runner(
+                    HosttestCollectTests._sample_verify(True),
+                    HosttestCollectTests._sample_check(True),
+                ),
+            )
+            self.assertEqual(t_sum["scenario"], "day2")
+            self.assertFalse(t_sum["control_mode"])
+            self.assertEqual(t_sum["report_parse"]["status"], "ok")
+            self.assertEqual(t_sum["mismatches"], [])
+            t_gd = t_sum["measured"]["git_diff"]
+            self.assertTrue(t_gd["available"])
+            # Pre-existing unchanged .gitignore is excluded; only main.py + service.py count as business changes.
+            self.assertEqual(t_gd["business_paths"], ["main.py", "service.py"])
+            self.assertEqual(t_gd["business_files_changed"], 2)
+            self.assertEqual(t_gd["business_files_added"], 1)
+            self.assertEqual(t_gd["business_files_modified"], 1)
+            self.assertEqual(t_gd["business_lines_added"], 3)
+            self.assertEqual(t_gd["business_lines_deleted"], 0)
+            self.assertEqual(t_gd["aoci_paths"], ["aoci.code.txt"])
+            t_deliv = t_sum["measured"]["delivery"]
+            self.assertEqual(t_deliv["lead_time_seconds"], 300)
+            self.assertEqual(t_deliv["aoci_overhead_seconds"], 2.0)
+            self.assertTrue(t_deliv["first_pass_succeeded"])
+            self.assertEqual(t_deliv["change_fail_rate"], 0.0)
+            self.assertEqual(t_deliv["rework_rounds"], 0)
+
+            # 3) Simulate business edits on Control (including a rework round and an extra file).
+            c_repo = pathlib.Path(ctrl_info["repo_dir"])
+            (c_repo / "main.py").write_text("print('hello')\nprint('feature')\nprint('fix')\n", encoding="utf-8")
+            (c_repo / "service.py").write_text("def run():\n    return 42\n", encoding="utf-8")
+            (c_repo / "extra.py").write_text("x = 1\n", encoding="utf-8")
+
+            c_reported = {
+                "version": "hosttest-result/v1",
+                "host": "TestHost 1.0",
+                "model": "same-model",
+                "started_at": "2026-12-01T11:00:00Z",
+                "ended_at": "2026-12-01T11:10:00Z",
+                "sessions": 1,
+                "human_interventions": ["clarified missed constraint"],
+                "frictions": [],
+                "overview": None,
+                "final": None,
+                "delivery": {
+                    "build_test_attempts": 3,
+                    "build_test_failures": 2,
+                    "first_pass_succeeded": False,
+                    "rework_rounds": 2,
+                    "verification_commands": ["pytest -q"],
+                },
+            }
+            c_report = pathlib.Path(ctrl_info["report_path"])
+            c_report.write_text("# Control\n\n```json\n" + json.dumps(c_reported) + "\n```\n", encoding="utf-8")
+            _touch_fresh_report(c_report, ctrl_info["ledger_baseline"]["prepared_at_epoch"])
+
+            # Control collect auto-detects control mode from baseline and requires NO --binary!
+            c_out = work / "summary-ab-ctrl.json"
+            c_sum = hosttest.collect_hosttest(
+                repo=str(c_repo),
+                report=str(c_report),
+                kit=ctrl_info["kit_dir"],
+                out=str(c_out),
+            )
+            self.assertEqual(c_sum["scenario"], "control")
+            self.assertTrue(c_sum["control_mode"])
+            self.assertTrue(c_sum["measured"]["verify"]["skipped"])
+            self.assertTrue(c_sum["measured"]["check"]["skipped"])
+            self.assertEqual(c_sum["report_parse"]["status"], "ok")
+            self.assertEqual(c_sum["mismatches"], [])
+            c_gd = c_sum["measured"]["git_diff"]
+            self.assertEqual(c_gd["business_paths"], ["extra.py", "main.py", "service.py"])
+            self.assertEqual(c_gd["business_files_changed"], 3)
+            c_deliv = c_sum["measured"]["delivery"]
+            self.assertEqual(c_deliv["lead_time_seconds"], 600)
+            self.assertEqual(c_deliv["aoci_overhead_seconds"], 0.0)
+            self.assertFalse(c_deliv["first_pass_succeeded"])
+            self.assertEqual(c_deliv["change_fail_rate"], 0.6667)
+            self.assertEqual(c_deliv["rework_rounds"], 2)
+
+            # Control CLI --strict exits 0 when report is valid & mismatch-free.
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc_ctrl = hosttest.main([
+                    "collect", f"--repo={c_repo}", f"--report={c_report}",
+                    f"--kit={ctrl_info['kit_dir']}", f"--out={c_out}", "--strict",
+                ])
+            self.assertEqual(rc_ctrl, 0)
+
+            # 4) Compare Treatment vs Control via compare-ab CLI.
+            ab_json = work / "ab.json"
+            ab_md = work / "ab.md"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc_ab = hosttest.main([
+                    "compare-ab",
+                    f"--treatment={t_out}",
+                    f"--control={c_out}",
+                    f"--out={ab_json}",
+                    f"--markdown-out={ab_md}",
+                ])
+            self.assertEqual(rc_ab, 0)
+            comp = json.loads(ab_json.read_text(encoding="utf-8"))
+            self.assertEqual(comp["version"], hosttest.AB_COMPARISON_VERSION)
+            self.assertTrue(comp["fairness"]["same_model"])
+            self.assertTrue(comp["fairness"]["same_host"])
+            self.assertEqual(comp["fairness"]["warnings"], [])
+            self.assertEqual(comp["metrics"]["lead_time_seconds"]["delta_treatment_minus_control"], -300)
+            self.assertEqual(comp["metrics"]["rework_rounds"]["delta_treatment_minus_control"], -2)
+            self.assertEqual(comp["metrics"]["change_fail_rate"]["delta_treatment_minus_control"], -0.6667)
+            self.assertEqual(comp["business_paths_comparison"]["shared"], ["main.py", "service.py"])
+            self.assertEqual(comp["business_paths_comparison"]["control_only"], ["extra.py"])
+            self.assertEqual(comp["business_paths_comparison"]["treatment_only"], [])
+            md_text = ab_md.read_text(encoding="utf-8")
+            self.assertIn("lead_time_seconds", md_text)
+            self.assertIn("extra.py", md_text)
+
+    def test_delivery_mismatch_and_fairness_warning_detection(self):
+        # Contradictory delivery counters & reversed timestamps must be flagged in mismatches.
+        bad_reported = {
+            "version": "hosttest-result/v1",
+            "host": "TestHost 1.0",
+            "model": "model-a",
+            "started_at": "2026-12-01T12:00:00Z",
+            "ended_at": "2026-12-01T11:55:00Z",
+            "sessions": 1,
+            "human_interventions": [],
+            "frictions": [],
+            "overview": None,
+            "final": None,
+            "delivery": {
+                "build_test_attempts": 2,
+                "build_test_failures": 3,
+                "first_pass_succeeded": True,
+                "rework_rounds": 0,
+                "verification_commands": ["go test ./..."],
+            },
+        }
+        mismatches = hosttest.compute_mismatches({}, bad_reported, control=True)
+        fields = {m["field"] for m in mismatches}
+        self.assertIn("ended_at", fields)
+        self.assertIn("delivery.build_test_failures", fields)
+
+        # Fairness warnings catch mismatched models/hosts in compare_ab_summaries.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            s_t = root / "t.json"
+            s_c = root / "c.json"
+            s_t.write_text(json.dumps({
+                "version": hosttest.SUMMARY_VERSION,
+                "measured": {"delivery": {}, "git_diff": {"available": False}, "verify": {}, "check": {}, "ledger": {}},
+                "reported": {"host": "HostA", "model": "ModelA"},
+                "report_parse": {"status": "ok"},
+                "mismatches": [],
+            }), encoding="utf-8")
+            s_c.write_text(json.dumps({
+                "version": hosttest.SUMMARY_VERSION,
+                "measured": {"delivery": {}, "git_diff": {"available": False}, "verify": {}, "check": {}, "ledger": {}},
+                "reported": {"host": "HostB", "model": "ModelB"},
+                "report_parse": {"status": "ok"},
+                "mismatches": [],
+            }), encoding="utf-8")
+            comp = hosttest.compare_ab_summaries(str(s_t), str(s_c))
+            self.assertFalse(comp["fairness"]["same_model"])
+            self.assertFalse(comp["fairness"]["same_host"])
+            self.assertEqual(len(comp["fairness"]["warnings"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

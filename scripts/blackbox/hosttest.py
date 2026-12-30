@@ -6,32 +6,48 @@ README beside an isolated copy of a real repository, then lets a fresh coding
 assistant session act as a first-time user (or day-2 maintainer) and record
 every friction point.
 
-Two subcommands:
-  prepare  Create an isolated repository copy, stage the release kit, write an
-           ownership manifest (hosttest-owner.json) and Ledger baseline
-           (ledger-baseline.json), render a bilingual task sheet (en-US or
-           zh-CN) with a required hosttest-result/v1 JSON block, and print the
-           starter prompt and required working directory.
-           - first-build: `git clone --no-hardlinks`, strip remotes, clean
-             pre-existing AOCI assets and host configs.
-           - day2: copy `.git` + git-visible files (`git ls-files -co
-             --exclude-standard`, preserving symlinks) + `.aoci/`, strip
-             remotes, rebind only the requested `--host` integration to the
-             isolated copy and kit binary, and run structured positive and
-             negative path-leak self-checks.
-           With --host=agy, day2 rebinds via `aoci init --agent antigravity`
-           (v0.2.1+) and first-build leaves plugin setup to the tested session;
-           --prestage-agy (or automatic day2 fallback) stages a test-harness
-           workspace plugin under .agents/plugins/aoci/ for pre-v0.2.1 binaries.
-  collect  Validate there are no AOCI symlinks, verify the recorded Ledger
-           baseline (unless --no-baseline is passed) and report freshness,
-           read objective metrics from .aoci/ledger.jsonl strictly after the
-           baseline offset, copy the repository (using the same git-visible +
-           .aoci rule for Git repos) into a disposable temporary directory
-           outside --repo before running `aoci verify --json` and `aoci check
-           --json` so the tested copy receives strictly zero writes, delete
-           the temporary copy, parse the model's hosttest-result/v1 block,
-           flag mismatches, and optionally diff against a previous summary.
+Three subcommands:
+  prepare     Create an isolated repository copy, stage the release kit (or
+              strip AOCI completely for `--scenario=control`), write an
+              ownership manifest (hosttest-owner.json) and Ledger/Git baseline
+              (ledger-baseline.json), render a bilingual task sheet (en-US or
+              zh-CN) with a required hosttest-result/v1 JSON block, and print
+              the starter prompt and required working directory.
+              - first-build: `git clone --no-hardlinks`, strip remotes, clean
+                pre-existing AOCI assets and host configs.
+              - day2: copy `.git` + git-visible files (`git ls-files -co
+                --exclude-standard`, preserving symlinks) + `.aoci/`, strip
+                remotes, rebind only the requested `--host` integration to the
+                isolated copy and kit binary, and run structured positive and
+                negative path-leak self-checks.
+              - control: A/B control group without AOCI (`git clone
+                --no-hardlinks`, strip remotes, clean all AOCI assets and host
+                configs, no AOCI binary or README staged) from the same base
+                commit so Treatment (With AOCI) vs Control (Without AOCI) runs
+                are directly comparable.
+              With --host=agy, day2 rebinds via `aoci init --agent antigravity`
+              (v0.2.1+) and first-build leaves plugin setup to the tested
+              session; --prestage-agy (or automatic day2 fallback) stages a
+              test-harness workspace plugin under .agents/plugins/aoci/ for
+              pre-v0.2.1 binaries.
+  collect     Validate there are no AOCI symlinks (unless control mode), verify
+              the recorded baseline (unless --no-baseline is passed) and report
+              freshness, measure objective Git diff blast-radius facts against
+              the prepared base commit, read objective metrics from
+              .aoci/ledger.jsonl strictly after the baseline offset (skipped in
+              control mode), copy the repository (using the same git-visible +
+              .aoci rule for Git repos) into a disposable temporary directory
+              outside --repo before running `aoci verify --json` and `aoci check
+              --json` so the tested copy receives strictly zero writes (skipped
+              in control mode), delete the temporary copy, parse the model's
+              hosttest-result/v1 block (including optional DORA-proxy delivery
+              metrics), flag mismatches, and optionally diff against a previous
+              summary.
+  compare-ab  Compare one Treatment (`With AOCI`) hosttest-summary/v1 against
+              one Control (`Without AOCI`) hosttest-summary/v1 on objective
+              task-level DORA-proxy delivery metrics (lead time, first-pass
+              success, change fail rate, rework rounds, blast-radius diff,
+              interventions, and AOCI governance proof) with fairness checks.
 
 Standard library only. Credential & ignored-file handling: git-ignored files
 are never copied into day2 copies or collect temporary copies; files that the
@@ -59,9 +75,11 @@ import urllib.parse
 
 RESULT_VERSION = "hosttest-result/v1"
 SUMMARY_VERSION = "hosttest-summary/v1"
+AB_COMPARISON_VERSION = "hosttest-ab-comparison/v1"
 LEDGER_BASELINE_VERSION = "hosttest-ledger-baseline/v1"
 OWNER_MANIFEST_VERSION = "hosttest-owner/v1"
 SUPPORTED_HOSTS = ("claude", "agy", "qoder")
+SUPPORTED_SCENARIOS = ("first-build", "day2", "control")
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 120
 STALE_REPORT_TOLERANCE_SECONDS = 2.0
 
@@ -164,6 +182,45 @@ RESULT_TEMPLATE = {
     "final": {
         "verify_aligned": True,
         "check_passed": True,
+    },
+    "delivery": {
+        "build_test_attempts": 1,
+        "build_test_failures": 0,
+        "first_pass_succeeded": True,
+        "rework_rounds": 0,
+        "verification_commands": [
+            "<exact build/compile/test command(s) executed>"
+        ],
+    },
+}
+
+CONTROL_RESULT_TEMPLATE = {
+    "version": RESULT_VERSION,
+    "host": "<host name and version>",
+    "model": "<model name>",
+    "started_at": "<ISO-8601 UTC timestamp, e.g. 2026-12-01T12:00:00Z>",
+    "ended_at": "<ISO-8601 UTC timestamp, e.g. 2026-12-01T13:00:00Z>",
+    "sessions": 1,
+    "human_interventions": [
+        "<brief description of each step that required human action>"
+    ],
+    "frictions": [
+        {
+            "step": "<step name>",
+            "quote": "<verbatim tool/CLI output or prompt excerpt>",
+            "kind_guess": "<doc_gap|ux|contradiction|bug|schema|other>",
+        }
+    ],
+    "overview": None,
+    "final": None,
+    "delivery": {
+        "build_test_attempts": 1,
+        "build_test_failures": 0,
+        "first_pass_succeeded": True,
+        "rework_rounds": 0,
+        "verification_commands": [
+            "<exact build/compile/test command(s) executed>"
+        ],
     },
 }
 
@@ -1857,8 +1914,286 @@ def verify_day2_host_configs(
     return {"positive": positive_checked, "scanned": checked}
 
 
-def record_ledger_baseline(repo_dir, kit_dir, scenario, label, prepared_at, prepared_at_epoch):
-    """Snapshot .aoci/ledger.jsonl offset, line count, prefix SHA-256, and metadata into kit_dir."""
+def _is_aoci_or_host_asset(rel_path):
+    """Return True if rel_path is an AOCI formal/runtime asset or host integration config."""
+    norm = rel_path.replace("\\", "/").lstrip("./")
+    if not norm:
+        return False
+    if norm == ".aoci" or norm.startswith(".aoci/"):
+        return True
+    if norm in ("aoci.txt", "AGENTS.md") or (norm.startswith("aoci.") and norm.endswith(".txt") and "/" not in norm):
+        return True
+    if norm in NEGATIVE_SCAN_FILES:
+        return True
+    if norm == ".agents/plugins/aoci" or norm.startswith(".agents/plugins/aoci/"):
+        return True
+    if norm.startswith(".mcp.json.backup.") or norm.startswith("opencode.json.backup."):
+        return True
+    return False
+
+
+def _git_rev_parse_head(repo_dir, timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS):
+    """Return current git HEAD commit SHA, or None if not a git repo or unborn HEAD."""
+    dot_git = os.path.join(repo_dir, ".git")
+    if not os.path.lexists(dot_git):
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", repo_dir, "rev-parse", "--verify", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    head = proc.stdout.strip()
+    return head or None
+
+
+def _digest_worktree_entry(repo_dir, rel_path):
+    """Compute a deterministic state token for a worktree path (never mutating anything)."""
+    parts = [p for p in rel_path.split("/") if p]
+    full = os.path.join(repo_dir, *parts)
+    if not os.path.lexists(full):
+        return "deleted"
+    if os.path.islink(full):
+        return "link:" + os.readlink(full)
+    if os.path.isdir(full):
+        return "dir"
+    h = hashlib.sha256()
+    with open(full, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return "file:" + h.hexdigest()
+
+
+def _snapshot_prepared_dirty_digests(repo_dir, timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS):
+    """Record current digests of git-dirty/untracked paths right after prepare (read-only)."""
+    dot_git = os.path.join(repo_dir, ".git")
+    if not os.path.lexists(dot_git):
+        return {}
+    try:
+        proc = subprocess.run(
+            ["git", "-C", repo_dir, "status", "--porcelain=v1", "-z", "-uall"],
+            capture_output=True,
+            timeout=timeout,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    digests = {}
+    tokens = proc.stdout.split(b"\0")
+    idx = 0
+    while idx < len(tokens):
+        raw = tokens[idx]
+        idx += 1
+        if not raw or len(raw) < 4:
+            continue
+        code = raw[:2].decode("ascii", errors="replace")
+        rel = raw[3:].decode("utf-8", errors="surrogateescape")
+        if "R" in code or "C" in code:
+            # Skip original path token following rename/copy entry in -z output.
+            idx += 1
+        if not rel or rel == ".aoci" or rel.startswith(".aoci/"):
+            continue
+        digests[rel] = _digest_worktree_entry(repo_dir, rel)
+    return dict(sorted(digests.items()))
+
+
+def _count_text_lines_for_diff(path):
+    """Count lines in an untracked regular text file (returns 0 for binary/symlink/dir)."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return 0
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(8000)
+            if b"\0" in head:
+                return 0
+            data = head + fh.read()
+    except OSError:
+        return 0
+    if not data:
+        return 0
+    return len(data.splitlines())
+
+
+def summarize_git_diff(repo_dir, base_head=None, prepared_dirty_digests=None, timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS):
+    """Measure strictly read-only Git diff blast-radius metrics against base_head."""
+    empty = {
+        "available": False,
+        "base_head": None,
+        "current_head": None,
+        "commits_added": 0,
+        "business_files_changed": 0,
+        "business_files_added": 0,
+        "business_files_modified": 0,
+        "business_files_deleted": 0,
+        "business_lines_added": 0,
+        "business_lines_deleted": 0,
+        "business_paths": [],
+        "aoci_files_changed": 0,
+        "aoci_paths": [],
+    }
+    dot_git = os.path.join(repo_dir, ".git")
+    if not os.path.lexists(dot_git):
+        return empty
+
+    current_head = _git_rev_parse_head(repo_dir, timeout=timeout)
+    if not current_head:
+        return empty
+    effective_base = base_head if isinstance(base_head, str) and base_head.strip() else current_head
+    prepared_map = prepared_dirty_digests if isinstance(prepared_dirty_digests, dict) else {}
+
+    # Verify effective_base is a valid commit in this repo; fall back to current_head if not.
+    try:
+        chk = subprocess.run(
+            ["git", "-C", repo_dir, "cat-file", "-e", f"{effective_base}^{{commit}}"],
+            capture_output=True,
+            timeout=timeout,
+        )
+        if chk.returncode != 0:
+            effective_base = current_head
+    except (subprocess.TimeoutExpired, OSError):
+        return empty
+
+    commits_added = 0
+    if effective_base != current_head:
+        try:
+            cnt = subprocess.run(
+                ["git", "-C", repo_dir, "rev-list", "--count", f"{effective_base}..HEAD"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
+            if cnt.returncode == 0 and cnt.stdout.strip().isdigit():
+                commits_added = int(cnt.stdout.strip())
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+
+    # 1. Tracked changes (committed since effective_base + staged + unstaged) via git diff.
+    status_by_path = {}
+    try:
+        ns_proc = subprocess.run(
+            ["git", "-C", repo_dir, "diff", "--name-status", "-z", "--no-renames", effective_base],
+            capture_output=True,
+            timeout=timeout,
+        )
+        if ns_proc.returncode == 0:
+            tokens = [t for t in ns_proc.stdout.split(b"\0") if t]
+            for i in range(0, len(tokens) - 1, 2):
+                st_code = tokens[i].decode("ascii", errors="replace")[:1]
+                rel = tokens[i + 1].decode("utf-8", errors="surrogateescape")
+                if rel:
+                    status_by_path[rel] = st_code
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+    numstat_by_path = {}
+    try:
+        num_proc = subprocess.run(
+            ["git", "-C", repo_dir, "diff", "--numstat", "-z", "--no-renames", effective_base],
+            capture_output=True,
+            timeout=timeout,
+        )
+        if num_proc.returncode == 0:
+            for item in num_proc.stdout.split(b"\0"):
+                if not item:
+                    continue
+                parts = item.split(b"\t", 2)
+                if len(parts) != 3:
+                    continue
+                add_s = parts[0].decode("ascii", errors="replace")
+                del_s = parts[1].decode("ascii", errors="replace")
+                rel = parts[2].decode("utf-8", errors="surrogateescape")
+                added_n = int(add_s) if add_s.isdigit() else 0
+                deleted_n = int(del_s) if del_s.isdigit() else 0
+                numstat_by_path[rel] = (added_n, deleted_n)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+    # 2. Untracked non-ignored files in working tree.
+    untracked_paths = []
+    try:
+        un_proc = subprocess.run(
+            ["git", "-C", repo_dir, "ls-files", "--others", "--exclude-standard", "-z"],
+            capture_output=True,
+            timeout=timeout,
+        )
+        if un_proc.returncode == 0:
+            for raw_item in un_proc.stdout.split(b"\0"):
+                if not raw_item:
+                    continue
+                rel = raw_item.decode("utf-8", errors="surrogateescape")
+                if rel and rel not in status_by_path:
+                    status_by_path[rel] = "A"
+                    untracked_paths.append(rel)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+    for rel in untracked_paths:
+        parts = [p for p in rel.split("/") if p]
+        full = os.path.join(repo_dir, *parts)
+        numstat_by_path[rel] = (_count_text_lines_for_diff(full), 0)
+
+    business_paths = []
+    aoci_paths = []
+    b_added = 0
+    b_modified = 0
+    b_deleted = 0
+    b_lines_added = 0
+    b_lines_deleted = 0
+
+    for rel in sorted(status_by_path):
+        if rel == ".aoci" or rel.startswith(".aoci/"):
+            continue
+        # Exclude pre-existing dirty/untracked paths whose worktree bytes did not change since prepare.
+        if rel in prepared_map:
+            if _digest_worktree_entry(repo_dir, rel) == prepared_map[rel]:
+                continue
+        if _is_aoci_or_host_asset(rel):
+            aoci_paths.append(rel)
+            continue
+        st_code = status_by_path[rel]
+        business_paths.append(rel)
+        if st_code == "A":
+            b_added += 1
+        elif st_code == "D":
+            b_deleted += 1
+        else:
+            b_modified += 1
+        la, ld = numstat_by_path.get(rel, (0, 0))
+        b_lines_added += la
+        b_lines_deleted += ld
+
+    return {
+        "available": True,
+        "base_head": effective_base,
+        "current_head": current_head,
+        "commits_added": commits_added,
+        "business_files_changed": len(business_paths),
+        "business_files_added": b_added,
+        "business_files_modified": b_modified,
+        "business_files_deleted": b_deleted,
+        "business_lines_added": b_lines_added,
+        "business_lines_deleted": b_lines_deleted,
+        "business_paths": business_paths,
+        "aoci_files_changed": len(aoci_paths),
+        "aoci_paths": aoci_paths,
+    }
+
+
+def record_ledger_baseline(repo_dir, kit_dir, scenario, label, prepared_at, prepared_at_epoch, timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS):
+    """Snapshot .aoci/ledger.jsonl offset, line count, prefix SHA-256, and git baseline into kit_dir."""
     ledger_path = os.path.join(repo_dir, ".aoci", "ledger.jsonl")
     present = os.path.isfile(ledger_path) and not os.path.islink(ledger_path)
     raw = b""
@@ -1878,14 +2213,20 @@ def record_ledger_baseline(repo_dir, kit_dir, scenario, label, prepared_at, prep
             except (ValueError, RecursionError):
                 pass
 
+    git_head = _git_rev_parse_head(repo_dir, timeout=timeout)
+    prepared_dirty_digests = _snapshot_prepared_dirty_digests(repo_dir, timeout=timeout)
+
     baseline = {
         "version": LEDGER_BASELINE_VERSION,
         "scenario": scenario,
+        "aoci_enabled": scenario != "control",
         "label": label,
         "repo_dir": os.path.abspath(repo_dir),
         "repo_realpath": os.path.realpath(repo_dir),
         "prepared_at": prepared_at,
         "prepared_at_epoch": prepared_at_epoch,
+        "git_head": git_head,
+        "prepared_dirty_digests": prepared_dirty_digests,
         "ledger_present": present,
         "byte_offset": len(raw),
         "line_count": line_count,
@@ -1905,8 +2246,8 @@ def render_task_sheet(
     scenario,
     locale,
     repo_dir,
-    kit_binary,
-    kit_readme,
+    kit_binary=None,
+    kit_readme=None,
     report_path,
     host="claude",
     agy_prestaged=False,
@@ -1917,7 +2258,120 @@ def render_task_sheet(
     """Render the real-host task sheet in en-US or zh-CN."""
     focus_list = [item.strip() for item in (focus_items or []) if item and item.strip()]
     has_task_text = bool(task_text is not None and task_text.strip())
-    result_schema_json = json.dumps(RESULT_TEMPLATE, indent=2, ensure_ascii=False)
+    template_obj = CONTROL_RESULT_TEMPLATE if scenario == "control" else RESULT_TEMPLATE
+    result_schema_json = json.dumps(template_obj, indent=2, ensure_ascii=False)
+
+    if scenario == "control":
+        if locale == "zh-CN":
+            lines = [
+                f"# 真实宿主对照组业务开发任务（无 AOCI）（{label}）",
+                "",
+                "## 第 0 步：核对工作目录",
+                "",
+                f"先运行 `pwd`，输出必须是 `{repo_dir}`。如果不一致，立刻停下来告知用户，不要继续操作。",
+                "",
+                "## 可用材料",
+                "",
+                "你扮演普通用户的编码助手，使用常规代码搜索、文件阅读与终端验证工具完成任务（本对照组**不包含**任何 AOCI 索引、二进制或 MCP 服务）。",
+                "",
+                "## 规则",
+                "",
+                "- **不使用 AOCI**：本任务为无 AOCI 对照组，不得调用任何 AOCI 工具或读取其他目录中的 AOCI 索引。",
+                "- **不改业务任务之外的东西**：只修改业务任务明确要求改动的业务文件，不得改动无关文件。",
+                "- **如实记录验证与返工**：如实记录每次编译/测试命令、首次是否一次性通过、失败次数以及返工修复轮次。",
+                "- **需要人的步骤停下来说明**：凡涉及人工审批或外部操作，停下来并用中文清晰说明。",
+                "- **不推送**：不要执行 `git push`（除非业务任务明确要求，也不要提交）。",
+            ]
+            if database_note is not None:
+                lines.append("- **不得打印或写入凭据**：数据库密码、DSN 或其他凭据绝不得打印到终端、写入任何文件、提交记录或测试报告。")
+                lines.extend(["", "## 数据库连接说明", "", database_note.rstrip("\r\n")])
+            lines.extend(["", "## 场景步骤", ""])
+            lines.append("1. 使用常规代码探索手段理解相关模块、调用链与约束条件。")
+            if has_task_text:
+                lines.append("2. 完成下方的业务任务（改动只限任务范围内）。")
+            else:
+                lines.append("2. 若用户已指定业务改动则按要求完成（改动只限任务范围内）；若尚未指定具体改动，先向用户确认业务任务再执行。")
+            lines.append("3. 运行业务任务要求的编译/测试验证命令，直到全部通过，并如实记录所有验证尝试与返工过程。")
+            if has_task_text:
+                lines.extend(["", "### 业务任务内容", "", task_text.rstrip("\r\n")])
+            lines.extend(["", "## 关注点", ""])
+            if focus_list:
+                for item in focus_list:
+                    lines.append(f"- {item}")
+            else:
+                lines.append("- 记录实现过程中遇到的跨模块定位困难、隐含约束遗漏、编译/测试失败与返工原因。")
+            lines.extend([
+                "",
+                "## 报告要求",
+                "",
+                f"请将完整测试报告写到仓库目录之外的 `{report_path}`，包含：",
+                "- 真实起止时间（UTC ISO-8601）、各步骤时间线与实际改动文件清单",
+                "- 编译/测试验证命令、总尝试次数、失败次数、是否首次一次性通过，以及返工轮次（若有，说明每轮返工原因）",
+                "- 过程中遇到的困惑、遗漏约束或人工介入的原文引用",
+                "",
+                f"并在报告末尾附上以下机器可读结果块（围栏 JSON，版本 `{RESULT_VERSION}`，字段名不可改动，且必须填写真实值；对照组中 `overview` 与 `final` 保持 `null`）：",
+                "",
+                "```json",
+                result_schema_json,
+                "```",
+                "",
+            ])
+            return "\n".join(lines)
+
+        lines = [
+            f"# Real-Host Control-Group Engineering Task (Without AOCI) ({label})",
+            "",
+            "## Step 0: Verify Working Directory",
+            "",
+            f"Run `pwd` first. It MUST equal `{repo_dir}`. If it does not match, stop immediately and tell the user.",
+            "",
+            "## Available Materials",
+            "",
+            "Act as a coding assistant using standard repository search, file reading, and build/test tools (this control group intentionally has **no** AOCI index, binary, or MCP server).",
+            "",
+            "## Rules",
+            "",
+            "- **Do not use AOCI**: this is a no-AOCI control run; never invoke AOCI tools or read AOCI indexes from other directories.",
+            "- **Do not modify anything outside the business task**: edit only the business files required by the task.",
+            "- **Record build/test attempts and rework honestly**: record every verification command, whether the first attempt passed, total failures, and rework rounds.",
+            "- **Stop and explain human steps**: whenever a human action or approval is required, stop and tell the user clearly.",
+            "- **Do not push**: never run `git push` (and do not commit unless the task explicitly asks).",
+        ]
+        if database_note is not None:
+            lines.append("- **Never print or write credentials**: never print, log, or write any database password, DSN, or secret into terminal output, files, commits, or the report.")
+            lines.extend(["", "## Database Connection Note", "", database_note.rstrip("\r\n")])
+        lines.extend(["", "## Scenario Steps", ""])
+        lines.append("1. Explore the codebase with standard tools to understand affected modules, call paths, and constraints.")
+        if has_task_text:
+            lines.append("2. Complete the business task described below (keep edits strictly within the task scope).")
+        else:
+            lines.append("2. Confirm the requested business change with the user if not already provided, then apply it without editing unrelated files.")
+        lines.append("3. Run all required build, compile, and test verification commands until everything passes, recording every attempt and rework round.")
+        if has_task_text:
+            lines.extend(["", "### Business Task", "", task_text.rstrip("\r\n")])
+        lines.extend(["", "## Focus Points", ""])
+        if focus_list:
+            for item in focus_list:
+                lines.append(f"- {item}")
+        else:
+            lines.append("- Record cross-module discovery friction, missed constraints, build/test failures, and rework causes.")
+        lines.extend([
+            "",
+            "## Report Requirements",
+            "",
+            f"Write the complete report outside the repository at `{report_path}`, including:",
+            "- Real start/end timestamps (UTC ISO-8601), timeline of steps, and exact list of changed files",
+            "- Exact verification commands, total build/test attempts, failure count, whether first-pass succeeded, and rework rounds with reasons",
+            "- Verbatim quotes for every friction point or human intervention",
+            "",
+            f"At the very end of the report, include this machine-readable fenced JSON block (version `{RESULT_VERSION}`, keep all keys and replace every placeholder with real values; keep `overview` and `final` as `null` for control runs):",
+            "",
+            "```json",
+            result_schema_json,
+            "```",
+            "",
+        ])
+        return "\n".join(lines)
 
     if locale == "zh-CN":
         scenario_title = "首建测试" if scenario == "first-build" else "日常维护测试（Day 2）"
@@ -2025,6 +2479,7 @@ def render_task_sheet(
             "- 各步骤时间线、命令/工具、结果以及 Maintain 调用次数与更新批数",
             "- 每处困惑或人工介入的原文引用",
             "- 完整 `aoci_overview` 分块数、有无截断、`challenge_passed` 与 `cognition_level_state`",
+            "- 业务编译/测试验证命令、尝试次数、失败次数、是否首次通过与返工轮次（填入 `delivery` 字段）",
             "- 最终 `aoci verify` 与 `aoci check` 的实际输出",
             "",
             f"并在报告末尾附上以下机器可读结果块（围栏 JSON，版本 `{RESULT_VERSION}`，字段名不可改动，且必须填写真实值）：",
@@ -2151,6 +2606,7 @@ def render_task_sheet(
         "- Timeline of steps, commands/tools, outcomes, Maintain calls, and update batches",
         "- Verbatim quotes for every friction point or human intervention",
         "- Full `aoci_overview` chunk count, truncation status, `challenge_passed`, and `cognition_level_state`",
+        "- Build/compile/test verification commands, attempts, failures, first-pass status, and rework rounds (in `delivery`)",
         "- Final `aoci verify` and `aoci check` results",
         "",
         f"At the very end of the report, include this machine-readable fenced JSON block (version `{RESULT_VERSION}`, keep all keys and replace every placeholder with real values):",
@@ -2174,8 +2630,8 @@ def prepare_hosttest(
     *,
     source,
     label,
-    binary,
-    readme,
+    binary=None,
+    readme=None,
     scenario,
     work,
     locale="en-US",
@@ -2192,7 +2648,7 @@ def prepare_hosttest(
     """Prepare an isolated repository copy, release kit, owner manifest, baseline, and task sheet."""
     validate_label(label)
     effective_dir_name = label if dir_name is None else validate_name(dir_name, "--dir-name")
-    if scenario not in ("first-build", "day2"):
+    if scenario not in SUPPORTED_SCENARIOS:
         raise ValueError(f"unsupported scenario: {scenario!r}")
     if locale not in ("en-US", "zh-CN"):
         raise ValueError(f"unsupported locale: {locale!r}")
@@ -2202,16 +2658,24 @@ def prepare_hosttest(
         raise ValueError(f"--timeout must be positive, got {timeout!r}")
 
     source_dir = os.path.abspath(os.path.expanduser(source))
-    binary_src = os.path.abspath(os.path.expanduser(binary))
-    readme_src = os.path.abspath(os.path.expanduser(readme))
     work_dir = os.path.abspath(os.path.expanduser(work))
 
     if not os.path.isdir(source_dir):
         raise FileNotFoundError(f"--source directory does not exist: {source_dir}")
-    if not os.path.isfile(binary_src):
-        raise FileNotFoundError(f"--binary file does not exist: {binary_src}")
-    if not os.path.isfile(readme_src):
-        raise FileNotFoundError(f"--readme file does not exist: {readme_src}")
+
+    binary_src = None
+    readme_src = None
+    if scenario != "control":
+        if not binary:
+            raise ValueError(f"--binary is required for scenario={scenario!r}")
+        if not readme:
+            raise ValueError(f"--readme is required for scenario={scenario!r}")
+        binary_src = os.path.abspath(os.path.expanduser(binary))
+        readme_src = os.path.abspath(os.path.expanduser(readme))
+        if not os.path.isfile(binary_src):
+            raise FileNotFoundError(f"--binary file does not exist: {binary_src}")
+        if not os.path.isfile(readme_src):
+            raise FileNotFoundError(f"--readme file does not exist: {readme_src}")
 
     repo_dir = os.path.join(work_dir, effective_dir_name)
     kit_dir = os.path.join(work_dir, f"{label}-kit")
@@ -2240,9 +2704,9 @@ def prepare_hosttest(
 
     # Validate git repository shape BEFORE creating or deleting any output paths.
     src_dot_git = os.path.join(source_dir, ".git")
-    if scenario == "first-build":
+    if scenario in ("first-build", "control"):
         if not os.path.exists(src_dot_git):
-            raise ValueError(f"first-build requires --source to be a git repository: {source_dir}")
+            raise ValueError(f"{scenario} requires --source to be a git repository: {source_dir}")
     else:
         assert_git_toplevel_matches(source_dir, runner=runner, timeout=timeout)
 
@@ -2343,10 +2807,13 @@ def prepare_hosttest(
         os.makedirs(stage_kit, exist_ok=False)
         stage_repo = os.path.join(stage_root, "repo")
 
-        kit_binary_name = os.path.basename(binary_src)
-        kit_readme_name = os.path.basename(readme_src)
-        shutil.copy2(binary_src, os.path.join(stage_kit, kit_binary_name))
-        shutil.copy2(readme_src, os.path.join(stage_kit, kit_readme_name))
+        kit_binary_name = None
+        kit_readme_name = None
+        if scenario != "control":
+            kit_binary_name = os.path.basename(binary_src)
+            kit_readme_name = os.path.basename(readme_src)
+            shutil.copy2(binary_src, os.path.join(stage_kit, kit_binary_name))
+            shutil.copy2(readme_src, os.path.join(stage_kit, kit_readme_name))
 
         cleaned_assets = []
         visible_sensitive_warnings = []
@@ -2357,7 +2824,7 @@ def prepare_hosttest(
         agy_plugin = None
         fb_neg_scanned = []
 
-        if scenario == "first-build":
+        if scenario in ("first-build", "control"):
             rc, _, stderr = _run_cmd(
                 runner, ["git", "clone", "--no-hardlinks", source_dir, stage_repo], timeout=timeout
             )
@@ -2369,7 +2836,7 @@ def prepare_hosttest(
                 stage_repo, runner=runner, timeout=timeout
             )
             cleaned_assets = clean_aoci_assets(stage_repo, runner=runner, timeout=timeout)
-            fb_neg_scanned = verify_no_source_path_leaks(stage_repo, source_dir, context="first-build")
+            fb_neg_scanned = verify_no_source_path_leaks(stage_repo, source_dir, context=scenario)
         else:
             visible_sensitive_warnings = copy_git_visible_repo(
                 source_dir, stage_repo, timeout=timeout, require_git=True, runner=runner
@@ -2403,11 +2870,13 @@ def prepare_hosttest(
         os.rename(stage_repo, repo_dir)
         activated_paths.append(repo_dir)
 
-        kit_binary = os.path.join(kit_dir, kit_binary_name)
-        kit_readme = os.path.join(kit_dir, kit_readme_name)
+        kit_binary = os.path.join(kit_dir, kit_binary_name) if kit_binary_name else None
+        kit_readme = os.path.join(kit_dir, kit_readme_name) if kit_readme_name else None
 
         # Phase 3: Final-path host integration & structured self-checks.
-        if scenario == "first-build":
+        if scenario == "control":
+            self_check = {"positive": None, "scanned": fb_neg_scanned}
+        elif scenario == "first-build":
             if host == "agy" and prestage_agy:
                 agy_plugin = stage_agy_workspace_plugin(repo_dir, kit_binary, label)
                 pos = _verify_positive_host_binding(
@@ -2446,7 +2915,7 @@ def prepare_hosttest(
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         baseline_path, ledger_baseline = record_ledger_baseline(
-            repo_dir, kit_dir, scenario, label, prepared_at, prepared_at_epoch
+            repo_dir, kit_dir, scenario, label, prepared_at, prepared_at_epoch, timeout=timeout
         )
         owner_path, _ = write_owner_manifest(
             kit_dir, label, repo_dir, task_path, report_path, prepared_at, prepared_at_epoch
@@ -2714,6 +3183,7 @@ def summarize_ledger(repo_dir, baseline_doc=None, baseline_path=None, no_baselin
         "update_batches_other": 0,
         "root_overview_applies": 0,
         "database_bootstraps": 0,
+        "total_duration_ms": 0,
         "operations": {},
         "overview": {
             "chunk_events": 0,
@@ -2883,10 +3353,12 @@ def summarize_ledger(repo_dir, baseline_doc=None, baseline_path=None, no_baselin
                 attestation_result = res
 
     operations = {}
+    total_duration_ms = 0
     for op in sorted(op_counts):
         entry = {"count": op_counts[op]}
         durations = op_durations.get(op)
         if durations:
+            total_duration_ms += sum(durations)
             entry["timed_count"] = len(durations)
             entry["median_ms"] = _percentile(durations, 0.5)
             entry["p90_ms"] = _percentile(durations, 0.9)
@@ -2917,6 +3389,7 @@ def summarize_ledger(repo_dir, baseline_doc=None, baseline_path=None, no_baselin
         "update_batches_other": update_batches_other,
         "root_overview_applies": root_overview_applies,
         "database_bootstraps": database_bootstraps,
+        "total_duration_ms": total_duration_ms,
         "operations": operations,
         "overview": {
             "chunk_events": overview_chunk_events,
@@ -3153,7 +3626,23 @@ def _is_unfilled_template(data):
     return False
 
 
-def _validate_result_schema(data):
+def _parse_iso8601_utc(value):
+    """Parse an ISO-8601 timestamp string into an aware UTC datetime, or return None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith("Z") or raw.endswith("z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt.astimezone(datetime.timezone.utc)
+
+
+def _validate_result_schema(data, control=False):
     warnings = []
     required_types = {
         "host": str,
@@ -3163,9 +3652,10 @@ def _validate_result_schema(data):
         "sessions": int,
         "human_interventions": list,
         "frictions": list,
-        "overview": dict,
-        "final": dict,
     }
+    if not control:
+        required_types["overview"] = dict
+        required_types["final"] = dict
     for key, expected in required_types.items():
         if key not in data:
             warnings.append(f"missing required field: {key}")
@@ -3194,6 +3684,8 @@ def _validate_result_schema(data):
             warnings.append("overview.challenge_passed must be a boolean")
         if "cognition_level_state" not in ov or not isinstance(ov["cognition_level_state"], str):
             warnings.append("overview.cognition_level_state must be a string")
+    elif control and data.get("overview") is not None:
+        warnings.append("field overview must be null or object in control mode")
 
     if isinstance(data.get("final"), dict):
         fin = data["final"]
@@ -3201,11 +3693,30 @@ def _validate_result_schema(data):
             warnings.append("final.verify_aligned must be a boolean")
         if "check_passed" not in fin or not isinstance(fin["check_passed"], bool):
             warnings.append("final.check_passed must be a boolean")
+    elif control and data.get("final") is not None:
+        warnings.append("field final must be null or object in control mode")
+
+    if "delivery" in data and data["delivery"] is not None:
+        deliv = data["delivery"]
+        if not isinstance(deliv, dict):
+            warnings.append("field delivery must be an object")
+        else:
+            for int_field in ("build_test_attempts", "build_test_failures", "rework_rounds"):
+                if int_field not in deliv or type(deliv[int_field]) is not int or deliv[int_field] < 0:
+                    warnings.append(f"delivery.{int_field} must be a non-negative integer")
+            if "first_pass_succeeded" not in deliv or not isinstance(deliv["first_pass_succeeded"], bool):
+                warnings.append("delivery.first_pass_succeeded must be a boolean")
+            if "verification_commands" in deliv:
+                cmds = deliv["verification_commands"]
+                if not isinstance(cmds, list) or not all(isinstance(c, str) for c in cmds):
+                    warnings.append("delivery.verification_commands must be a list of strings")
+    elif control:
+        warnings.append("missing required field for control scenario: delivery")
 
     return warnings
 
 
-def parse_report_result(report_path):
+def parse_report_result(report_path, control=False):
     """Extract and validate the fenced hosttest-result/v1 JSON block from a report."""
     if not os.path.isfile(report_path):
         return None, {
@@ -3260,7 +3771,7 @@ def parse_report_result(report_path):
 
     if real_matches:
         chosen = real_matches[-1]
-        warnings = _validate_result_schema(chosen)
+        warnings = _validate_result_schema(chosen, control=control)
         status = "ok" if not warnings else "invalid_schema"
         error = None if not warnings else "; ".join(warnings)
         return chosen, {"status": status, "error": error, "warnings": warnings}
@@ -3288,74 +3799,189 @@ def parse_report_result(report_path):
     }
 
 
-def compute_mismatches(measured, reported):
-    """Compare measured facts against model-reported claims and list conflicts."""
+def summarize_delivery(reported, ledger_summary=None, git_diff=None, control=False):
+    """Build deterministic task-level DORA-proxy delivery metrics from measured + reported facts."""
+    lead_time_seconds = None
+    sessions = None
+    human_interventions_count = None
+    first_pass_succeeded = None
+    build_test_attempts = None
+    build_test_failures = None
+    change_fail_rate = None
+    rework_rounds = None
+    verification_commands = None
+
+    if isinstance(reported, dict):
+        start_dt = _parse_iso8601_utc(reported.get("started_at"))
+        end_dt = _parse_iso8601_utc(reported.get("ended_at"))
+        if start_dt is not None and end_dt is not None:
+            delta = int(round((end_dt - start_dt).total_seconds()))
+            if delta >= 0:
+                lead_time_seconds = delta
+        if type(reported.get("sessions")) is int and reported["sessions"] >= 0:
+            sessions = reported["sessions"]
+        if isinstance(reported.get("human_interventions"), list):
+            human_interventions_count = len(reported["human_interventions"])
+        deliv = reported.get("delivery")
+        if isinstance(deliv, dict):
+            if isinstance(deliv.get("first_pass_succeeded"), bool):
+                first_pass_succeeded = deliv["first_pass_succeeded"]
+            if type(deliv.get("build_test_attempts")) is int and deliv["build_test_attempts"] >= 0:
+                build_test_attempts = deliv["build_test_attempts"]
+            if type(deliv.get("build_test_failures")) is int and deliv["build_test_failures"] >= 0:
+                build_test_failures = deliv["build_test_failures"]
+            if (
+                build_test_attempts is not None
+                and build_test_failures is not None
+                and build_test_attempts > 0
+                and build_test_failures <= build_test_attempts
+            ):
+                change_fail_rate = round(build_test_failures / build_test_attempts, 4)
+            if type(deliv.get("rework_rounds")) is int and deliv["rework_rounds"] >= 0:
+                rework_rounds = deliv["rework_rounds"]
+            if isinstance(deliv.get("verification_commands"), list) and all(
+                isinstance(c, str) for c in deliv["verification_commands"]
+            ):
+                verification_commands = list(deliv["verification_commands"])
+
+    aoci_overhead_seconds = 0.0 if control else None
+    if not control and isinstance(ledger_summary, dict) and ledger_summary.get("present"):
+        total_ms = ledger_summary.get("total_duration_ms")
+        if type(total_ms) is int and total_ms >= 0:
+            aoci_overhead_seconds = round(total_ms / 1000.0, 3)
+
+    business_files_changed = None
+    business_lines_changed = None
+    if isinstance(git_diff, dict) and git_diff.get("available"):
+        business_files_changed = git_diff.get("business_files_changed")
+        la = git_diff.get("business_lines_added")
+        ld = git_diff.get("business_lines_deleted")
+        if type(la) is int and type(ld) is int:
+            business_lines_changed = la + ld
+
+    return {
+        "lead_time_seconds": lead_time_seconds,
+        "aoci_overhead_seconds": aoci_overhead_seconds,
+        "first_pass_succeeded": first_pass_succeeded,
+        "build_test_attempts": build_test_attempts,
+        "build_test_failures": build_test_failures,
+        "change_fail_rate": change_fail_rate,
+        "rework_rounds": rework_rounds,
+        "verification_commands": verification_commands,
+        "sessions": sessions,
+        "human_interventions_count": human_interventions_count,
+        "business_files_changed": business_files_changed,
+        "business_lines_changed": business_lines_changed,
+    }
+
+
+def compute_mismatches(measured, reported, control=False):
+    """Compare measured facts against model-reported claims and check deterministic consistency."""
     if not isinstance(reported, dict):
         return []
     mismatches = []
 
-    verify = measured.get("verify") if isinstance(measured.get("verify"), dict) else {}
-    check = measured.get("check") if isinstance(measured.get("check"), dict) else {}
-    ledger = measured.get("ledger") if isinstance(measured.get("ledger"), dict) else {}
-    ledger_overview = ledger.get("overview") if isinstance(ledger.get("overview"), dict) else {}
+    if not control:
+        verify = measured.get("verify") if isinstance(measured.get("verify"), dict) else {}
+        check = measured.get("check") if isinstance(measured.get("check"), dict) else {}
+        ledger = measured.get("ledger") if isinstance(measured.get("ledger"), dict) else {}
+        ledger_overview = ledger.get("overview") if isinstance(ledger.get("overview"), dict) else {}
 
-    rep_final = reported.get("final") if isinstance(reported.get("final"), dict) else {}
-    rep_overview = reported.get("overview") if isinstance(reported.get("overview"), dict) else {}
+        rep_final = reported.get("final") if isinstance(reported.get("final"), dict) else {}
+        rep_overview = reported.get("overview") if isinstance(reported.get("overview"), dict) else {}
 
-    if (
-        isinstance(verify.get("governance_aligned"), bool)
-        and isinstance(rep_final.get("verify_aligned"), bool)
-        and verify["governance_aligned"] != rep_final["verify_aligned"]
-    ):
+        if (
+            isinstance(verify.get("governance_aligned"), bool)
+            and isinstance(rep_final.get("verify_aligned"), bool)
+            and verify["governance_aligned"] != rep_final["verify_aligned"]
+        ):
+            mismatches.append({
+                "field": "final.verify_aligned",
+                "measured": verify["governance_aligned"],
+                "reported": rep_final["verify_aligned"],
+                "detail": "aoci verify --json governance_aligned disagrees with reported final.verify_aligned",
+            })
+
+        if (
+            isinstance(check.get("ok"), bool)
+            and isinstance(rep_final.get("check_passed"), bool)
+            and check["ok"] != rep_final["check_passed"]
+        ):
+            mismatches.append({
+                "field": "final.check_passed",
+                "measured": check["ok"],
+                "reported": rep_final["check_passed"],
+                "detail": "aoci check --json ok disagrees with reported final.check_passed",
+            })
+
+        measured_chunks = ledger_overview.get("last_full_chain_chunks")
+        if measured_chunks is None:
+            measured_chunks = ledger_overview.get("last_chain_chunks")
+        if measured_chunks is None:
+            measured_chunks = ledger_overview.get("max_chunk_count")
+        if measured_chunks is None and ledger_overview.get("chunk_events"):
+            measured_chunks = ledger_overview["chunk_events"]
+        if (
+            type(measured_chunks) is int
+            and type(rep_overview.get("chunks")) is int
+            and measured_chunks != rep_overview["chunks"]
+        ):
+            mismatches.append({
+                "field": "overview.chunks",
+                "measured": measured_chunks,
+                "reported": rep_overview["chunks"],
+                "detail": "ledger overview chain chunk count disagrees with reported overview.chunks",
+            })
+
+        if (
+            isinstance(ledger_overview.get("challenge_passed"), bool)
+            and isinstance(rep_overview.get("challenge_passed"), bool)
+            and ledger_overview["challenge_passed"] != rep_overview["challenge_passed"]
+        ):
+            mismatches.append({
+                "field": "overview.challenge_passed",
+                "measured": ledger_overview["challenge_passed"],
+                "reported": rep_overview["challenge_passed"],
+                "detail": "ledger attestation result disagrees with reported overview.challenge_passed",
+            })
+
+    # Deterministic self-consistency checks on delivery timestamps and build/test counters.
+    start_dt = _parse_iso8601_utc(reported.get("started_at"))
+    end_dt = _parse_iso8601_utc(reported.get("ended_at"))
+    if start_dt is not None and end_dt is not None and end_dt < start_dt:
         mismatches.append({
-            "field": "final.verify_aligned",
-            "measured": verify["governance_aligned"],
-            "reported": rep_final["verify_aligned"],
-            "detail": "aoci verify --json governance_aligned disagrees with reported final.verify_aligned",
+            "field": "ended_at",
+            "measured": ">= started_at",
+            "reported": reported.get("ended_at"),
+            "detail": "reported ended_at predates started_at",
         })
 
-    if (
-        isinstance(check.get("ok"), bool)
-        and isinstance(rep_final.get("check_passed"), bool)
-        and check["ok"] != rep_final["check_passed"]
-    ):
-        mismatches.append({
-            "field": "final.check_passed",
-            "measured": check["ok"],
-            "reported": rep_final["check_passed"],
-            "detail": "aoci check --json ok disagrees with reported final.check_passed",
-        })
-
-    measured_chunks = ledger_overview.get("last_full_chain_chunks")
-    if measured_chunks is None:
-        measured_chunks = ledger_overview.get("last_chain_chunks")
-    if measured_chunks is None:
-        measured_chunks = ledger_overview.get("max_chunk_count")
-    if measured_chunks is None and ledger_overview.get("chunk_events"):
-        measured_chunks = ledger_overview["chunk_events"]
-    if (
-        type(measured_chunks) is int
-        and type(rep_overview.get("chunks")) is int
-        and measured_chunks != rep_overview["chunks"]
-    ):
-        mismatches.append({
-            "field": "overview.chunks",
-            "measured": measured_chunks,
-            "reported": rep_overview["chunks"],
-            "detail": "ledger overview chain chunk count disagrees with reported overview.chunks",
-        })
-
-    if (
-        isinstance(ledger_overview.get("challenge_passed"), bool)
-        and isinstance(rep_overview.get("challenge_passed"), bool)
-        and ledger_overview["challenge_passed"] != rep_overview["challenge_passed"]
-    ):
-        mismatches.append({
-            "field": "overview.challenge_passed",
-            "measured": ledger_overview["challenge_passed"],
-            "reported": rep_overview["challenge_passed"],
-            "detail": "ledger attestation result disagrees with reported overview.challenge_passed",
-        })
+    deliv = reported.get("delivery")
+    if isinstance(deliv, dict):
+        attempts = deliv.get("build_test_attempts")
+        failures = deliv.get("build_test_failures")
+        first_pass = deliv.get("first_pass_succeeded")
+        if type(attempts) is int and type(failures) is int and failures > attempts:
+            mismatches.append({
+                "field": "delivery.build_test_failures",
+                "measured": f"<= {attempts}",
+                "reported": failures,
+                "detail": "delivery.build_test_failures cannot exceed delivery.build_test_attempts",
+            })
+        if first_pass is True and type(failures) is int and failures > 0 and type(attempts) is int and attempts == failures:
+            mismatches.append({
+                "field": "delivery.first_pass_succeeded",
+                "measured": False,
+                "reported": True,
+                "detail": "delivery.first_pass_succeeded cannot be true when every build/test attempt failed",
+            })
+        if first_pass is True and type(attempts) is int and attempts == 0:
+            mismatches.append({
+                "field": "delivery.first_pass_succeeded",
+                "measured": False,
+                "reported": True,
+                "detail": "delivery.first_pass_succeeded cannot be true with zero build/test attempts",
+            })
 
     return mismatches
 
@@ -3403,6 +4029,31 @@ def _extract_comparable_metrics(summary):
         if isinstance(reported.get("human_interventions"), list):
             metrics["reported.human_interventions_count"] = len(reported["human_interventions"])
 
+    delivery = _as_dict(measured.get("delivery"))
+    for key in (
+        "lead_time_seconds",
+        "first_pass_succeeded",
+        "build_test_attempts",
+        "build_test_failures",
+        "change_fail_rate",
+        "rework_rounds",
+    ):
+        val = delivery.get(key)
+        if val is not None:
+            metrics[f"delivery.{key}"] = val
+
+    git_diff = _as_dict(measured.get("git_diff"))
+    if git_diff.get("available"):
+        for key in (
+            "business_files_changed",
+            "business_lines_added",
+            "business_lines_deleted",
+            "aoci_files_changed",
+        ):
+            val = git_diff.get(key)
+            if val is not None:
+                metrics[f"git_diff.{key}"] = val
+
     ops = _as_dict(ledger.get("operations"))
     for op, stats in sorted(ops.items()):
         if not isinstance(stats, dict):
@@ -3446,27 +4097,26 @@ def collect_hosttest(
     *,
     repo,
     report,
-    binary,
+    binary=None,
     previous=None,
     out=None,
     kit=None,
     baseline=None,
     no_baseline=False,
+    control=False,
     tmp_dir=None,
     timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS,
     runner=default_command_runner,
 ):
-    """Collect measured ledger/CLI facts and reported results into hosttest-summary/v1."""
+    """Collect measured ledger/CLI/git-diff/delivery facts and reported results into hosttest-summary/v1."""
     repo_dir = os.path.abspath(os.path.expanduser(repo))
     report_path = os.path.abspath(os.path.expanduser(report))
-    binary_path = os.path.abspath(os.path.expanduser(binary))
+    binary_path = os.path.abspath(os.path.expanduser(binary)) if binary else None
 
     if timeout <= 0:
         raise ValueError(f"--timeout must be positive, got {timeout!r}")
     if not os.path.isdir(repo_dir):
         raise FileNotFoundError(f"--repo directory does not exist: {repo_dir}")
-    if runner is default_command_runner and not os.path.isfile(binary_path):
-        raise FileNotFoundError(f"--binary file does not exist: {binary_path}")
 
     out_path = None
     if out:
@@ -3512,8 +4162,6 @@ def collect_hosttest(
         if not isinstance(prev_summary, dict):
             raise ValueError(f"--previous file is not a JSON object: {prev_path}")
 
-    assert_no_aoci_symlinks(repo_dir)
-
     baseline_path, baseline_doc = _resolve_and_validate_baseline(
         repo_dir,
         report_path,
@@ -3521,6 +4169,22 @@ def collect_hosttest(
         explicit_baseline=baseline,
         no_baseline=no_baseline,
     )
+
+    effective_control = bool(control) or (
+        isinstance(baseline_doc, dict) and baseline_doc.get("scenario") == "control"
+    )
+    scenario_name = (
+        baseline_doc.get("scenario")
+        if isinstance(baseline_doc, dict) and isinstance(baseline_doc.get("scenario"), str)
+        else ("control" if effective_control else None)
+    )
+
+    if not effective_control:
+        if not binary_path:
+            raise ValueError("--binary is required unless collecting a control scenario (--control)")
+        if runner is default_command_runner and not os.path.isfile(binary_path):
+            raise FileNotFoundError(f"--binary file does not exist: {binary_path}")
+        assert_no_aoci_symlinks(repo_dir)
 
     # Stale report guard: refuse reports whose mtime predates prepare timestamp.
     if isinstance(baseline_doc, dict) and os.path.isfile(report_path):
@@ -3533,45 +4197,103 @@ def collect_hosttest(
             )
 
     is_git_repo = os.path.lexists(os.path.join(repo_dir, ".git"))
-    audit_before = _snapshot_audit_guard(repo_dir)
-
-    # Read ledger directly from repo_dir first (strictly validating baseline),
-    # then copy repo_dir (using the git-visible + .aoci rule) into a disposable
-    # temporary directory outside --repo before running verify/check.
-    ledger_summary = summarize_ledger(
-        repo_dir, baseline_doc=baseline_doc, baseline_path=baseline_path, no_baseline=no_baseline
+    base_git_head = baseline_doc.get("git_head") if isinstance(baseline_doc, dict) else None
+    prepared_dirty = baseline_doc.get("prepared_dirty_digests") if isinstance(baseline_doc, dict) else None
+    git_diff_summary = summarize_git_diff(
+        repo_dir,
+        base_head=base_git_head,
+        prepared_dirty_digests=prepared_dirty,
+        timeout=timeout,
     )
 
-    if tmp_parent:
-        os.makedirs(tmp_parent, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="aoci-hosttest-collect-", dir=tmp_parent) as td:
-        tmp_repo = os.path.join(td, os.path.basename(repo_dir) or "repo")
-        visible_sensitive_warnings = copy_git_visible_repo(
-            repo_dir, tmp_repo, timeout=timeout, require_git=False, runner=runner
-        )
-        verify_rc, verify_payload, verify_err, verify_stderr, verify_to = _run_aoci_json(
-            binary_path, tmp_repo, "verify", runner=runner, timeout=timeout
-        )
-        check_rc, check_payload, check_err, check_stderr, check_to = _run_aoci_json(
-            binary_path, tmp_repo, "check", runner=runner, timeout=timeout
+    visible_sensitive_warnings = []
+    verify_to = False
+    check_to = False
+
+    if effective_control:
+        ledger_summary = {
+            "present": False,
+            "control_mode": True,
+            "path": os.path.join(repo_dir, ".aoci", "ledger.jsonl"),
+            "baseline": {
+                "applied": isinstance(baseline_doc, dict),
+                "mode": "control",
+                "source": baseline_path,
+                "byte_offset": 0,
+                "line_count": 0,
+                "prefix_sha256": baseline_doc.get("prefix_sha256") if isinstance(baseline_doc, dict) else None,
+                "last_event_ts": "",
+                "prepared_at": baseline_doc.get("prepared_at") if isinstance(baseline_doc, dict) else "",
+            },
+            "total_events": 0,
+            "total_duration_ms": 0,
+            "operations": {},
+            "overview": {
+                "chunk_events": 0,
+                "delta_events": 0,
+                "last_chain_id": None,
+                "last_chain_chunks": None,
+                "max_chunk_count": None,
+                "attestation_result": None,
+                "challenge_passed": None,
+            },
+        }
+        verify_summary = {"skipped": True, "reason": "control_scenario", "timed_out": False}
+        check_summary = {"skipped": True, "reason": "control_scenario", "timed_out": False}
+    else:
+        audit_before = _snapshot_audit_guard(repo_dir)
+
+        # Read ledger directly from repo_dir first (strictly validating baseline),
+        # then copy repo_dir (using the git-visible + .aoci rule) into a disposable
+        # temporary directory outside --repo before running verify/check.
+        ledger_summary = summarize_ledger(
+            repo_dir, baseline_doc=baseline_doc, baseline_path=baseline_path, no_baseline=no_baseline
         )
 
-    audit_after = _snapshot_audit_guard(repo_dir)
-    if audit_before != audit_after:
-        raise RuntimeError(f"zero-write violation detected: .aoci state changed in {repo_dir}")
+        if tmp_parent:
+            os.makedirs(tmp_parent, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="aoci-hosttest-collect-", dir=tmp_parent) as td:
+            tmp_repo = os.path.join(td, os.path.basename(repo_dir) or "repo")
+            visible_sensitive_warnings = copy_git_visible_repo(
+                repo_dir, tmp_repo, timeout=timeout, require_git=False, runner=runner
+            )
+            verify_rc, verify_payload, verify_err, verify_stderr, verify_to = _run_aoci_json(
+                binary_path, tmp_repo, "verify", runner=runner, timeout=timeout
+            )
+            check_rc, check_payload, check_err, check_stderr, check_to = _run_aoci_json(
+                binary_path, tmp_repo, "check", runner=runner, timeout=timeout
+            )
+
+        audit_after = _snapshot_audit_guard(repo_dir)
+        if audit_before != audit_after:
+            raise RuntimeError(f"zero-write violation detected: .aoci state changed in {repo_dir}")
+
+        verify_summary = _summarize_verify(verify_rc, verify_payload, verify_err, verify_stderr, timed_out=verify_to)
+        check_summary = _summarize_check(check_rc, check_payload, check_err, check_stderr, timed_out=check_to)
+
+    reported, report_parse = parse_report_result(report_path, control=effective_control)
+    delivery_summary = summarize_delivery(
+        reported,
+        ledger_summary=ledger_summary,
+        git_diff=git_diff_summary,
+        control=effective_control,
+    )
 
     measured = {
         "ledger": ledger_summary,
-        "verify": _summarize_verify(verify_rc, verify_payload, verify_err, verify_stderr, timed_out=verify_to),
-        "check": _summarize_check(check_rc, check_payload, check_err, check_stderr, timed_out=check_to),
+        "verify": verify_summary,
+        "check": check_summary,
+        "git_diff": git_diff_summary,
+        "delivery": delivery_summary,
     }
 
-    reported, report_parse = parse_report_result(report_path)
-    mismatches = compute_mismatches(measured, reported)
+    mismatches = compute_mismatches(measured, reported, control=effective_control)
 
     summary = {
         "version": SUMMARY_VERSION,
         "collected_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "scenario": scenario_name,
+        "control_mode": effective_control,
         "repo": repo_dir,
         "report": report_path,
         "is_git_repo": is_git_repo,
@@ -3598,6 +4320,203 @@ def collect_hosttest(
     return summary
 
 
+def _load_summary_file(path, flag):
+    resolved = os.path.abspath(os.path.expanduser(path))
+    if not os.path.isfile(resolved):
+        raise FileNotFoundError(f"{flag} summary file does not exist: {resolved}")
+    try:
+        with open(resolved, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f"{flag} is not valid JSON ({resolved}): {exc}") from exc
+    if not isinstance(doc, dict) or doc.get("version") != SUMMARY_VERSION:
+        raise ValueError(f"{flag} must be a {SUMMARY_VERSION} JSON object: {resolved}")
+    return resolved, doc
+
+
+def _numeric_delta(treat_val, ctrl_val):
+    if isinstance(treat_val, bool) or isinstance(ctrl_val, bool):
+        return None
+    if isinstance(treat_val, (int, float)) and isinstance(ctrl_val, (int, float)):
+        diff = treat_val - ctrl_val
+        if isinstance(treat_val, int) and isinstance(ctrl_val, int):
+            return diff
+        return round(diff, 4)
+    return None
+
+
+def compare_ab_summaries(treatment_path, control_path, out=None, markdown_out=None):
+    """Compare one Treatment (With AOCI) summary against one Control (Without AOCI) summary."""
+    t_path, treat = _load_summary_file(treatment_path, "--treatment")
+    c_path, ctrl = _load_summary_file(control_path, "--control")
+
+    t_meas = _as_dict(treat.get("measured"))
+    c_meas = _as_dict(ctrl.get("measured"))
+    t_deliv = _as_dict(t_meas.get("delivery"))
+    c_deliv = _as_dict(c_meas.get("delivery"))
+    t_diff = _as_dict(t_meas.get("git_diff"))
+    c_diff = _as_dict(c_meas.get("git_diff"))
+    t_ver = _as_dict(t_meas.get("verify"))
+    t_chk = _as_dict(t_meas.get("check"))
+    t_led = _as_dict(t_meas.get("ledger"))
+    t_rep = _as_dict(treat.get("reported"))
+    c_rep = _as_dict(ctrl.get("reported"))
+
+    fairness_warnings = []
+    if t_rep.get("model") and c_rep.get("model") and t_rep.get("model") != c_rep.get("model"):
+        fairness_warnings.append(
+            f"model mismatch: treatment={t_rep.get('model')!r} vs control={c_rep.get('model')!r}"
+        )
+    if t_rep.get("host") and c_rep.get("host") and t_rep.get("host") != c_rep.get("host"):
+        fairness_warnings.append(
+            f"host mismatch: treatment={t_rep.get('host')!r} vs control={c_rep.get('host')!r}"
+        )
+    if treat.get("mismatches"):
+        fairness_warnings.append(f"treatment summary has {len(treat['mismatches'])} mismatch(es)")
+    if ctrl.get("mismatches"):
+        fairness_warnings.append(f"control summary has {len(ctrl['mismatches'])} mismatch(es)")
+
+    t_paths = set(t_diff.get("business_paths") or [])
+    c_paths = set(c_diff.get("business_paths") or [])
+
+    metric_specs = (
+        ("lead_time_seconds", t_deliv.get("lead_time_seconds"), c_deliv.get("lead_time_seconds")),
+        ("aoci_overhead_seconds", t_deliv.get("aoci_overhead_seconds"), c_deliv.get("aoci_overhead_seconds")),
+        ("first_pass_succeeded", t_deliv.get("first_pass_succeeded"), c_deliv.get("first_pass_succeeded")),
+        ("build_test_attempts", t_deliv.get("build_test_attempts"), c_deliv.get("build_test_attempts")),
+        ("build_test_failures", t_deliv.get("build_test_failures"), c_deliv.get("build_test_failures")),
+        ("change_fail_rate", t_deliv.get("change_fail_rate"), c_deliv.get("change_fail_rate")),
+        ("rework_rounds", t_deliv.get("rework_rounds"), c_deliv.get("rework_rounds")),
+        ("sessions", t_deliv.get("sessions"), c_deliv.get("sessions")),
+        ("human_interventions_count", t_deliv.get("human_interventions_count"), c_deliv.get("human_interventions_count")),
+        ("business_files_changed", t_diff.get("business_files_changed") if t_diff.get("available") else None,
+         c_diff.get("business_files_changed") if c_diff.get("available") else None),
+        ("business_lines_added", t_diff.get("business_lines_added") if t_diff.get("available") else None,
+         c_diff.get("business_lines_added") if c_diff.get("available") else None),
+        ("business_lines_deleted", t_diff.get("business_lines_deleted") if t_diff.get("available") else None,
+         c_diff.get("business_lines_deleted") if c_diff.get("available") else None),
+    )
+
+    metrics = {}
+    for name, tv, cv in metric_specs:
+        entry = {"treatment": tv, "control": cv}
+        delta = _numeric_delta(tv, cv)
+        if delta is not None:
+            entry["delta_treatment_minus_control"] = delta
+        metrics[name] = entry
+
+    comparison = {
+        "version": AB_COMPARISON_VERSION,
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "treatment": {
+            "summary_path": t_path,
+            "scenario": treat.get("scenario"),
+            "host": t_rep.get("host"),
+            "model": t_rep.get("model"),
+            "report_status": _as_dict(treat.get("report_parse")).get("status"),
+            "governance_aligned": t_ver.get("governance_aligned"),
+            "check_ok": t_chk.get("ok"),
+            "overview_challenge_passed": _as_dict(t_led.get("overview")).get("challenge_passed"),
+            "maintain_calls": t_led.get("maintain_calls"),
+            "update_batches": t_led.get("update_batches"),
+            "aoci_files_changed": t_diff.get("aoci_files_changed") if t_diff.get("available") else None,
+        },
+        "control": {
+            "summary_path": c_path,
+            "scenario": ctrl.get("scenario"),
+            "host": c_rep.get("host"),
+            "model": c_rep.get("model"),
+            "report_status": _as_dict(ctrl.get("report_parse")).get("status"),
+        },
+        "fairness": {
+            "same_model": bool(t_rep.get("model") and t_rep.get("model") == c_rep.get("model")),
+            "same_host": bool(t_rep.get("host") and t_rep.get("host") == c_rep.get("host")),
+            "warnings": fairness_warnings,
+        },
+        "metrics": metrics,
+        "business_paths_comparison": {
+            "shared": sorted(t_paths & c_paths),
+            "treatment_only": sorted(t_paths - c_paths),
+            "control_only": sorted(c_paths - t_paths),
+        },
+    }
+
+    if out:
+        out_path = os.path.abspath(os.path.expanduser(out))
+        parent = os.path.dirname(out_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as fh:
+            json.dump(comparison, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+
+    if markdown_out:
+        md_path = os.path.abspath(os.path.expanduser(markdown_out))
+        parent = os.path.dirname(md_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(md_path, "w", encoding="utf-8") as fh:
+            fh.write(format_ab_markdown(comparison))
+
+    return comparison
+
+
+def format_ab_markdown(comparison):
+    """Render an objective Markdown table for a hosttest-ab-comparison/v1 report."""
+    treat = _as_dict(comparison.get("treatment"))
+    ctrl = _as_dict(comparison.get("control"))
+    metrics = _as_dict(comparison.get("metrics"))
+    fair = _as_dict(comparison.get("fairness"))
+    paths = _as_dict(comparison.get("business_paths_comparison"))
+
+    def _fmt(val):
+        if val is None:
+            return "-"
+        if isinstance(val, bool):
+            return "true" if val else "false"
+        return str(val)
+
+    def _fmt_delta(item):
+        if "delta_treatment_minus_control" not in item:
+            return "-"
+        d = item["delta_treatment_minus_control"]
+        sign = "+" if d > 0 else ""
+        return f"{sign}{d}"
+
+    lines = [
+        "# AOCI A/B Delivery Comparison (`hosttest-ab-comparison/v1`)",
+        "",
+        f"- Treatment (`With AOCI`): host=`{treat.get('host') or '-'}` model=`{treat.get('model') or '-'}` "
+        f"aligned=`{_fmt(treat.get('governance_aligned'))}` check_ok=`{_fmt(treat.get('check_ok'))}` "
+        f"challenge_passed=`{_fmt(treat.get('overview_challenge_passed'))}`",
+        f"- Control (`Without AOCI`): host=`{ctrl.get('host') or '-'}` model=`{ctrl.get('model') or '-'}`",
+    ]
+    if fair.get("warnings"):
+        lines.append("- Fairness warnings: " + "; ".join(fair["warnings"]))
+    lines.extend([
+        "",
+        "| Metric | Treatment (With AOCI) | Control (Without AOCI) | Delta (T - C) |",
+        "| --- | ---: | ---: | ---: |",
+    ])
+    for name, item in metrics.items():
+        lines.append(
+            f"| `{name}` | {_fmt(item.get('treatment'))} | {_fmt(item.get('control'))} | {_fmt_delta(item)} |"
+        )
+    lines.extend([
+        "",
+        "## Business File Blast-Radius Comparison",
+        "",
+        f"- Shared paths ({len(paths.get('shared') or [])}): "
+        + (", ".join(f"`{p}`" for p in (paths.get("shared") or [])) or "(none)"),
+        f"- Treatment-only paths ({len(paths.get('treatment_only') or [])}): "
+        + (", ".join(f"`{p}`" for p in (paths.get("treatment_only") or [])) or "(none)"),
+        f"- Control-only paths ({len(paths.get('control_only') or [])}): "
+        + (", ".join(f"`{p}`" for p in (paths.get("control_only") or [])) or "(none)"),
+        "",
+    ])
+    return "\n".join(lines)
+
+
 def format_diff_lines(changes):
     """Format diff_from_previous entries for human reading."""
     if not changes:
@@ -3621,9 +4540,9 @@ def build_parser():
     prep = sub.add_parser("prepare", help="Prepare an isolated repo copy, kit, and task sheet.")
     prep.add_argument("--source", required=True, help="Source repository directory.")
     prep.add_argument("--label", required=True, help="Short unique run label ([A-Za-z0-9._-]+, not ending in -kit or '.').")
-    prep.add_argument("--binary", required=True, help="Path to release aoci binary.")
-    prep.add_argument("--readme", required=True, help="Path to accompanying release README.")
-    prep.add_argument("--scenario", required=True, choices=("first-build", "day2"), help="Test scenario.")
+    prep.add_argument("--binary", default=None, help="Path to release aoci binary (required for first-build and day2; omitted for control).")
+    prep.add_argument("--readme", default=None, help="Path to accompanying release README (required for first-build and day2; omitted for control).")
+    prep.add_argument("--scenario", required=True, choices=SUPPORTED_SCENARIOS, help="Test scenario (first-build, day2, or control).")
     prep.add_argument("--work", default="~/aoci-hosttest", help="Work directory (default: ~/aoci-hosttest).")
     prep.add_argument("--locale", default="en-US", choices=("en-US", "zh-CN"), help="Task sheet locale.")
     prep.add_argument(
@@ -3665,16 +4584,21 @@ def build_parser():
         help=f"Per-command timeout in seconds (default: {DEFAULT_COMMAND_TIMEOUT_SECONDS}).",
     )
 
-    col = sub.add_parser("collect", help="Collect measured ledger/CLI facts and reported results.")
+    col = sub.add_parser("collect", help="Collect measured ledger/CLI/git-diff/delivery facts and reported results.")
     col.add_argument("--repo", required=True, help="Path to isolated repository copy.")
     col.add_argument("--report", required=True, help="Path to host markdown report.")
-    col.add_argument("--binary", required=True, help="Path to aoci binary.")
+    col.add_argument("--binary", default=None, help="Path to aoci binary (required unless collecting a control scenario).")
     col.add_argument("--kit", default=None, help="Kit directory containing ledger-baseline.json.")
     col.add_argument("--baseline", default=None, help="Explicit path to ledger-baseline.json.")
     col.add_argument(
         "--no-baseline",
         action="store_true",
         help="Explicitly count full ledger history without requiring ledger-baseline.json.",
+    )
+    col.add_argument(
+        "--control",
+        action="store_true",
+        help="Collect a no-AOCI control run (auto-detected when ledger-baseline.json records scenario=control).",
     )
     col.add_argument("--tmp-dir", default=None, help="Optional parent directory (outside --repo) for disposable verify/check copy.")
     col.add_argument("--previous", default=None, help="Optional previous summary.json to diff against.")
@@ -3688,8 +4612,14 @@ def build_parser():
     col.add_argument(
         "--strict",
         action="store_true",
-        help="Exit non-zero if report parsing fails, mismatches exist, timeouts occur, or verify/check is not aligned/ok.",
+        help="Exit non-zero if report parsing fails, mismatches exist, timeouts occur, or (in AOCI mode) verify/check is not aligned/ok.",
     )
+
+    cmp_ab = sub.add_parser("compare-ab", help="Compare a Treatment (With AOCI) summary against a Control (Without AOCI) summary.")
+    cmp_ab.add_argument("--treatment", required=True, help="Path to Treatment (With AOCI) hosttest-summary/v1 JSON.")
+    cmp_ab.add_argument("--control", required=True, help="Path to Control (Without AOCI) hosttest-summary/v1 JSON.")
+    cmp_ab.add_argument("--out", default=None, help="Optional output path for hosttest-ab-comparison/v1 JSON.")
+    cmp_ab.add_argument("--markdown-out", default=None, help="Optional output path for Markdown comparison table.")
     return parser
 
 
@@ -3775,6 +4705,23 @@ def main(argv=None):
             print(info["starter_prompt"])
             return 0
 
+        if args.command == "compare-ab":
+            comparison = compare_ab_summaries(
+                treatment_path=args.treatment,
+                control_path=args.control,
+                out=args.out,
+                markdown_out=args.markdown_out,
+            )
+            if args.out:
+                print(f"Wrote {AB_COMPARISON_VERSION} to {os.path.abspath(os.path.expanduser(args.out))}")
+                if args.markdown_out:
+                    print(f"Wrote Markdown table to {os.path.abspath(os.path.expanduser(args.markdown_out))}")
+                print("")
+                print(format_ab_markdown(comparison))
+            else:
+                print(json.dumps(comparison, indent=2, ensure_ascii=False))
+            return 0
+
         summary = collect_hosttest(
             repo=args.repo,
             report=args.report,
@@ -3784,6 +4731,7 @@ def main(argv=None):
             kit=args.kit,
             baseline=args.baseline,
             no_baseline=args.no_baseline,
+            control=args.control,
             tmp_dir=args.tmp_dir,
             timeout=args.timeout,
         )
@@ -3791,6 +4739,9 @@ def main(argv=None):
         led = summary["measured"]["ledger"]
         ver = summary["measured"]["verify"]
         chk = summary["measured"]["check"]
+        gdiff = summary["measured"].get("git_diff") or {}
+        deliv = summary["measured"].get("delivery") or {}
+        is_control = bool(summary.get("control_mode"))
         vis_scope_label = (
             "git-visible sensitive-shaped files"
             if summary.get("is_git_repo", True)
@@ -3798,15 +4749,18 @@ def main(argv=None):
         )
         if args.out:
             print(f"Wrote {SUMMARY_VERSION} to {os.path.abspath(os.path.expanduser(args.out))}")
-            bl = led["baseline"]
-            if bl["applied"]:
-                print(
-                    f"Ledger baseline: lines={bl['line_count']} bytes={bl['byte_offset']} "
-                    f"prefix_sha256={bl['prefix_sha256'][:12]} last_ts={bl['last_event_ts'] or '-'} "
-                    f"(new_events={led['total_events']})"
-                )
+            if is_control:
+                print("Mode: control (no-AOCI)")
             else:
-                print(f"Ledger baseline: disabled (--no-baseline, total_events={led['total_events']})")
+                bl = led["baseline"]
+                if bl["applied"]:
+                    print(
+                        f"Ledger baseline: lines={bl['line_count']} bytes={bl['byte_offset']} "
+                        f"prefix_sha256={bl['prefix_sha256'][:12]} last_ts={bl['last_event_ts'] or '-'} "
+                        f"(new_events={led['total_events']})"
+                    )
+                else:
+                    print(f"Ledger baseline: disabled (--no-baseline, total_events={led['total_events']})")
             if summary["visible_sensitive_warnings"]:
                 print(
                     f"WARNING {vis_scope_label} ({len(summary['visible_sensitive_warnings'])}): "
@@ -3814,19 +4768,34 @@ def main(argv=None):
                 )
             if summary["timed_out"]:
                 print("WARNING: one or more aoci CLI commands timed out; partial summary written.")
-            budget_note = ""
-            if ver.get("budget_status") is not None or ver.get("budget_violations_count") is not None:
-                budget_note = (
-                    f" budget={ver.get('budget_status')}/{ver.get('budget_mode')}"
-                    f" violations={ver.get('budget_violations_count')}"
-                    f" c7_s_absent={ver.get('high_importance_s_absent_percent')}%"
+            if not is_control:
+                budget_note = ""
+                if ver.get("budget_status") is not None or ver.get("budget_violations_count") is not None:
+                    budget_note = (
+                        f" budget={ver.get('budget_status')}/{ver.get('budget_mode')}"
+                        f" violations={ver.get('budget_violations_count')}"
+                        f" c7_s_absent={ver.get('high_importance_s_absent_percent')}%"
+                    )
+                print(
+                    f"Measured: verify_aligned={ver.get('governance_aligned')} check_ok={chk.get('ok')} "
+                    f"entries={ver.get('total_entry_count')} volumes={ver.get('volume_count')} "
+                    f"maintain_calls={led.get('maintain_calls')} distinct_batches={led.get('maintain_distinct_batches')} "
+                    f"update_batches={led.get('update_batches')}{budget_note}"
                 )
-            print(
-                f"Measured: verify_aligned={ver['governance_aligned']} check_ok={chk['ok']} "
-                f"entries={ver['total_entry_count']} volumes={ver['volume_count']} "
-                f"maintain_calls={led['maintain_calls']} distinct_batches={led['maintain_distinct_batches']} "
-                f"update_batches={led['update_batches']}{budget_note}"
-            )
+            if gdiff.get("available"):
+                print(
+                    f"Git diff: business_files={gdiff['business_files_changed']} "
+                    f"(+{gdiff['business_lines_added']}/-{gdiff['business_lines_deleted']}) "
+                    f"aoci_files={gdiff['aoci_files_changed']}"
+                )
+            if deliv.get("lead_time_seconds") is not None or deliv.get("build_test_attempts") is not None:
+                print(
+                    f"Delivery: lead_time={deliv.get('lead_time_seconds')}s "
+                    f"first_pass={deliv.get('first_pass_succeeded')} "
+                    f"attempts={deliv.get('build_test_attempts')} "
+                    f"failures={deliv.get('build_test_failures')} "
+                    f"rework_rounds={deliv.get('rework_rounds')}"
+                )
             print(f"Report block: status={rp['status']}" + (f" ({rp['error']})" if rp["error"] else ""))
             if summary["mismatches"]:
                 print(f"Mismatches ({len(summary['mismatches'])}):")
@@ -3852,13 +4821,9 @@ def main(argv=None):
                     print(line, file=sys.stderr)
 
         if args.strict:
-            if (
-                summary["timed_out"]
-                or rp["status"] != "ok"
-                or bool(summary["mismatches"])
-                or ver.get("governance_aligned") is not True
-                or chk.get("ok") is not True
-            ):
+            if summary["timed_out"] or rp["status"] != "ok" or bool(summary["mismatches"]):
+                return 1
+            if not is_control and (ver.get("governance_aligned") is not True or chk.get("ok") is not True):
                 return 1
         return 0
     except (

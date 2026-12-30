@@ -629,8 +629,15 @@ python3 scripts/blackbox/hosttest.py prepare \
   removes `*.backup.*` files, runs structured positive and negative path-leak
   self-checks across all known host config locations, and writes
   `<work>/<label>-kit/ledger-baseline.json` (with `byte_offset`, `line_count`,
-  `prefix_sha256`, `repo_realpath`, `label`, and `prepared_at`). Any failure
+  `prefix_sha256`, `git_head`, `prepared_dirty_digests`, `repo_realpath`,
+  `label`, and `prepared_at`). Any failure
   cleans up newly created staging/targets and preserves prior replaced targets.
+- `--scenario=control` prepares a no-AOCI A/B control group from the same
+  `--source` repository: it clones with `--no-hardlinks`, removes remotes,
+  cleans all AOCI assets and host integration configs, omits `--binary` and
+  `--readme` from `<label>-kit/`, records `scenario=control` and `git_head` in
+  `ledger-baseline.json`, and renders a control task sheet with the same
+  business task and `hosttest-result/v1` delivery reporting schema.
 - `--database-note-file` embeds the caller's plain-text note verbatim and
   automatically adds the rule forbidding printing or writing credentials.
   `--timeout=<seconds>` controls per-command timeouts (default `120`s).
@@ -649,14 +656,25 @@ python3 scripts/blackbox/hosttest.py collect \
 ```
 
 `collect` first verifies there are no symlinks under `.aoci/` or AOCI index
-files and that `--out`, `--tmp-dir`, and the effective temp directory
+files (unless running in control mode) and that `--out`, `--tmp-dir`, and the
+effective temp directory
 (`TMPDIR`/`TEMP`/`TMP` when `--tmp-dir` is omitted) lie outside `--repo`. Unless
 `--no-baseline` is explicitly passed, `collect` requires and validates
 `ledger-baseline.json` (from `--kit`, `--baseline`, or inferred `<label>-kit`):
 missing baseline, negative/invalid offset, invalid or mismatched `repo_realpath`,
 missing or non-numeric `prepared_at_epoch`, missing or mismatched `label`,
 ledger shorter than baseline, prefix SHA-256 mismatch, or a report whose mtime
-predates `prepared_at` by more than 2 seconds all fail closed. It then copies
+predates `prepared_at` by more than 2 seconds all fail closed. On Git
+repositories, `collect` also measures read-only `measured.git_diff` against the
+recorded `git_head` (separating changed business files/lines from AOCI assets
+and excluding pre-existing unchanged dirty files from `prepared_dirty_digests`)
+and rolls up deterministic task-level delivery metrics (`measured.delivery`:
+`lead_time_seconds`, `aoci_overhead_seconds`, `first_pass_succeeded`,
+`build_test_attempts`, `build_test_failures`, `change_fail_rate`,
+`rework_rounds`, and business blast-radius counts). For control runs
+(auto-detected from `ledger-baseline.json` `scenario=control` or passed via
+`--control`), `--binary` is omitted and Ledger/`verify`/`check` are marked
+skipped. For AOCI runs, `collect` copies
 `--repo` using the same git-visible + `.aoci/` rule into a disposable temporary
 directory before invoking `aoci verify --json` and `aoci check --json`, deleting
 the temporary copy afterwards (on CLI timeout, partial results are still written
@@ -666,9 +684,27 @@ deterministic budget summary already returned (`budget_mode`, `budget_status`,
 `e_scale_mismatched`) into `measured.verify` and `diff_from_previous` as
 observational facts without adding extra subprocesses or `--strict` gates. It
 stores `measured` and `reported` separately,
-records any conflict in `mismatches`, prints metric deltas when `--previous` is
+records any conflict in `mismatches` (including contradictory delivery counters
+or reversed timestamps), prints metric deltas when `--previous` is
 supplied, and supports `--strict` to exit non-zero on parse errors, mismatches,
-timeouts, or unaligned verification.
+timeouts, or (in AOCI mode) unaligned verification.
+
+3. **Compare A/B** (`With AOCI` vs `Without AOCI`) objective delivery summaries
+   into `hosttest-ab-comparison/v1` JSON and an optional Markdown table:
+
+```bash
+python3 scripts/blackbox/hosttest.py compare-ab \
+  --treatment=~/aoci-hosttest/summary-with-aoci.json \
+  --control=~/aoci-hosttest/summary-without-aoci.json \
+  --out=~/aoci-hosttest/ab-comparison.json \
+  --markdown-out=~/aoci-hosttest/ab-comparison.md
+```
+
+`compare-ab` checks fairness metadata (flagging host/model differences or
+unresolved mismatches), computes numeric deltas (`Treatment - Control`) across
+lead time, AOCI overhead, build/test attempts, failures, change fail rate,
+rework rounds, interventions, and Git diff blast radius, and partitions changed
+business file paths into `shared`, `treatment_only`, and `control_only`.
 
 ### Known limitations
 
