@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-21T20:00:33Z",
-  "updated_at": "2026-12-30T10:12:18Z",
+  "updated_at": "2026-12-30T15:38:21Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -107,15 +107,15 @@
     },
     "README.md": {
       "role": "index",
-      "sha256": "bd38781db41ea6a84a19242ec2feb386db76e2ca52982a91cc0286d95ae43212",
-      "size": 83468,
-      "normalized_sha256": "bd38781db41ea6a84a19242ec2feb386db76e2ca52982a91cc0286d95ae43212"
+      "sha256": "5d203000c258810ac37993da895e86881a4e55bd336ca48612114deb921e7173",
+      "size": 83565,
+      "normalized_sha256": "5d203000c258810ac37993da895e86881a4e55bd336ca48612114deb921e7173"
     },
     "README.zh-CN.md": {
       "role": "index",
-      "sha256": "0db453e3d8f97c57e694b7b6a19b2dc491daa75516f2b3a8c32f600400755e8f",
-      "size": 75001,
-      "normalized_sha256": "0db453e3d8f97c57e694b7b6a19b2dc491daa75516f2b3a8c32f600400755e8f"
+      "sha256": "96f0411ec7dcee9a33acf0da82cd212c7a49e24e2726a11d7c9cb4e577add5a3",
+      "size": 75094,
+      "normalized_sha256": "96f0411ec7dcee9a33acf0da82cd212c7a49e24e2726a11d7c9cb4e577add5a3"
     },
     "SECURITY.md": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "4e8205bb0d769a8bd6ce0fe6bebaa4d3522ade34f82ef38cc3119be526eb7e9d",
-      "size": 248511,
-      "normalized_sha256": "4e8205bb0d769a8bd6ce0fe6bebaa4d3522ade34f82ef38cc3119be526eb7e9d"
+      "sha256": "6029c75ba39cb1806be543b88eb277876509c442584dd1b912f38f511cfcceb9",
+      "size": 249332,
+      "normalized_sha256": "6029c75ba39cb1806be543b88eb277876509c442584dd1b912f38f511cfcceb9"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -212,6 +212,18 @@
       "sha256": "72a7ef06758c2954faab4162a5d76f3c362dde50196719bdba6e5cc6880324ae",
       "size": 33816,
       "normalized_sha256": "72a7ef06758c2954faab4162a5d76f3c362dde50196719bdba6e5cc6880324ae"
+    },
+    "docs/dora-delivery-benchmark.md": {
+      "role": "index",
+      "sha256": "178ef2f8d163f39a884d210516f06cb0a3b777113e31c6d0f51e1f1901b50b1e",
+      "size": 14059,
+      "normalized_sha256": "178ef2f8d163f39a884d210516f06cb0a3b777113e31c6d0f51e1f1901b50b1e"
+    },
+    "docs/dora-delivery-benchmark.zh-CN.md": {
+      "role": "index",
+      "sha256": "f5edb31bb6801692b8d265a7ed30e9610d4c325712c671a9b6aa0f131dd819ca",
+      "size": 15043,
+      "normalized_sha256": "f5edb31bb6801692b8d265a7ed30e9610d4c325712c671a9b6aa0f131dd819ca"
     },
     "docs/engine-library.md": {
       "role": "index",

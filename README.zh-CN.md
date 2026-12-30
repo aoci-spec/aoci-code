@@ -937,7 +937,7 @@ aoci --repo . index agent guide --agent codex --json
 | Database | [Database Evidence](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/database-evidence.md) · [Database Cognition Authoring](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/database-cognition-authoring.md) |
 | 生命周期 | [Getting Started](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/getting-started.md) · [Upgrade](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/upgrading.md) · [Cognition Refresh](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/cognition-refresh.md) |
 | 格式与协议 | [Index Format](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/spec/public/aoci-index-format-v1.txt) · [Cognition Volumes Spec](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/spec/public/aoci-cognition-volumes-v1.txt) · [Object FRAS v2](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/spec/public/aoci-object-fras-v2.txt) |
-| 研究与发布 | [Supply Chain](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/supply-chain.md) |
+| 研究与发布 | [Supply Chain](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/supply-chain.md) · `docs/dora-delivery-benchmark.zh-CN.md`（仓库树内 DORA 交付基线与 A/B 实测） |
 
 > 上述文档和公开合同链接固定到 `v0.2.6`，因此即使从不包含 `docs/` 和
 > `spec/public/` 的 Release archive 中阅读本 README，链接仍然有效。

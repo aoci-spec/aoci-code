@@ -979,7 +979,7 @@ No. The current capability is a narrow relation projection, not an independent g
 | Database | [Database Evidence](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/database-evidence.md) · [Database Cognition Authoring](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/database-cognition-authoring.md) |
 | Lifecycle | [Getting Started](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/getting-started.md) · [Upgrade](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/upgrading.md) · [Cognition Refresh](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/cognition-refresh.md) |
 | Formats and protocols | [Index Format](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/spec/public/aoci-index-format-v1.txt) · [Cognition Volumes Spec](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/spec/public/aoci-cognition-volumes-v1.txt) · [Object FRAS v2](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/spec/public/aoci-object-fras-v2.txt) |
-| Research and release | [Supply Chain](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/supply-chain.md) |
+| Research and release | [Supply Chain](https://github.com/aoci-spec/aoci-code/blob/v0.2.6/docs/supply-chain.md) · `docs/dora-delivery-benchmark.md` (DORA delivery baseline & A/B benchmark in repository tree) |
 
 > Documentation and public-contract links are pinned to `v0.2.6` so they
 > remain valid when this README is read from a binary Release archive, which
