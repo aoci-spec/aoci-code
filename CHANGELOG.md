@@ -2,6 +2,17 @@
 
 All notable public changes to AOCI-CODE will be documented in this file.
 
+## v0.2.7
+
+- Updated dependencies and resolved a reachable vulnerability in the MongoDB driver closure:
+  - Bumped `go.mongodb.org/mongo-driver/v2` to `v2.11.0` and `golang.org/x/net` to `v0.64.0` (#283), addressing `GO-2026-7051` and updating `THIRD-PARTY-NOTICES`, `docs/supply-chain.md`, and `examples/engine-embed`.
+- Fixed MCP batch recovery, CLI flag parsing, and error-formatting edge cases:
+  - Unified `cognition_optimization` completion checks through `resolveBatchRecovery` so reapplying an optimization after a completed revert succeeds instead of returning `write_conflict`, and prioritized active hashed recovery keys ahead of archived v4 Code receipts so an older archive never shadows a newer interrupted write (#286, #287).
+  - Updated command-group preflight checks to parse effective boolean `--help` flags read-only via `pflag` without mutating Cobra state (#284), and avoided double-quoting unknown command names in localized Cobra parse errors (#285).
+- Improved authoring/CLI UX, host documentation, and delivery benchmark tooling:
+  - Added localized CLI parse error messages (`en-US`/`zh-CN`), embedded the compact `probe_answers` JSON template in `probe.answer_instructions`, added bare-filename repair guidance for Code Entries containing a directory prefix, preserved `--agent qoder` / `--agent pi` in `init` Guide hints, and clarified Qoder/WSL integration, `database verify` exit codes, post-maintenance `cognition_state=uncertain`, and parallel subagent `include_instructions` usage.
+  - Added native `--host=qoder`, full-chain vs L5 delta chunk accounting, `--scenario=control`, read-only `git_diff` and task-level DORA delivery metrics, and `compare-ab` to `scripts/blackbox/hosttest.py`, along with the bilingual DORA delivery baseline and A/B benchmark documentation (`docs/dora-delivery-benchmark.md`, `docs/dora-delivery-benchmark.zh-CN.md`).
+
 ## v0.2.6
 
 - Decoupled the embeddable `engine` library from online database drivers and process-wide Locale mutation:
