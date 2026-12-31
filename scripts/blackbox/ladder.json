@@ -121,9 +121,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.5",
-    "date": "2026-12-22",
-    "evidence": "mcp_lifecycle.py --suites mongodb passed 20 PASS / 0 FAIL against both MongoDB 8.0.38 (disposable Docker) and MongoDB 7.0.48 (AOCI_TEST_MONGODB_ADMIN_URI)"
+    "version": "v0.2.7",
+    "date": "2026-12-31",
+    "evidence": "full-confidence run 53010563723: MongoDB catalog (7.0) and MongoDB catalog (8.0) passed on 1985e59"
    }
   },
   {
@@ -137,9 +137,9 @@
    ],
    "runs_in": [],
    "last_verified": {
-    "version": "v0.2.6",
-    "date": "2026-12-23",
-    "evidence": ".aoci/dev-tools/gates-026/upgrade-axis-released.log: RESULT 160 passed, 0 failed against released v0.2.5 and v0.2.6"
+    "version": "v0.2.7",
+    "date": "2026-12-31",
+    "evidence": ".aoci/dev-tools/gates-027/upgrade-axis-released.log: released build/aoci v0.2.7 over v0.2.6,v0.2.7 passed 160/0"
    }
   },
   {
@@ -354,9 +354,9 @@
     "full-confidence.yml"
    ],
    "last_verified": {
-    "version": "v0.2.0-82-g7aa8c34",
-    "date": "2026-12-19",
-    "evidence": "CI full-confidence 50329398328 at 7aa8c34: native-lifecycle macos-15 (5m6s), macos-15-intel (11m4s), windows-latest (14m18s) all success"
+    "version": "v0.2.7",
+    "date": "2026-12-31",
+    "evidence": "full-confidence run 53010563723: native-lifecycle passed on windows-latest, macos-15, and macos-15-intel on 1985e59"
    }
   },
   {
