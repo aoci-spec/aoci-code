@@ -264,7 +264,11 @@ class of drift gets a model review instead of rotting silently.
 The pass orders its review candidates deterministically: Entries over their
 C-band maximum first, then Entries over their target, then Entries at C7 or
 above whose S is `-`, then Entries whose E scale letter contradicts the
-source line count, then the rest by C and size. Each candidate names its
+source line count, then the rest by C and size. Pass
+`filter="escale_mismatch"` with `intent=cognition_optimization` (mutually
+exclusive with `object_refs`) to restrict selection strictly to aligned Code
+Entries whose E scale letter contradicts their source line count; the
+`selection_filter` is retained on the checkpoint, status, and Ledger events. Each candidate names its
 `selection_reason` (`c_band_target_overage`, `s_absent_high_importance`,
 `e_scale_mismatch`, `explicit_object_ref`, or `c_importance_and_entry_cost`). An empty S on a
 high-importance Entry is a review signal read off the Entry, not a verdict:
@@ -527,9 +531,13 @@ and `confirm_request`, the call that confirms it: the batch's own
 acknowledge` transaction over exactly the listed bytes; a digest the current list no
 longer has writes nothing and returns the current listing: the Maintain intent
 answers `stale`, and the batch answers `repair_required`
-(`observe_review_stale`) with `observe_review_current`. A
-list too long to show in full carries no confirmation and goes through the
-terminal route. See `managed-scope-and-budget.md`.
+(`observe_review_stale`) with `observe_review_current`. A list longer than one MCP page shows its leading page with `truncated=true`,
+`offset`, `has_more`, `next_offset`, and `next_page_request` (no
+`confirm_request` yet): the Host can page through the remaining items read-only
+via `aoci_maintain` (`intent=observe_review`, `observe_review: {review_digest,
+offset}`) and confirm the complete list once all pages for that `review_digest`
+have been viewed in the same MCP session, or confirm from a terminal with
+`aoci scope acknowledge`. See `managed-scope-and-budget.md`.
 
 The current repair path closes an ownership-conflicting Entry,
 which is one of those governed orphans. Ordinary

@@ -27,6 +27,7 @@ type State struct {
 	ActivePolicyIdentity  string                          `json:"active_policy_identity,omitempty"`
 	DesiredBudgetIdentity string                          `json:"desired_budget_identity,omitempty"`
 	ActiveBudgetIdentity  string                          `json:"active_budget_identity,omitempty"`
+	PolicyDiff            *PolicyDiff                     `json:"policy_diff,omitempty"`
 	Evaluation            *managedscope.Evaluation        `json:"evaluation,omitempty"`
 	Snapshot              map[string]baseline.Fingerprint `json:"-"`
 	Baseline              *baseline.Baseline              `json:"-"`
@@ -84,6 +85,12 @@ func LoadFromBaseline(root string, cfg *config.Config, value *baseline.Baseline)
 	state.BudgetAligned = exists && (state.ActiveBudgetIdentity == "" || state.ActiveBudgetIdentity == state.DesiredBudgetIdentity)
 	state.ScopeChangeRequired = !state.PolicyAligned || !state.BudgetAligned
 	if state.ScopeChangeRequired {
+		if exists {
+			state.PolicyDiff = BuildPolicyDiff(cfg, value,
+				state.DesiredPolicyIdentity, state.ActivePolicyIdentity,
+				state.DesiredBudgetIdentity, state.ActiveBudgetIdentity,
+				curationExclude)
+		}
 		return state, nil
 	}
 	approved := len(cfg.SafeInventoryHighRiskOptIn) == 0 || value.ManagedScope.HighRiskApprovalDigest != ""

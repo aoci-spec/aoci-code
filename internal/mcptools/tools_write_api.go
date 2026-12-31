@@ -825,7 +825,7 @@ func handleMCPUpdateBatchReviewed(
 	}
 	if fail == nil && observeRequest != nil {
 		var blocked *autoResult
-		_, blocked, fail = inspectObserveReviewForBatch(root, mcpServiceVersion, observeRequest, false)
+		_, blocked, fail = inspectObserveReviewForBatchSession(root, mcpServiceVersion, observeRequest, false, refreshSession, owner)
 		if blocked != nil {
 			return textResult(renderAutoResult(*blocked))
 		}
@@ -1001,7 +1001,7 @@ func handleMCPUpdateBatchReviewed(
 				Findings:            machineFindings{genericMachineFinding("cognition_optimization_recovery_cleanup_failed", cleanupErr.Error())},
 				NextAction:          "retry_same_cognition_optimization_batch",
 				Optimization: &cognitionOptimizationStatus{Version: cognitionOptimizationVersion,
-					OptimizationID: checkpoint.OptimizationID, State: "recovery_cleanup_required",
+					OptimizationID: checkpoint.OptimizationID, SelectionFilter: checkpoint.SelectionFilter, State: "recovery_cleanup_required",
 					CurrentBatchID: checkpoint.CurrentBatchID,
 					TotalTargets:   checkpoint.ReviewedCount + len(checkpoint.RemainingObjectRefs), Included: len(input),
 					Reviewed: checkpoint.ReviewedCount, NoChange: checkpoint.NoChangeCount, Replaced: checkpoint.ReplacedCount,
@@ -1013,7 +1013,7 @@ func handleMCPUpdateBatchReviewed(
 	var reviewBlocked *autoResult
 	var reviewFail *Fail
 	if observeRequest != nil {
-		review, reviewBlocked, reviewFail = inspectObserveReviewForBatch(root, mcpServiceVersion, observeRequest, true)
+		review, reviewBlocked, reviewFail = inspectObserveReviewForBatchSession(root, mcpServiceVersion, observeRequest, true, refreshSession, owner)
 	}
 	reviewWrote := (review != nil && review.Status == machinecontract.ObserveReviewStatusAcknowledged) ||
 		(reviewFail != nil && reviewFail.FormalWritesStarted)
@@ -1093,7 +1093,7 @@ func handleMCPUpdateBatchReviewed(
 			NextAction:   nextAction,
 			NextCommands: nextCommands,
 			Optimization: &cognitionOptimizationStatus{Version: cognitionOptimizationVersion,
-				OptimizationID: checkpoint.OptimizationID, State: "checkpoint_recovery_required",
+				OptimizationID: checkpoint.OptimizationID, SelectionFilter: checkpoint.SelectionFilter, State: "checkpoint_recovery_required",
 				CurrentBatchID: checkpoint.CurrentBatchID,
 				TotalTargets:   checkpoint.ReviewedCount + len(checkpoint.RemainingObjectRefs), Included: len(input),
 				Reviewed: checkpoint.ReviewedCount, NoChange: checkpoint.NoChangeCount, Replaced: checkpoint.ReplacedCount,

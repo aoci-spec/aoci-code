@@ -193,6 +193,7 @@ type Event struct {
 	NextAction          string `json:"next_action,omitempty"`
 	FormalWritesStarted *bool  `json:"formal_writes_started,omitempty"`
 	BatchID             string `json:"batch_id,omitempty"`
+	SelectionFilter     string `json:"selection_filter,omitempty"`
 	CheckPassed         *bool  `json:"check_passed,omitempty"`
 
 	// Entries post-write recovery and supersession proof.

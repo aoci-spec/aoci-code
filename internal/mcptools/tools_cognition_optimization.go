@@ -45,6 +45,7 @@ type cognitionOptimizationCost struct {
 type cognitionOptimizationStatus struct {
 	Version              string `json:"version"`
 	OptimizationID       string `json:"optimization_id,omitempty"`
+	SelectionFilter      string `json:"selection_filter,omitempty"`
 	State                string `json:"state"`
 	CurrentBatchID       string `json:"current_batch_id,omitempty"`
 	TotalTargets         int    `json:"total_targets"`
@@ -78,6 +79,18 @@ func handleCognitionOptimizationMaintain(
 	if !facts.Code.Enabled || loaded.set.Volumes[cognition.ScopeCode] == nil {
 		return failResult(&Fail{Code: errCandidateInvalid, Msg: "cognition_optimization_code_volume_absent"})
 	}
+	requestedFilter := ""
+	switch strings.TrimSpace(input.Filter) {
+	case "", machinecontract.OptimizationFilterAll:
+		requestedFilter = ""
+	case machinecontract.OptimizationFilterEScaleMismatch:
+		requestedFilter = machinecontract.OptimizationFilterEScaleMismatch
+	default:
+		return failResult(&Fail{Code: errBadArgs, Msg: "cognition_optimization_filter_invalid"})
+	}
+	if input.Filter != "" && len(input.ObjectRefs) != 0 {
+		return failResult(&Fail{Code: errBadArgs, Msg: "cognition_optimization_filter_with_object_refs_unsupported"})
+	}
 	// Preserve v0.2.0 behavior on v1 repositories (including v1 observe): any
 	// budget violation refuses cognition_optimization. Only v2 observe opens
 	// cognition_optimization for compressing pre-existing over-limit entries
@@ -91,10 +104,11 @@ func handleCognitionOptimizationMaintain(
 	stored, loadErr := cognitionoptimization.Load(root)
 	switch {
 	case loadErr == nil && !stored.Checkpoint.Completed:
-		// object_refs while a pass is open name what to review now: the open
-		// pass is dropped, no Entry changes, and the answer says how much of
-		// it was left. Nobody is made to submit "unchanged" for Entries it
-		// never read just to close a pass it no longer wants (scipy, C4).
+		// object_refs or a different explicit filter while a pass is open name
+		// what to review now: the open pass is dropped, no Entry changes, and
+		// the answer says how much of it was left. Nobody is made to submit
+		// "unchanged" for Entries it never read just to close a pass it no
+		// longer wants (scipy, C4).
 	case loadErr == nil && stored.Checkpoint.Completed:
 		// A completed checkpoint is only a local anti-duplication boundary for
 		// the preceding request. A later explicit intent deliberately starts a
@@ -109,7 +123,8 @@ func handleCognitionOptimizationMaintain(
 	var checkpoint cognitionoptimization.Checkpoint
 	delivered := false
 	open := loadErr == nil && !stored.Checkpoint.Completed
-	resuming := open && len(input.ObjectRefs) == 0
+	filterSwitchesPass := open && input.Filter != "" && requestedFilter != stored.Checkpoint.SelectionFilter
+	resuming := open && len(input.ObjectRefs) == 0 && !filterSwitchesPass
 	replacedOpen := 0
 	if resuming {
 		checkpoint = stored.Checkpoint
@@ -124,19 +139,20 @@ func handleCognitionOptimizationMaintain(
 		if open {
 			replacedOpen = len(stored.Checkpoint.RemainingObjectRefs)
 		}
-		selection, err = selectOptimizationTargets(root, loaded, input.ObjectRefs)
+		selection, err = selectOptimizationTargets(root, loaded, input.ObjectRefs, requestedFilter)
 		if err == nil && selection.TotalTargets > 0 {
 			refs := optimizationSelectionRefs(selection)
 			checkpoint.OptimizationID, err = cognitionOptimizationID(loaded, facts, refs)
 			checkpoint.RemainingObjectRefs = refs
 			checkpoint.ExplicitObjectRefs = len(input.ObjectRefs) != 0
+			checkpoint.SelectionFilter = requestedFilter
 		}
 	}
 	if err != nil {
 		return failResult(&Fail{Code: errCandidateInvalid, Msg: "cognition_optimization_plan_invalid: " + err.Error()})
 	}
 	if selection.TotalTargets == 0 {
-		return renderEmptyCognitionOptimization(root, serviceVersion, loaded, facts, start)
+		return renderEmptyCognitionOptimization(root, serviceVersion, loaded, facts, requestedFilter, start)
 	}
 
 	var result volumeMaintainResult
@@ -189,7 +205,7 @@ func handleCognitionOptimizationMaintain(
 		}
 		create := cognitionoptimization.CreateInput{OptimizationID: checkpoint.OptimizationID,
 			CurrentBatchID: checkpoint.CurrentBatchID, RemainingObjectRefs: checkpoint.RemainingObjectRefs,
-			ExplicitObjectRefs: checkpoint.ExplicitObjectRefs}
+			ExplicitObjectRefs: checkpoint.ExplicitObjectRefs, SelectionFilter: checkpoint.SelectionFilter}
 		switch {
 		case resuming && stored.Checkpoint.CurrentBatchID != "":
 			// A stale receipt can be replaced over the same ordered prefix.
@@ -219,6 +235,9 @@ func handleCognitionOptimizationMaintain(
 	if result.CodePlan != nil {
 		event.BatchID = result.CodePlan.BatchID
 	}
+	if result.Optimization != nil {
+		event.SelectionFilter = result.Optimization.SelectionFilter
+	}
 	ledger.Append(root, loaded.cfg.LedgerEnabled, event)
 	return response
 }
@@ -247,7 +266,7 @@ func optimizationMaintainResult(root, serviceVersion string, input maintainIn, l
 		if issued == nil {
 			return volumeMaintainResult{}, fmt.Errorf("cognition_optimization_candidate_identity_missing")
 		}
-		item := optimizationMaintainCandidate(candidate, *issued, explicit)
+		item := optimizationMaintainCandidate(candidate, *issued, explicit, checkpoint.SelectionFilter)
 		fillVolumeCandidateScale(root, thresholds, &item)
 		result.Candidates = append(result.Candidates, item)
 	}
@@ -282,7 +301,7 @@ func optimizationMaintainResult(root, serviceVersion string, input maintainIn, l
 	return result, nil
 }
 
-func renderEmptyCognitionOptimization(root, serviceVersion string, loaded *cognitionRepoCtx, facts *volumegovernance.Facts, start time.Time) *mcp.CallToolResult {
+func renderEmptyCognitionOptimization(root, serviceVersion string, loaded *cognitionRepoCtx, facts *volumegovernance.Facts, selectionFilter string, start time.Time) *mcp.CallToolResult {
 	result := volumeMaintainResult{
 		Version: 1, Status: autoStatusApplied, Result: volumegovernance.ResultAligned, Aligned: true,
 		AffectedDomains: []string{}, Candidates: []volumeMaintainCandidate{}, OrphanRemovals: []string{},
@@ -290,18 +309,18 @@ func renderEmptyCognitionOptimization(root, serviceVersion string, loaded *cogni
 		Governance: &volumegovernance.TransportFacts{Facts: facts}, Receipt: newVolumeCognitionReceipt(root, serviceVersion, loaded.set, mustVolumeScope(loaded.set)),
 		Metrics:           autoMetrics{AOCIToolCalls: 1, DeterministicMs: elapsedMilliseconds(start)},
 		SemanticGenerated: false, NetworkAccessed: false, NextAction: "none",
-		Optimization: &cognitionOptimizationStatus{Version: cognitionOptimizationVersion, State: "complete"},
+		Optimization: &cognitionOptimizationStatus{Version: cognitionOptimizationVersion, SelectionFilter: selectionFilter, State: "complete"},
 	}
 	return renderMaintainTransport(result, loaded.cfg, nil)
 }
 
-func selectOptimizationTargets(root string, loaded *cognitionRepoCtx, objectRefs []string) (cognitionoptimization.Selection, error) {
+func selectOptimizationTargets(root string, loaded *cognitionRepoCtx, objectRefs []string, filter string) (cognitionoptimization.Selection, error) {
 	entries, err := optimizationAlignedEntries(root, optimizationEScaleThresholds(loaded.set), loaded.set.Volumes[cognition.ScopeCode], objectRefs)
 	if err != nil {
 		return cognitionoptimization.Selection{}, err
 	}
 	return cognitionoptimization.Select(entries, loaded.cfg.EffectiveCognitionBudget(), cognitionoptimization.SelectOptions{
-		ObjectRefs: objectRefs, MaxEntries: codeBatchLimit(loaded.cfg),
+		ObjectRefs: objectRefs, Filter: filter, MaxEntries: codeBatchLimit(loaded.cfg),
 		SQuota: index.ExtractSQuotaThresholds(string(loaded.set.Meta.Raw)),
 	})
 }
@@ -468,7 +487,7 @@ func optimizationBatchReviewsSAbsent(candidates []volumeMaintainCandidate) bool 
 	return false
 }
 
-func optimizationMaintainCandidate(measured cognitionoptimization.Candidate, issued codebatch.Candidate, explicit bool) volumeMaintainCandidate {
+func optimizationMaintainCandidate(measured cognitionoptimization.Candidate, issued codebatch.Candidate, explicit bool, selectionFilter string) volumeMaintainCandidate {
 	reason := "c_importance_and_entry_cost"
 	if measured.EScaleMismatchFact {
 		reason = optimizationReasonEScaleMismatch
@@ -481,6 +500,9 @@ func optimizationMaintainCandidate(measured cognitionoptimization.Candidate, iss
 	}
 	if measured.MaxOverageTokens > 0 {
 		reason = "c_band_max_overage"
+	}
+	if selectionFilter == machinecontract.OptimizationFilterEScaleMismatch {
+		reason = optimizationReasonEScaleMismatch
 	}
 	if explicit {
 		reason = "explicit_object_ref"
@@ -566,7 +588,7 @@ func optimizationStatus(checkpoint cognitionoptimization.Checkpoint, included in
 		remainingAfterBatch = 0
 	}
 	return &cognitionOptimizationStatus{Version: cognitionOptimizationVersion,
-		OptimizationID: checkpoint.OptimizationID, State: state, CurrentBatchID: checkpoint.CurrentBatchID,
+		OptimizationID: checkpoint.OptimizationID, SelectionFilter: checkpoint.SelectionFilter, State: state, CurrentBatchID: checkpoint.CurrentBatchID,
 		TotalTargets: checkpoint.ReviewedCount + len(checkpoint.RemainingObjectRefs), Included: included,
 		Reviewed: checkpoint.ReviewedCount, NoChange: checkpoint.NoChangeCount, Replaced: checkpoint.ReplacedCount,
 		Remaining: remainingAfterBatch, ContinuationRequired: remainingAfterBatch > 0}
@@ -791,7 +813,7 @@ func advanceCognitionOptimizationUpdate(root string, current *cognitionOptimizat
 		state = "complete"
 	}
 	return &cognitionOptimizationStatus{Version: cognitionOptimizationVersion,
-		OptimizationID: checkpoint.OptimizationID, State: state, CurrentBatchID: checkpoint.CurrentBatchID,
+		OptimizationID: checkpoint.OptimizationID, SelectionFilter: checkpoint.SelectionFilter, State: state, CurrentBatchID: checkpoint.CurrentBatchID,
 		TotalTargets: checkpoint.ReviewedCount + len(checkpoint.RemainingObjectRefs), Included: current.Reviewed,
 		Reviewed: checkpoint.ReviewedCount, NoChange: checkpoint.NoChangeCount, Replaced: checkpoint.ReplacedCount,
 		Remaining: len(checkpoint.RemainingObjectRefs), ContinuationRequired: len(checkpoint.RemainingObjectRefs) > 0}, nil

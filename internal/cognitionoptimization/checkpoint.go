@@ -14,6 +14,7 @@ import (
 
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/jsonstrict"
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
 
 const CheckpointVersion = "cognition-optimization-checkpoint/v1"
@@ -48,6 +49,10 @@ type Checkpoint struct {
 	// so a batch delivered again reports the reason it was issued with
 	// (explicit_object_ref) instead of the selector's default (#168).
 	ExplicitObjectRefs bool `json:"explicit_object_refs,omitempty"`
+	// SelectionFilter records a non-default selector filter (such as
+	// "escale_mismatch") so resumed batches keep their selection reason and
+	// Ledger attribution (#258).
+	SelectionFilter string `json:"selection_filter,omitempty"`
 }
 
 // StoredCheckpoint carries the exact file digest required by Advance CAS.
@@ -61,6 +66,7 @@ type CreateInput struct {
 	CurrentBatchID      string
 	RemainingObjectRefs []string
 	ExplicitObjectRefs  bool
+	SelectionFilter     string
 }
 
 // AdvanceInput completes exactly the checkpoint's current batch. The reviewed
@@ -95,6 +101,7 @@ func Create(root string, input CreateInput) (StoredCheckpoint, error) {
 		CurrentBatchID:      input.CurrentBatchID,
 		RemainingObjectRefs: append([]string{}, input.RemainingObjectRefs...),
 		ExplicitObjectRefs:  input.ExplicitObjectRefs,
+		SelectionFilter:     input.SelectionFilter,
 	}
 	if err := validateCheckpoint(checkpoint); err != nil {
 		return StoredCheckpoint{}, err
@@ -236,7 +243,7 @@ func ReplaceOpen(root, expectedSHA256 string, input CreateInput) (StoredCheckpoi
 	}
 	replacement := Checkpoint{Version: CheckpointVersion, OptimizationID: input.OptimizationID,
 		CurrentBatchID: input.CurrentBatchID, RemainingObjectRefs: append([]string{}, input.RemainingObjectRefs...),
-		ExplicitObjectRefs: input.ExplicitObjectRefs}
+		ExplicitObjectRefs: input.ExplicitObjectRefs, SelectionFilter: input.SelectionFilter}
 	if err := validateCheckpoint(replacement); err != nil {
 		return StoredCheckpoint{}, err
 	}
@@ -256,7 +263,7 @@ func RestartCompleted(root, expectedSHA256 string, input CreateInput) (StoredChe
 	}
 	replacement := Checkpoint{Version: CheckpointVersion, OptimizationID: input.OptimizationID,
 		CurrentBatchID: input.CurrentBatchID, RemainingObjectRefs: append([]string{}, input.RemainingObjectRefs...),
-		ExplicitObjectRefs: input.ExplicitObjectRefs}
+		ExplicitObjectRefs: input.ExplicitObjectRefs, SelectionFilter: input.SelectionFilter}
 	if err := validateCheckpoint(replacement); err != nil {
 		return StoredCheckpoint{}, err
 	}
@@ -294,6 +301,12 @@ func encodeCheckpoint(checkpoint Checkpoint) ([]byte, error) {
 func validateCheckpoint(checkpoint Checkpoint) error {
 	if checkpoint.Version != CheckpointVersion || !validSHA256(checkpoint.OptimizationID) {
 		return fmt.Errorf("%w: version or optimization identity", ErrCheckpointInvalid)
+	}
+	if checkpoint.SelectionFilter != "" && checkpoint.SelectionFilter != machinecontract.OptimizationFilterEScaleMismatch {
+		return fmt.Errorf("%w: selection_filter %q", ErrCheckpointInvalid, checkpoint.SelectionFilter)
+	}
+	if checkpoint.ExplicitObjectRefs && checkpoint.SelectionFilter != "" {
+		return fmt.Errorf("%w: explicit_object_refs cannot combine with selection_filter", ErrCheckpointInvalid)
 	}
 	if checkpoint.ReviewedCount < 0 || checkpoint.NoChangeCount < 0 || checkpoint.ReplacedCount < 0 ||
 		checkpoint.CompletedCount < 0 || checkpoint.ReviewedCount != checkpoint.NoChangeCount+checkpoint.ReplacedCount ||

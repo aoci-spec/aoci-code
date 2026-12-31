@@ -24,6 +24,7 @@ type maintainIn struct {
 	Scope           string                `json:"scope,omitempty"`
 	Intent          string                `json:"intent,omitempty"`
 	ObjectRefs      []string              `json:"object_refs,omitempty"`
+	Filter          string                `json:"filter,omitempty"`
 	ApprovalRequest *humanApprovalRequest `json:"approval_request,omitempty"`
 	ObserveReview   *observeReviewRequest `json:"observe_review,omitempty"`
 	// IncludeInstructions asks for the complete authoring contract on this
@@ -120,13 +121,17 @@ func databaseMaintainPayload(result databaseMaintainResult, budget int) (databas
 }
 
 func handleMaintainInput(root, mcpServiceVersion string, input maintainIn, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
+	return handleMaintainInputFor(root, mcpServiceVersion, input, refreshSession, volumeDeliveryOwner{direct: "direct"})
+}
+
+func handleMaintainInputFor(root, mcpServiceVersion string, input maintainIn, refreshSession *cognitionRefreshSession, owner volumeDeliveryOwner) *mcp.CallToolResult {
 	var rolled rootOverviewProgress
-	return withRootOverviewProgress(maintainInput(root, mcpServiceVersion, input, refreshSession, &rolled), rolled)
+	return withRootOverviewProgress(maintainInput(root, mcpServiceVersion, input, refreshSession, owner, &rolled), rolled)
 }
 
 // maintainInput is the Maintain request proper; rolled reports a Root
 // overview write this call rolled forward before it answered.
-func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSession *cognitionRefreshSession, rolled *rootOverviewProgress) *mcp.CallToolResult {
+func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSession *cognitionRefreshSession, owner volumeDeliveryOwner, rolled *rootOverviewProgress) *mcp.CallToolResult {
 	// human_approval opens a host dialog, so it is served where the MCP
 	// session is in hand (registerMaintainTool); reaching here means there is
 	// no session to ask through.
@@ -137,7 +142,7 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_approval_request_requires_human_approval"})
 	}
 	if input.Intent == machinecontract.MaintainIntentObserveReview {
-		return handleObserveReview(root, input)
+		return handleObserveReviewFor(root, input, refreshSession, owner)
 	}
 	if input.ObserveReview != nil {
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_observe_review_requires_observe_review_intent"})
@@ -168,6 +173,9 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 	if len(input.ObjectRefs) != 0 {
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_object_refs_require_cognition_optimization"})
 	}
+	if input.Filter != "" {
+		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_filter_requires_cognition_optimization"})
+	}
 	if input.BatchID != "" {
 		if input.Scope != "" {
 			return failResult(&Fail{Code: errBadArgs, Msg: "maintain_batch_id_takes_no_scope"})
@@ -189,7 +197,7 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 					return failResult(fail)
 				}
 			}
-			return handleVolumeMaintain(root, mcpServiceVersion, input.Scope, input.IncludeInstructions, loaded, refreshSession)
+			return handleVolumeMaintainFor(root, mcpServiceVersion, input.Scope, input.IncludeInstructions, loaded, refreshSession, owner)
 		case cognition.ScopeDatabase:
 			return handleDatabaseMaintainWithSession(root, mcpServiceVersion, input.Scope, refreshSession)
 		default:

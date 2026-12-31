@@ -82,6 +82,12 @@ type cognitionRefreshSession struct {
 	// body holds no base and passed no probe (overview_delta_v1.go).
 	deltaBases  map[volumeDeliveryOwner]*overviewDeltaBase
 	probePasses map[volumeDeliveryOwner]probePass
+	// observeReviewPages remembers, per Host session and pending observe
+	// review_digest, which item indices have been delivered across pages so a
+	// Host can review and confirm lists larger than observeReviewListLimit
+	// without ever confirming unseen items (#239).
+	observeReviewPages     map[observeReviewPageKey]*observeReviewPageCoverage
+	observeReviewPageOrder []observeReviewPageKey
 }
 
 // probePass is one Host session's passing probe: the index identity and the

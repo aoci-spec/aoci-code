@@ -143,7 +143,7 @@ func TestMCPMaintainOptimizationInputSchemaIsAdditive(t *testing.T) {
 			t.Fatal("aoci_maintain additive optimization and approval fields must remain optional")
 		}
 		properties, ok := tool.InputSchema["properties"].(map[string]any)
-		if !ok || len(properties) != 7 {
+		if !ok || len(properties) != 8 {
 			t.Fatalf("aoci_maintain properties changed unexpectedly: %#v", tool.InputSchema)
 		}
 		if include, ok := properties["include_instructions"].(map[string]any); !ok || include["type"] != "boolean" || include["description"] == "" {
@@ -179,8 +179,13 @@ func TestMCPMaintainOptimizationInputSchemaIsAdditive(t *testing.T) {
 		review, ok := properties["observe_review"].(map[string]any)
 		reviewProperties, _ := review["properties"].(map[string]any)
 		required, _ := review["required"].([]any)
-		if !ok || review["additionalProperties"] != false || len(reviewProperties) != 2 || len(required) != 2 {
-			t.Fatalf("aoci_maintain observe_review must be a closed two-field object: %#v", properties["observe_review"])
+		if !ok || review["additionalProperties"] != false || len(reviewProperties) != 3 || len(required) != 1 || required[0] != "review_digest" {
+			t.Fatalf("aoci_maintain observe_review must be a closed three-field object requiring review_digest: %#v", properties["observe_review"])
+		}
+		filter, ok := properties["filter"].(map[string]any)
+		filterEnum, _ := filter["enum"].([]any)
+		if !ok || filter["type"] != "string" || len(filterEnum) != 2 || filterEnum[0] != "all" || filterEnum[1] != "escale_mismatch" {
+			t.Fatalf("aoci_maintain filter schema is invalid: %#v", properties["filter"])
 		}
 		objectRefs, ok := properties["object_refs"].(map[string]any)
 		if !ok || objectRefs["type"] != "array" {

@@ -27,7 +27,7 @@ var mcpInputSchemaFields = map[string][]string{
 		"new_entry", "batch_id", "code_batch_id", "entries", "removals", "observe_review", "root_overview",
 		"entries[].path", "entries[].object_ref", "entries[].new_entry", "entries[].source_sha256", "entries[].candidate_id", "removals[].path",
 	},
-	"aoci_maintain":     {"scope", "intent", "object_refs", "approval_request", "observe_review", "include_instructions", "batch_id"},
+	"aoci_maintain":     {"scope", "intent", "object_refs", "filter", "approval_request", "observe_review", "include_instructions", "batch_id"},
 	"aoci_report":       {"path", "note"},
 	"aoci_remove_entry": {"path"},
 }
@@ -282,6 +282,10 @@ func localizedMCPSchema(toolName string, descriptions map[string]string) (map[st
 				"type": "array", "description": descriptions["object_refs"],
 				"items": map[string]any{"type": "string", "pattern": `^code:.+`},
 			},
+			"filter": map[string]any{
+				"type": "string", "description": descriptions["filter"],
+				"enum": machinecontract.OptimizationFilters(),
+			},
 			// One description on the object: the two fields are named by it, and
 			// tools/list pays for every description on every session.
 			"approval_request": describedObject(descriptions["approval_request"], map[string]any{
@@ -296,7 +300,8 @@ func localizedMCPSchema(toolName string, descriptions map[string]string) (map[st
 					"maxLength": cognitiontxn.AuditActorMaxLength,
 					"pattern":   cognitiontxn.AuditActorPattern,
 				},
-			}, "review_digest", "reviewed_by"),
+				"offset": map[string]any{"type": "integer", "minimum": 0},
+			}, "review_digest"),
 			"include_instructions": map[string]any{"type": "boolean", "description": descriptions["include_instructions"]},
 			"batch_id":             map[string]any{"type": "string", "description": descriptions["batch_id"], "pattern": `^[0-9a-f]{64}$`},
 		}), nil

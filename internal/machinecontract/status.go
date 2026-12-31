@@ -357,10 +357,30 @@ const (
 	MaintainIntentObserveReview = "observe_review"
 
 	ObserveReviewStatusAcknowledged          = "acknowledged"
+	ObserveReviewStatusPageListed            = "page_listed"
 	ObserveReviewStatusStale                 = "stale"
 	ObserveReviewStatusNotPending            = "not_pending"
 	ObserveReviewStatusHumanApprovalRequired = "human_approval_required"
 
-	ObserveReviewActionReviewCurrent = "review_current_observe_evidence"
-	ObserveReviewActionHumanApproval = "request_human_approval"
+	ObserveReviewActionReviewCurrent  = "review_current_observe_evidence"
+	ObserveReviewActionReviewNextPage = "review_next_observe_page"
+	ObserveReviewActionConfirmReview  = "confirm_observe_review"
+	ObserveReviewActionHumanApproval  = "request_human_approval"
 )
+
+// Cognition optimization selection filters (#258). Omitting filter (or passing
+// "all") reviews all aligned Code Entries ordered by budget pressure, S absence,
+// and E-scale mismatch; "escale_mismatch" restricts selection strictly to
+// aligned Code Entries whose E letter contradicts their source line count.
+const (
+	OptimizationFilterAll            = "all"
+	OptimizationFilterEScaleMismatch = "escale_mismatch"
+)
+
+// OptimizationFilters returns the canonical cognition_optimization filter values.
+func OptimizationFilters() []string {
+	return []string{
+		OptimizationFilterAll,
+		OptimizationFilterEScaleMismatch,
+	}
+}

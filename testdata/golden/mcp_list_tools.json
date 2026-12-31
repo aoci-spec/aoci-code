@@ -86,6 +86,14 @@
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
         },
+        "filter": {
+          "description": "可选的cognition_optimization筛选模式：all（默认）或escale_mismatch（仅选出E规模字母与源码行数不符的已对齐Code条目）；不能与object_refs同用",
+          "enum": [
+            "all",
+            "escale_mismatch"
+          ],
+          "type": "string"
+        },
         "include_instructions": {
           "description": "即使本进程已发送过，也在本次应答携带完整创作契约（instructions与authoring_meta）；后续轮次改答instructions_ref",
           "type": "boolean"
@@ -109,8 +117,12 @@
         },
         "observe_review": {
           "additionalProperties": false,
-          "description": "只与intent=observe_review同用：被挡住的Maintain在observe_review里发布的review_digest，以及reviewed_by（2-128字符，仅限字母、数字及._@-，以字母或数字开头，不含空格，如codex-agent）",
+          "description": "只与intent=observe_review同用：被挡住的Maintain在observe_review里发布的review_digest，配合offset（超过20项时的只读翻页）或reviewed_by（确认已完整查看的清单；2-128字符，仅限字母、数字及._@-，以字母或数字开头，不含空格，如codex-agent）",
           "properties": {
+            "offset": {
+              "minimum": 0,
+              "type": "integer"
+            },
             "review_digest": {
               "pattern": "^[0-9a-f]{64}$",
               "type": "string"
@@ -123,8 +135,7 @@
             }
           },
           "required": [
-            "review_digest",
-            "reviewed_by"
+            "review_digest"
           ],
           "type": "object"
         },

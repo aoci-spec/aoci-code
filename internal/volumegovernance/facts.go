@@ -378,14 +378,15 @@ func (h heldSources) excludedPaths() []string {
 }
 
 type ManagedScopeFacts struct {
-	Aligned               bool   `json:"aligned"`
-	ScopeChangeRequired   bool   `json:"scope_change_required"`
-	PolicyIdentity        string `json:"policy_identity,omitempty"`
-	ActivePolicyIdentity  string `json:"active_policy_identity,omitempty"`
-	IndexCount            int    `json:"index_count"`
-	ObserveCount          int    `json:"observe_count"`
-	ExcludeCount          int    `json:"exclude_count"`
-	ObservedPendingReview int    `json:"observed_pending_review"`
+	Aligned               bool                     `json:"aligned"`
+	ScopeChangeRequired   bool                     `json:"scope_change_required"`
+	PolicyIdentity        string                   `json:"policy_identity,omitempty"`
+	ActivePolicyIdentity  string                   `json:"active_policy_identity,omitempty"`
+	PolicyDiff            *managedstate.PolicyDiff `json:"policy_diff,omitempty"`
+	IndexCount            int                      `json:"index_count"`
+	ObserveCount          int                      `json:"observe_count"`
+	ExcludeCount          int                      `json:"exclude_count"`
+	ObservedPendingReview int                      `json:"observed_pending_review"`
 }
 
 type BudgetFacts struct {
@@ -1147,7 +1148,7 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 	}
 	facts.ManagedScope = ManagedScopeFacts{Aligned: !managed.ScopeChangeRequired,
 		ScopeChangeRequired: managed.ScopeChangeRequired, PolicyIdentity: managed.DesiredPolicyIdentity,
-		ActivePolicyIdentity: managed.ActivePolicyIdentity}
+		ActivePolicyIdentity: managed.ActivePolicyIdentity, PolicyDiff: managed.PolicyDiff}
 	if managed.Evaluation != nil {
 		facts.ManagedScope.IndexCount = managed.Evaluation.IndexCount
 		facts.ManagedScope.ObserveCount = managed.Evaluation.ObserveCount
@@ -1168,7 +1169,11 @@ func assessCode(root string, cfg *config.Config, set *cognition.Set, baselineSta
 			facts.CodeDriftStatus = ""
 			facts.CodeDriftStatusReason = ""
 		}
-		facts.Findings = append(facts.Findings, Finding{Code: "scope_change_required", Domain: cognition.ScopeCode})
+		cause := ""
+		if managed.PolicyDiff != nil {
+			cause = managed.PolicyDiff.Summary
+		}
+		facts.Findings = append(facts.Findings, Finding{Code: "scope_change_required", Domain: cognition.ScopeCode, Cause: cause})
 		// A Scope Change guards the bytes of every formal asset, so a Volume
 		// that left its Baseline record is still named here: activation would
 		// refuse over it, and the restore comes first.

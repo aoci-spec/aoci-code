@@ -65,7 +65,7 @@ func registerMaintainTool(
 					if input.Intent == machinecontract.MaintainIntentHumanApproval {
 						return handleHumanApproval(ctx, request, root, input)
 					}
-					return handleMaintainInput(root, mcpServiceVersion, input, refreshSession)
+					return handleMaintainInputFor(root, mcpServiceVersion, input, refreshSession, volumeOwner(request))
 				},
 			)
 

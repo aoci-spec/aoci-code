@@ -152,12 +152,16 @@ runs the transaction `scope acknowledge` runs, with the same Baseline, Ledger,
 CAS, Recovery, and approval rules, and answers `acknowledged` with the
 confirmed `review_digest`, the count, and the `acknowledged_paths`; when that
 leaves the repository aligned, as a change to tests alone does, it also
-carries `terminal_proof` and `next_action=none`, and the closing is done. A list
-longer than Maintain shows in full lists only its leading items, with `total`
-and `truncated=true`, and carries no `confirm_request`: the Scope transaction
-acknowledges only the complete set, and nothing may be confirmed unseen, so
-that list is read with `scope status --json` and recorded with
-`scope acknowledge`. When the governance posture needs a person, it saves the
+carries `terminal_proof` and `next_action=none`, and the closing is done. A list longer than one MCP page (20 items) lists its leading page with
+`total`, `truncated=true`, `offset=0`, `has_more=true`, `next_offset`, and
+`next_page_request` (no `confirm_request` yet). The Host can fetch each
+remaining page read-only with `aoci_maintain` (`intent=observe_review`,
+`observe_review: {review_digest, offset}`); once every item `[0, total)` of
+that `review_digest` has been shown to that MCP session, the final page carries
+`confirm_request` and the Host confirms the complete list atomically over MCP
+(or confirms directly from a terminal with `scope status --json` and
+`scope acknowledge`). Confirming before every page is viewed fails closed as
+`observe_review_list_exceeds_mcp_listing`. When the governance posture needs a person, it saves the
 preview under
 `.aoci/scope-change/` and answers `human_approval_required` with the dialog
 request (when the team channel admits the dialog) and the terminal approve and
@@ -604,7 +608,12 @@ aligns it.
 
 While desired policy differs from active, Verify, Check, Status, Maintain, and
 Guide report `scope_change_required` and every authoring path refuses to
-write. Two exits exist, in either layout:
+write. To show what diverged without guessing, `scope status`, Verify, Check,
+Status, Guide, and Maintain include a structured desired-vs-active
+`policy_diff` covering exact persisted Baseline fields (such as budget fields
+and `observe_change_policy`) plus single-field SHA-256 counterfactual proofs
+for policy toggles (such as `sensitive_name_rules`, `recurse_submodules`,
+exclusions, and rules). Two exits exist, in either layout:
 
 1. Activate the edit with `aoci scope activate`.
    Under Volumes this works over changed sources (previous section); under

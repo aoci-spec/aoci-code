@@ -72,6 +72,9 @@ func writeVolumeGovernanceFindings(out io.Writer, facts *volumegovernance.Facts)
 	if facts.CodeDriftStatus == machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker {
 		fmt.Fprintln(out, cliMessage("governance.volumes_drift_not_evaluated", facts.CodeDriftStatusReason))
 	}
+	if facts.ManagedScope.PolicyDiff != nil && facts.ManagedScope.PolicyDiff.Summary != "" {
+		fmt.Fprintln(out, cliMessage("scope.status_policy_diff", facts.ManagedScope.PolicyDiff.Summary))
+	}
 	if len(drift.Missing) > 0 {
 		section(cliMessage("governance.volumes_missing", len(drift.Missing)), drift.Missing)
 	}
@@ -132,6 +135,9 @@ func writeVolumeGovernanceSummary(out io.Writer, facts *volumegovernance.Facts) 
 		len(drift.Missing), len(drift.Stale), len(drift.Orphan), len(drift.Unbaselined), other))
 	if facts.CodeDriftStatus == machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker {
 		fmt.Fprintln(out, cliMessage("governance.volumes_drift_not_evaluated", facts.CodeDriftStatusReason))
+	}
+	if facts.ManagedScope.PolicyDiff != nil && facts.ManagedScope.PolicyDiff.Summary != "" {
+		fmt.Fprintln(out, cliMessage("scope.status_policy_diff", facts.ManagedScope.PolicyDiff.Summary))
 	}
 }
 

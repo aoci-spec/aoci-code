@@ -75,6 +75,16 @@ func defaultExcludeDirs() []string {
 	}
 }
 
+// DefaultExcludeDirs returns a fresh copy of the legacy default exclude_dirs list.
+func DefaultExcludeDirs() []string {
+	return defaultExcludeDirs()
+}
+
+// NewProjectRootExcludeDirs returns a fresh copy of the new-project exclude_root_dirs list.
+func NewProjectRootExcludeDirs() []string {
+	return newProjectRootExcludeDirs()
+}
+
 // These ambiguous names are artifacts by default only at the repository root,
 // or where git ignores a directory of that name, in newly initialized
 // repositories. Existing exclude_dirs lists stay intact. `cache` is new here:

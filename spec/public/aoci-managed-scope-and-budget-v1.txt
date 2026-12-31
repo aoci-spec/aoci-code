@@ -68,7 +68,12 @@ Configuration is desired policy. The active policy and budget identities, plus
 the exact applied budget policy needed to prove tightening versus relaxation,
 live in the existing Baseline receipt. A direct edit never changes Entries or
 fingerprints; Verify, Check, Status, Maintain, and Guide report
-scope_change_required until one governed Apply. index-to-observe and
+scope_change_required until one governed Apply, carrying an additive
+structured desired-vs-active policy_diff (exact diffs from persisted Baseline
+fields such as budget policy and observe_change_policy, plus cryptographic
+single-field SHA-256 counterfactuals for policy toggles such as
+sensitive_name_rules, recurse_submodules, and exclusions, or an explicit
+unproven divergence when multiple unpersisted fields changed together). index-to-observe and
 index-to-exclude require one scope-entry-disposition/v1 per removed Entry.
 Only the model decides unique semantics and authors transfer candidates.
 Programs validate binding and complete coverage; they never decide semantic

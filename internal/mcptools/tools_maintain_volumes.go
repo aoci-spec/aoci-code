@@ -217,16 +217,16 @@ func withLandedDatabaseBootstrap(failure *mcp.CallToolResult, landed *databasebo
 	return failure
 }
 
-func handleVolumeMaintain(root, serviceVersion, requestedScope string, includeInstructions bool, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
+func handleVolumeMaintainFor(root, serviceVersion, requestedScope string, includeInstructions bool, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, owner volumeDeliveryOwner) *mcp.CallToolResult {
 	autoBootstrap := &maintainAutoBootstrapState{}
 	// Every error return after this call's own Bootstrap landed, however deep
 	// in the reload chain, passes through here and keeps the landed write.
 	return withLandedDatabaseBootstrap(
-		handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, loaded, refreshSession, 1, autoBootstrap),
+		handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, loaded, refreshSession, owner, 1, autoBootstrap),
 		autoBootstrap.result)
 }
 
-func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, includeInstructions bool, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, attempt int, autoBootstrap *maintainAutoBootstrapState) *mcp.CallToolResult {
+func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, includeInstructions bool, loaded *cognitionRepoCtx, refreshSession *cognitionRefreshSession, owner volumeDeliveryOwner, attempt int, autoBootstrap *maintainAutoBootstrapState) *mcp.CallToolResult {
 	start := time.Now()
 	if requestedScope != "" && requestedScope != cognition.ScopeCode && requestedScope != cognition.ScopeDatabase && requestedScope != cognition.ScopeAll {
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_scope_invalid"})
@@ -239,7 +239,7 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 		if failure != nil {
 			return failure
 		}
-		return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, reloaded, refreshSession, attempt+1, autoBootstrap)
+		return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, reloaded, refreshSession, owner, attempt+1, autoBootstrap)
 	}
 	// Bootstrap is attempted at most once per call, so the reload that follows
 	// it is bounded on its own and not charged against maintainReloadAttempts,
@@ -249,7 +249,7 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 		if failure != nil {
 			return failResult(failure)
 		}
-		return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, reloaded, refreshSession, attempt, autoBootstrap)
+		return handleVolumeMaintainAttempt(root, serviceVersion, requestedScope, includeInstructions, reloaded, refreshSession, owner, attempt, autoBootstrap)
 	}
 	// The snapshot the verdict was computed from binds the candidates: the
 	// digest a target had when it was judged missing or stale, with no second
@@ -378,7 +378,7 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 				buildVolumeDatabaseCandidates(root, loaded, &result, min(databaseLimit, codeBatchLimit(loaded.cfg)-len(result.Candidates)))
 			}
 		}
-		if failure := finishVolumeMaintainResult(root, loaded, &result, requested, codeWork, observeRides, includeInstructions, refreshSession); failure != nil {
+		if failure := finishVolumeMaintainResult(root, loaded, &result, requested, codeWork, observeRides, includeInstructions, refreshSession, owner); failure != nil {
 			return failure
 		}
 		result.Metrics.DeterministicMs = elapsedMilliseconds(start)
@@ -414,7 +414,7 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 				mid := lo + (hi-lo)/2
 				candidateResult := base
 				buildVolumeDatabaseCandidates(root, loaded, &candidateResult, mid)
-				if failure := finishVolumeMaintainResult(root, loaded, &candidateResult, requested, codeWork, observeRides, includeInstructions, refreshSession); failure != nil {
+				if failure := finishVolumeMaintainResult(root, loaded, &candidateResult, requested, codeWork, observeRides, includeInstructions, refreshSession, owner); failure != nil {
 					return failure
 				}
 				candidateResult.Metrics.DeterministicMs = elapsedMilliseconds(start)
@@ -478,6 +478,10 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 			semanticFactsFromVolumeGovernance(loaded, facts).Count,
 			loaded.cfg.CognitionRefreshThreshold,
 		)
+		if result.ObserveReview != nil && len(result.ObserveReview.Evidence) > 0 {
+			refreshSession.recordObserveReviewPage(owner, result.ObserveReview.ReviewDigest,
+				result.ObserveReview.Total, result.ObserveReview.Offset, len(result.ObserveReview.Evidence))
+		}
 	}
 	ledgerResult := ledger.ResultOK
 	if result.Status == autoStatusStopped || response.IsError {
@@ -502,7 +506,7 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 
 // finishVolumeMaintainResult assembles the response without publishing any receipts.
 // The same binding and authoring envelope is measured before it is delivered.
-func finishVolumeMaintainResult(root string, loaded *cognitionRepoCtx, result *volumeMaintainResult, requested map[string]bool, codeWork volumegovernance.CodeAuthoringWork, observeRides, includeInstructions bool, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
+func finishVolumeMaintainResult(root string, loaded *cognitionRepoCtx, result *volumeMaintainResult, requested map[string]bool, codeWork volumegovernance.CodeAuthoringWork, observeRides, includeInstructions bool, refreshSession *cognitionRefreshSession, owner volumeDeliveryOwner) *mcp.CallToolResult {
 	facts := result.Governance.Facts
 	result.Batch.TotalTargets = volumeAuthoringTargetCount(facts, requested, codeWork)
 	result.Batch.Included = len(result.Candidates)
@@ -575,7 +579,7 @@ func finishVolumeMaintainResult(root string, loaded *cognitionRepoCtx, result *v
 		result.Status, result.Aligned, result.Result = autoStatusStopped, false, volumegovernance.ResultBlocked
 		result.NextAction = blockedNextAction(facts, databaseOrphans(result.OrphanRemovals))
 		result.NextCommands = blockedNextCommands(root, facts, databaseOrphans(result.OrphanRemovals))
-		result.ObserveReview = observeReviewFor(facts)
+		result.ObserveReview = observeReviewForSession(facts, refreshSession, owner)
 	case len(result.Candidates) > 0:
 		result.Status, result.Aligned, result.Result, result.NextAction = autoStatusRepairRequired, false, volumegovernance.ResultAuthoringRequired, result.Batch.NextAction
 	case len(result.OrphanRemovals) > 0:

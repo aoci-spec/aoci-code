@@ -34,6 +34,7 @@ type scopePolicyStatus struct {
 	DesiredBudgetIdentity string                   `json:"desired_budget_identity"`
 	ActiveBudgetIdentity  string                   `json:"active_budget_identity,omitempty"`
 	BudgetIdentityAligned bool                     `json:"budget_identity_aligned"`
+	PolicyDiff            *managedstate.PolicyDiff `json:"policy_diff,omitempty"`
 	Policy                managedscope.Policy      `json:"policy"`
 	Evaluation            *managedscope.Evaluation `json:"evaluation"`
 	// Drift is the one Code drift projection Verify, Check, the Guide,
@@ -783,6 +784,9 @@ func newScopeStatusCmd() *cobra.Command {
 			if status.CodeDriftStatus == machinecontract.CodeDriftStatusNotEvaluatedDueToBlocker {
 				fmt.Fprintln(cmd.OutOrStdout(), cliMessage("governance.volumes_drift_not_evaluated", status.CodeDriftStatusReason))
 			}
+			if status.PolicyDiff != nil && status.PolicyDiff.Summary != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), cliMessage("scope.status_policy_diff", status.PolicyDiff.Summary))
+			}
 			if len(status.GitUntrackedPaths) > 0 {
 				shown := make([]string, 0, len(status.GitUntrackedPaths))
 				for _, path := range status.GitUntrackedPaths {
@@ -1096,6 +1100,10 @@ func buildScopePolicyStatus(root string, includeDrift bool) (*scopePolicyStatus,
 	status.BudgetIdentityAligned = exists && (status.ActiveBudgetIdentity == "" || status.ActiveBudgetIdentity == desiredBudget)
 	if !status.PolicyIdentityAligned || !status.BudgetIdentityAligned {
 		status.Stage = "scope_change_required"
+		if exists {
+			status.PolicyDiff = managedstate.BuildPolicyDiff(cfg, currentBaseline,
+				desired, status.ActivePolicyIdentity, desiredBudget, status.ActiveBudgetIdentity, curationExclude)
+		}
 	}
 	raw, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(cfg.IndexPath)))
 	if readErr == nil {

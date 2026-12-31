@@ -72,6 +72,7 @@ type Candidate struct {
 // it. Explicit ObjectRefs select membership; their input order is not priority.
 type SelectOptions struct {
 	ObjectRefs []string `json:"object_refs,omitempty"`
+	Filter     string   `json:"filter,omitempty"`
 	MaxEntries int      `json:"max_entries,omitempty"`
 	// SQuota is the Meta's S quota declaration; it floors the S maximum the
 	// model is told and never enters the checkpoint or the plan identity.
@@ -103,10 +104,21 @@ func Select(entries []AlignedEntry, policy cognitionbudget.Policy, options Selec
 	if limit < 1 || limit > MaxBatchEntries {
 		return Selection{}, fmt.Errorf("optimization batch limit must be between 1 and %d", MaxBatchEntries)
 	}
+	filter := strings.TrimSpace(options.Filter)
+	switch filter {
+	case "", machinecontract.OptimizationFilterAll:
+		filter = ""
+	case machinecontract.OptimizationFilterEScaleMismatch:
+	default:
+		return Selection{}, fmt.Errorf("unsupported optimization filter %q", options.Filter)
+	}
 
 	explicit, err := normalizeExplicitRefs(options.ObjectRefs)
 	if err != nil {
 		return Selection{}, err
+	}
+	if filter != "" && len(explicit) != 0 {
+		return Selection{}, fmt.Errorf("optimization filter %q cannot be combined with explicit object_refs", filter)
 	}
 	seen := make(map[string]bool, len(entries))
 	foundExplicit := make(map[string]bool, len(explicit))
@@ -120,6 +132,9 @@ func Select(entries []AlignedEntry, policy cognitionbudget.Policy, options Selec
 			return Selection{}, fmt.Errorf("duplicate aligned object_ref %q", candidate.ObjectRef)
 		}
 		seen[candidate.ObjectRef] = true
+		if filter == machinecontract.OptimizationFilterEScaleMismatch && !current.EScaleMismatch {
+			continue
+		}
 		if len(explicit) != 0 {
 			if !explicit[candidate.ObjectRef] {
 				continue
